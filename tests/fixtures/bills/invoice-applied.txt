@@ -1,0 +1,8 @@
+INVOICE
+Example Lab Services
+Invoice date 10.08.2024
+
+Specimen handling                       80.00
+Payment applied 10.15.2024              80.00
+
+Questions? Call 555-010-0177

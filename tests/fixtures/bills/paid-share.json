@@ -1,7 +1,8 @@
 {
   "papers": [
     {"id": "d_twoclaimbillaaaaaaaa", "type": "bill", "org": "Example Front Desk", "date": "2024-10-20",
-     "statement": {"statement_date": "2024-10-20", "amount_due": {"amount": "45.00", "currency": "USD"}}},
+     "statement": {"statement_date": "2024-10-20", "amount_due": {"amount": "45.00", "currency": "USD"},
+                   "amount_due_from": "only_amount"}},
     {"id": "d_dayonlybillaaaaaaaaa", "type": "bill", "org": "Example Walk-in Desk", "date": "2024-11-05",
      "statement": {"statement_date": "2024-11-05", "amount_due": {"amount": "60.00", "currency": "USD"}}}
   ],

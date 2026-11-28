@@ -521,6 +521,9 @@ fn table(
         row.insert("currency".into(), json!(currency));
         if let Some((u, _)) = &b.due {
             row.insert("amount_due".into(), json!(money(*u)));
+            if let Some(from) = st.and_then(|s| s.amount_due_from.as_deref()) {
+                row.insert("amount_due_from".into(), json!(from));
+            }
         }
         if let Some(v) = st.and_then(|s| s.due_date.clone()) {
             row.insert("due_date".into(), json!(v));
@@ -1364,7 +1367,10 @@ mod tests {
         let b = bill(&paid, bill_id);
         assert_eq!(b["claim"], "r_officetwoaaaaaaaaaaa", "{b}");
         assert_eq!(b["claim_you_owe"], "45.00");
-        assert_eq!(b["settled"], true);
+        assert_eq!(b["settled"], true, "settled against an inferred amount due");
+        assert_eq!(b["amount_due_from"], "only_amount");
+        let other = bill(&paid, "d_dayonlybillaaaaaaaaa");
+        assert_eq!(other.get("amount_due_from"), None, "a labelled amount due");
         assert_eq!(b.get("conflict"), None);
         // A payment equal to neither share picks neither.
         let other = paid_share(&[(bill_id, "12.00")]);

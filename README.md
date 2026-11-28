@@ -271,6 +271,7 @@ any other CLI on that profile is added with `medrec config set providers
 | [`peryourhealth`](https://github.com/own-your-health/peryourhealth-cli) | PerYourHealth (Optum) | Medical bills | None: a member site ([README](https://github.com/own-your-health/peryourhealth-cli#readme)) |
 | [`flywire`](https://github.com/own-your-health/flywire-cli) | Flywire patient portals | Medical bills | None: a member site ([README](https://github.com/own-your-health/flywire-cli#readme)) |
 | [`embryooptions`](https://github.com/own-your-health/embryooptions-cli) | Embryo Options | Embryo and egg storage bills | None: a member site ([README](https://github.com/own-your-health/embryooptions-cli#readme)) |
+| [`ecw`](https://github.com/own-your-health/ecw-cli) | eClinicalWorks practices' patient portals | The health record (a C-CDA, kept as a document) and published documents | None: a member site ([README](https://github.com/own-your-health/ecw-cli#readme)) |
 
 A developer app is free and registered once, by the person who uses the
 CLI; each registration doc walks through the vendor's form, and the CLI's

@@ -222,6 +222,20 @@ payment's. A bill or receipt filed before 0.9.1 gains the fields its
 stored text gives and its statement lacks, keeping those it has, the next
 time a bill or receipt is filed for that person, or at `medrec reindex`.
 
+**An invoice's only amount** (0.9.13 and later). A `bill` no label gives
+an `amount_due` for, whose title or first line of text says Invoice and
+neither says statement or itemized, takes the one amount its text prints
+(however often; 0.00 is not counted) as its `amount_due`, with
+`amount_due_from: "only_amount"`. It takes none when the text prints two
+amounts or more, a negative one, or a line that names insurance, an
+adjustment, a payment, a credit or a prior balance and carries an amount;
+such wording without an amount on its line ("payment due upon receipt")
+is no bar. A reader says the amount is inferred, the invoice's only
+amount; `bills.json` carries `amount_due_from` on the bill too, and
+`settled` compares what was paid with it. A labelled `amount_due` has no
+`amount_due_from`, and a reader treats a value it does not know as
+inferred.
+
 **Fields of a paper** (0.9.12 and later). A paper of any type but `bill`,
 `receipt`, `eob` and `insurance_card`, or of none, carries `fields`: what its
 text says on the lines that label it, read by rules alone, and absent where
@@ -2408,7 +2422,8 @@ when they have no bills. It is made from the person's documents, their
   id. `copies` lists the later copies of the same statement, and
   `copy_of` maps each copy to the bill it copies.
   `amount_due`, `due_date` and `phone` are the statement's, each absent
-  when it gives none.
+  when it gives none, and `amount_due_from` (0.9.13 and later) the
+  statement's, where `amount_due` is an invoice's only amount.
 - **Its event and claim.** `event` is the event holding the bill or one of
   its copies, and `rule` the rule that put it there. `claim` is the claim
   it bills: the one D3s matched by amount, else (0.9.13 and later) the

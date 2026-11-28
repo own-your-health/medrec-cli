@@ -190,6 +190,7 @@ const PLATFORMS: &[&str] = &[
     "athenapatient",
     "cerner",
     "eclinicalworks",
+    "ecw",
     "epic",
     "followmyhealth",
     "healow",
