@@ -389,46 +389,6 @@ fn table(
     for b in &bills {
         let d = b.doc;
         let org = d.organization.as_deref().unwrap_or("");
-        let held = evs
-            .iter()
-            .enumerate()
-            .find_map(|(i, ev)| holds(ev, &d.id).map(|m| (i, m)));
-        let (event, rule, claim) = match &held {
-            Some((i, m)) => {
-                let ev = evs[*i];
-                let claims: Vec<&Value> = claims_of(ev).collect();
-                let by_org: Vec<&&Value> = claims
-                    .iter()
-                    .filter(|c| {
-                        s(c, "provider").is_some_and(|pr| !org.is_empty() && same_org(org, pr))
-                    })
-                    .collect();
-                let claim = s(m, "matches")
-                    .and_then(|r| claims.iter().find(|c| s(c, "record") == Some(r)).copied())
-                    .or(match (by_org.as_slice(), claims.as_slice()) {
-                        ([c], _) => Some(**c),
-                        ([], [c]) => Some(*c),
-                        _ => None,
-                    });
-                (Some(*i), s(m, "rule").map(str::to_string), claim)
-            }
-            None => (None, None, None),
-        };
-        if let Some(c) = claim {
-            if let Some(r) = s(c, "record") {
-                met.insert(r.to_string());
-            }
-        }
-        if let Some(i) = event {
-            // A bill from a provider meets that provider's claims in its event.
-            for c in claims_of(evs[i]) {
-                if s(c, "provider").is_some_and(|pr| !org.is_empty() && same_org(org, pr)) {
-                    if let Some(r) = s(c, "record") {
-                        met.insert(r.to_string());
-                    }
-                }
-            }
-        }
         let currency = b
             .due
             .as_ref()
@@ -453,6 +413,98 @@ fn table(
             count(u, &c, of_household(pm, u, &c));
         }
         in_order(&mut paid);
+        let held = evs
+            .iter()
+            .enumerate()
+            .find_map(|(i, ev)| holds(ev, &d.id).map(|m| (i, m)));
+        // What was paid, when anything was: a claim whose share it equals is
+        // the bill's.
+        let paid_share = Some(paid_u).filter(|u| *u > 0);
+        let equal_share = |ev: &Value, c: &Value| {
+            paid_share.is_some_and(|u| owed(c) == Some(u) && currency_of(ev) == currency)
+        };
+        let (event, rule, claim) = match &held {
+            Some((i, m)) => {
+                let ev = evs[*i];
+                let claims: Vec<&Value> = claims_of(ev).collect();
+                let by_org: Vec<&&Value> = claims
+                    .iter()
+                    .filter(|c| {
+                        s(c, "provider").is_some_and(|pr| !org.is_empty() && same_org(org, pr))
+                    })
+                    .collect();
+                let paid_equal: Vec<&&Value> =
+                    claims.iter().filter(|c| equal_share(ev, c)).collect();
+                // The claim D3s matched by amount; else the one whose share
+                // the payments equal; else the one from the bill's
+                // organization; else the event's only claim.
+                let claim = s(m, "matches")
+                    .and_then(|r| claims.iter().find(|c| s(c, "record") == Some(r)).copied())
+                    .or(match paid_equal.as_slice() {
+                        [c] => Some(**c),
+                        _ => None,
+                    })
+                    .or(match (by_org.as_slice(), claims.as_slice()) {
+                        ([c], _) => Some(**c),
+                        ([], [c]) => Some(*c),
+                        _ => None,
+                    });
+                (Some(*i), s(m, "rule").map(str::to_string), claim)
+            }
+            None => (None, None, None),
+        };
+        if let Some(c) = claim {
+            if let Some(r) = s(c, "record") {
+                met.insert(r.to_string());
+            }
+        }
+        // D3 joined the bill to the only visit of its day, by its date alone.
+        // When what was paid equals no claim of that visit but the share of
+        // exactly one claim of another event in the 6 months before the bill,
+        // the two disagree: the bill says so, and keeps its event.
+        let conflict = match (
+            &held,
+            rule.as_deref(),
+            paid_share,
+            b.date.as_deref().and_then(day),
+        ) {
+            (Some((i, _)), Some("D3"), Some(_), Some(bd))
+                if !claims_of(evs[*i]).any(|c| equal_share(evs[*i], c)) =>
+            {
+                let others: Vec<(usize, &Value)> = evs
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| j != i)
+                    .filter(|(_, ev)| {
+                        s(ev, "end")
+                            .or(s(ev, "start"))
+                            .and_then(day)
+                            .is_some_and(|e| bd - 183 <= e && e <= bd)
+                    })
+                    .flat_map(|(j, ev)| claims_of(ev).map(move |c| (j, c)))
+                    .filter(|(j, c)| equal_share(evs[*j], c))
+                    .collect();
+                match others.as_slice() {
+                    [(j, c)] => Some(json!({
+                        "reason": "paid_equals_another_claim",
+                        "claim": s(c, "record"),
+                        "event": s(evs[*j], "id"),
+                    })),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(i) = event {
+            // A bill from a provider meets that provider's claims in its event.
+            for c in claims_of(evs[i]) {
+                if s(c, "provider").is_some_and(|pr| !org.is_empty() && same_org(org, pr)) {
+                    if let Some(r) = s(c, "record") {
+                        met.insert(r.to_string());
+                    }
+                }
+            }
+        }
         let superseded_by = bills
             .iter()
             .filter(|o| o.doc.id != d.id && o.date > b.date && same_biller(o.doc, d))
@@ -487,6 +539,9 @@ fn table(
             if let Some(v) = s(c, "you_owe") {
                 row.insert("claim_you_owe".into(), json!(v));
             }
+        }
+        if let Some(c) = &conflict {
+            row.insert("conflict".into(), c.clone());
         }
         row.insert("paid".into(), json!(paid));
         row.insert("paid_total".into(), json!(money(paid_u)));
@@ -915,8 +970,11 @@ mod tests {
 
     /// The scenario's papers as filed documents.
     fn index() -> PersonIndex {
+        index_of(serde_json::from_str(PAPERS).unwrap())
+    }
+
+    fn index_of(papers: Vec<Value>) -> PersonIndex {
         let mut idx = PersonIndex::new("p_test");
-        let papers: Vec<Value> = serde_json::from_str(PAPERS).unwrap();
         for p in papers {
             let id = p["id"].as_str().unwrap();
             let mut d = json!({
@@ -1279,6 +1337,58 @@ mod tests {
 
     fn built(idx: &PersonIndex, events: &Value, payments: &[Payment]) -> Value {
         build(&person(), idx, &PersonText::new("p_test"), events, payments)
+    }
+
+    const PAID_SHARE: &str = include_str!("../tests/fixtures/bills/paid-share.json");
+
+    /// The bills of the paid-share scenario, with these payments marked.
+    fn paid_share(payments: &[(&str, &str)]) -> Value {
+        let v: Value = serde_json::from_str(PAID_SHARE).unwrap();
+        let idx = index_of(serde_json::from_value(v["papers"].clone()).unwrap());
+        let marked: Vec<Payment> = payments
+            .iter()
+            .enumerate()
+            .map(|(i, (doc, amount))| payment(&format!("o_share{i}aaaaaaaaaaaaaaa"), doc, amount))
+            .collect();
+        built(&idx, &v["events"], &marked)
+    }
+
+    /// Of an event's several claims, a bill takes the one whose share its
+    /// payment equals; with no payment it takes none of them.
+    #[test]
+    fn a_payment_picks_the_claim_whose_share_it_equals() {
+        let bill_id = "d_twoclaimbillaaaaaaaa";
+        let none = paid_share(&[]);
+        assert_eq!(bill(&none, bill_id).get("claim"), None, "{none}");
+        let paid = paid_share(&[(bill_id, "45.00")]);
+        let b = bill(&paid, bill_id);
+        assert_eq!(b["claim"], "r_officetwoaaaaaaaaaaa", "{b}");
+        assert_eq!(b["claim_you_owe"], "45.00");
+        assert_eq!(b["settled"], true);
+        assert_eq!(b.get("conflict"), None);
+        // A payment equal to neither share picks neither.
+        let other = paid_share(&[(bill_id, "12.00")]);
+        assert_eq!(bill(&other, bill_id).get("claim"), None);
+    }
+
+    /// A bill D3 joined to its day's only visit, paid the share of another
+    /// event's claim, says the two disagree and keeps its event.
+    #[test]
+    fn a_date_only_match_against_another_claims_share_is_a_conflict() {
+        let bill_id = "d_dayonlybillaaaaaaaaa";
+        let paid = paid_share(&[(bill_id, "60.00")]);
+        let b = bill(&paid, bill_id);
+        assert_eq!(b["event"], "e_dayonlyaaaaaaaaaaaaa", "{b}");
+        assert_eq!(
+            b["conflict"],
+            json!({"reason": "paid_equals_another_claim",
+                   "claim": "r_earlierclaimaaaaaaaa", "event": "e_earliervisitaaaaaaaa"})
+        );
+        // Paid its own visit's share, or nothing: no conflict.
+        for payments in [vec![(bill_id, "20.00")], vec![]] {
+            let v = paid_share(&payments);
+            assert_eq!(bill(&v, bill_id).get("conflict"), None, "{v}");
+        }
     }
 
     const SCAN: [&str; 3] = [

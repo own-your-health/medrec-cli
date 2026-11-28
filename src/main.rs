@@ -1794,6 +1794,16 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                     },
                 ));
                 for (id, b) in v["bills"].as_object().into_iter().flatten() {
+                    if let (Some(claim), Some(event)) = (
+                        b["conflict"]["claim"].as_str(),
+                        b["conflict"]["event"].as_str(),
+                    ) {
+                        notes.push(format!(
+                            "bill {id}: what was paid equals the share of claim {claim}, of event \
+                             {event}, not of its own event's; `medrec events together {claim} {id}` \
+                             attaches it there"
+                        ));
+                    }
                     let mut row = b.clone();
                     row["document"] = id.clone().into();
                     row["person"] = p.id.clone().into();

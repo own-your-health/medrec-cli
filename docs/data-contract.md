@@ -2411,9 +2411,19 @@ when they have no bills. It is made from the person's documents, their
   when it gives none.
 - **Its event and claim.** `event` is the event holding the bill or one of
   its copies, and `rule` the rule that put it there. `claim` is the claim
-  it bills: the one D3s matched by amount, else the event's one claim from
-  the bill's organization, else the event's only claim. `claim_you_owe` is
-  that claim's share. Each is absent when there is none.
+  it bills: the one D3s matched by amount, else (0.9.13 and later) the
+  event's one claim whose share equals `paid_total`, when anything was
+  paid, else the event's one claim from the bill's organization, else the
+  event's only claim. `claim_you_owe` is that claim's share. Each is absent
+  when there is none.
+- **`conflict`** (0.9.13 and later): a bill D3 put in its event by its date
+  alone, whose `paid_total` equals no share of that event's claims but the
+  share of exactly one claim of another event that ended in the 183 days up
+  to the bill's date. `{"reason": "paid_equals_another_claim", "claim":
+  "r_…", "event": "e_…"}` names that claim and its event. The bill keeps its
+  `event` and `claim`; a reader says the two disagree and lets the person
+  attach the bill (`medrec events together`). Absent otherwise, and a
+  `reason` a reader does not know is still a conflict.
 - **`paid`**, oldest first: receipts that pay it (`from: "receipt"`), and
   the household's payments on it or a copy (`from: "household"`, by its
   `o_…` id). A receipt pays the bill from its organization, or with its
