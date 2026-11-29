@@ -19,8 +19,9 @@ use serde_json::{json, Map, Value};
 
 use crate::hash;
 
-/// The extension on a resource read from a C-CDA: the Binary it was read
-/// from and the section's LOINC code (`Binary/<id>#<code>`).
+/// The extension on a resource read from a C-CDA: the LOINC code of the
+/// section it was read from. Nothing of the document's own rendering is in
+/// the resource, so a later rendering of it gives the same resource.
 pub const FROM: &str = "https://own-your-health.github.io/medrec/fhir/ccda-section";
 
 /// How deep elements may nest.
@@ -587,23 +588,53 @@ fn entry_key(n: &Node) -> String {
             i.attr("extension").unwrap_or("")
         )
     });
-    let says: Vec<String> = [
+    let mut says = String::new();
+    for k in [
         "code",
         "value",
         "effectiveTime",
         "consumable",
         "participant",
-    ]
-    .iter()
-    .flat_map(|k| n.all(k))
-    .map(|c| format!("{c:?}"))
-    .collect();
-    format!("{}|{}", id.unwrap_or_default(), says.join("|"))
+    ] {
+        for c in n.all(k) {
+            canon(c, &mut says);
+        }
+    }
+    format!("{}|{says}", id.unwrap_or_default())
+}
+
+/// An element as what it says: its name, its attributes in order of name,
+/// its words and its elements, without the spaces between them or the
+/// narrative it points at (`originalText`, `text`, `reference`), which a
+/// rendering lays out and numbers as it likes.
+fn canon(n: &Node, out: &mut String) {
+    if matches!(n.name.as_str(), "originalText" | "text" | "reference") {
+        return;
+    }
+    out.push('<');
+    out.push_str(&n.name);
+    let mut attrs: Vec<&(String, String)> = n.attrs.iter().collect();
+    attrs.sort();
+    for (k, v) in attrs {
+        out.push_str(&format!(" {k}={v:?}"));
+    }
+    out.push('>');
+    for p in &n.order {
+        match p {
+            Piece::Text(t) => {
+                let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !t.is_empty() {
+                    out.push_str(&format!("{t:?}"));
+                }
+            }
+            Piece::Child(i) => canon(&n.children[*i], out),
+        }
+    }
+    out.push_str("</>");
 }
 
 /// What every resource read from one document carries.
 struct Base<'a> {
-    binary: &'a str,
     patient: &'a str,
 }
 
@@ -616,7 +647,7 @@ impl Base<'_> {
         m.insert("id".into(), json!(id));
         m.insert(
             "extension".into(),
-            json!([{"url": FROM, "valueString": format!("Binary/{}#{loinc}", self.binary)}]),
+            json!([{"url": FROM, "valueString": loinc}]),
         );
         let who = json!({"reference": format!("Patient/{}", self.patient)});
         let field = match ty {
@@ -995,20 +1026,32 @@ fn procedure(doc: &Doc, base: &Base, loinc: &str, p: &Node) -> Option<Value> {
 /// names, born on `born` where the stream says. A document that is not a
 /// C-CDA gives none, nor one whose patient (`recordTarget`) was born on
 /// another day: it is somebody else's.
-pub fn resources(binary: &str, patient: &str, born: Option<&str>, bytes: &[u8]) -> Vec<Value> {
+pub fn resources(patient: &str, born: Option<&str>, bytes: &[u8]) -> Vec<Value> {
+    read(patient, born, bytes).1
+}
+
+/// The document's own time (its `effectiveTime`), and [`resources`].
+pub fn read(patient: &str, born: Option<&str>, bytes: &[u8]) -> (Option<String>, Vec<Value>) {
     if !head_is_cda(bytes) {
-        return Vec::new();
+        return (None, Vec::new());
     }
     let Some(root) = parse(bytes).filter(|n| n.name == "ClinicalDocument") else {
-        return Vec::new();
+        return (None, Vec::new());
     };
     if !of_patient(&root, born) {
-        return Vec::new();
+        return (None, Vec::new());
     }
-    let doc = Doc::new(&root);
-    let base = Base { binary, patient };
+    let time = root
+        .child("effectiveTime")
+        .and_then(|t| ts(t.attr("value")?));
+    (time, of_sections(&root, patient))
+}
+
+fn of_sections(root: &Node, patient: &str) -> Vec<Value> {
+    let doc = Doc::new(root);
+    let base = Base { patient };
     let mut out = Vec::new();
-    for s in sections(&root) {
+    for s in sections(root) {
         let Some((kind, loinc)) = section_kind(s) else {
             continue;
         };
@@ -1082,29 +1125,29 @@ fn read_entry(doc: &Doc, base: &Base, kind: Kind, loinc: &str, entry: &Node, out
 }
 
 /// Whether a document is of the patient born on `born`: every patient it
-/// names (`recordTarget`) with a birth date was born that day.
+/// names (`recordTarget`) with a birth date was born then, to the precision
+/// both give (a year, a month or a day).
 fn of_patient(root: &Node, born: Option<&str>) -> bool {
-    let Some(born) = born.map(|b| &b[..b.len().min(10)]) else {
+    let Some(born) = born.map(|b| b.get(..10).unwrap_or(b)) else {
         return true;
     };
     root.all("recordTarget")
         .filter_map(|t| t.at("patientRole/patient/birthTime"))
         .filter(|b| !b.null())
         .filter_map(|b| ts(b.attr("value")?))
-        .all(|d| d.len() < 10 || d[..10] == *born)
+        .all(|d| {
+            let d = d.get(..10).unwrap_or(&d);
+            d.starts_with(born) || born.starts_with(d)
+        })
 }
 
-/// The Binary and section a resource was read from, when it was read from a
-/// C-CDA.
-pub fn read_from(v: &Value) -> Option<(&str, &str)> {
+/// The section a resource was read from, when it was read from a C-CDA.
+pub fn read_from(v: &Value) -> Option<&str> {
     let ext = v.get("extension")?.as_array()?;
-    let s = ext
-        .iter()
+    ext.iter()
         .find(|e| e["url"] == FROM)?
         .get("valueString")?
-        .as_str()?;
-    let s = s.strip_prefix("Binary/")?;
-    s.split_once('#')
+        .as_str()
 }
 
 #[cfg(test)]
@@ -1136,16 +1179,16 @@ mod tests {
 
     #[test]
     fn a_document_that_is_not_a_ccda_gives_nothing() {
-        assert!(resources("b", "p", None, b"<?xml version=\"1.0\"?><feed/>").is_empty());
-        assert!(resources("b", "p", None, b"%PDF-1.7").is_empty());
-        assert!(resources("b", "p", None, b"<ClinicalDocument><unclosed>").is_empty());
+        assert!(resources("p", None, b"<?xml version=\"1.0\"?><feed/>").is_empty());
+        assert!(resources("p", None, b"%PDF-1.7").is_empty());
+        assert!(resources("p", None, b"<ClinicalDocument><unclosed>").is_empty());
         assert!(!is_ccda(b"<html>ClinicalDocument</html>"));
     }
 
     const RECORD: &[u8] = include_bytes!("../tests/fixtures/ccda/record.xml");
 
     fn read() -> Vec<Value> {
-        resources("bin-0001", "pat-0001", Some("2020-02-02"), RECORD)
+        resources("pat-0001", Some("2020-02-02"), RECORD)
     }
 
     fn of_type<'a>(all: &'a [Value], ty: &str) -> Vec<&'a Value> {
@@ -1165,10 +1208,54 @@ mod tests {
         assert_eq!(count("Procedure"), 1);
         assert_eq!(all.len(), 12, "the plan section is not read");
         for v in &all {
-            let (binary, _) = read_from(v).expect("each names its document");
-            assert_eq!(binary, "bin-0001");
+            let section = read_from(v).expect("each names its section");
+            assert!(section.contains('-'), "{section}");
+            // Nothing of the Binary it came in.
+            assert!(!v.to_string().contains("bin-0001"), "{v}");
             assert!(v["id"].as_str().unwrap().starts_with("ccda-"));
             assert!(v["id"].as_str().unwrap().len() <= 64);
+        }
+    }
+
+    /// The same document laid out again: other indentation, its narrative
+    /// numbered again, attributes in another order.
+    fn rendered_again(doc: &[u8]) -> Vec<u8> {
+        let s = std::str::from_utf8(doc).unwrap();
+        let s = s.replace("\n  ", "\n\t ").replace("><", ">\n<");
+        let s = s
+            .replace(" ID=\"", " ID=\"n-")
+            .replace("value=\"#", "value=\"#n-");
+        let s = s.replace(
+            "<code code=\"314076\" codeSystem=\"2.16.840.1.113883.6.88\">",
+            "<code codeSystem=\"2.16.840.1.113883.6.88\" code=\"314076\">",
+        );
+        assert_ne!(s, std::str::from_utf8(doc).unwrap());
+        s.into_bytes()
+    }
+
+    #[test]
+    fn a_document_laid_out_again_gives_the_same_resources() {
+        let again = rendered_again(RECORD);
+        assert_eq!(
+            resources("pat-0001", Some("2020-02-02"), &again),
+            resources("pat-0001", Some("2020-02-02"), RECORD)
+        );
+    }
+
+    #[test]
+    fn a_birth_date_matches_to_the_precision_both_give() {
+        let of = |born| !resources("pat-0001", Some(born), RECORD).is_empty();
+        for (born, matches) in [
+            ("2020", true),
+            ("2020-02", true),
+            ("2020-02-02", true),
+            ("2020-02-02T00:00:00Z", true),
+            ("2021", false),
+            ("2020-03", false),
+            ("2020-02-03", false),
+            ("2020-02-0é", false),
+        ] {
+            assert_eq!(of(born), matches, "{born}");
         }
     }
 
@@ -1177,12 +1264,9 @@ mod tests {
         let ids = |v: Vec<Value>| v.iter().map(|r| r["id"].clone()).collect::<Vec<_>>();
         assert_eq!(ids(read()), ids(read()));
         // A later rendering, under another Binary, gives the same entries.
-        let again = resources("bin-0002", "pat-0001", Some("2020-02-02"), RECORD);
+        let again = resources("pat-0001", Some("2020-02-02"), RECORD);
         assert_eq!(ids(read()), ids(again));
-        assert_ne!(
-            ids(read()),
-            ids(resources("bin-0001", "pat-0002", None, RECORD))
-        );
+        assert_ne!(ids(read()), ids(resources("pat-0002", None, RECORD)));
     }
 
     #[test]
@@ -1195,7 +1279,7 @@ mod tests {
         assert_eq!(c[0]["recordedDate"], "2024-03-01T10:15:00-05:00");
         assert_eq!(c[0]["clinicalStatus"]["coding"][0]["code"], "active");
         assert_eq!(c[0]["subject"]["reference"], "Patient/pat-0001");
-        assert_eq!(read_from(c[0]).unwrap().1, "11450-4");
+        assert_eq!(read_from(c[0]).unwrap(), "11450-4");
         assert_eq!(c[1]["clinicalStatus"]["coding"][0]["code"], "resolved");
         assert_eq!(c[1]["abatementDateTime"], "2024-01-24");
         assert_eq!(c[1]["code"]["coding"][1]["system"], crate::normalize::ICD10);
@@ -1359,7 +1443,7 @@ mod tests {
 
     #[test]
     fn what_did_not_happen_or_is_not_known_gives_nothing_and_shared_ids_lose_nothing() {
-        let all = resources("bin-0003", "pat-0001", Some("2020-02-02"), EDGES);
+        let all = resources("pat-0001", Some("2020-02-02"), EDGES);
         let count = |ty| of_type(&all, ty).len();
         // The section known by its LOINC code alone gives its done
         // procedure, not its planned one; the same code in another system
@@ -1389,10 +1473,10 @@ mod tests {
 
     #[test]
     fn a_document_of_a_patient_born_another_day_gives_nothing() {
-        assert!(resources("bin-0003", "pat-0001", Some("1990-01-01"), EDGES).is_empty());
-        assert!(resources("bin-0001", "pat-0001", Some("1990-01-01"), RECORD).is_empty());
+        assert!(resources("pat-0001", Some("1990-01-01"), EDGES).is_empty());
+        assert!(resources("pat-0001", Some("1990-01-01"), RECORD).is_empty());
         // With no birth date in the stream, the document is the patient's.
-        assert_eq!(resources("bin-0003", "pat-0001", None, EDGES).len(), 4);
+        assert_eq!(resources("pat-0001", None, EDGES).len(), 4);
     }
 
     #[test]

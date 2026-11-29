@@ -320,7 +320,7 @@ medrec records fields --kind claim             # the elements in many raw files,
 medrec search hemoglobin
 medrec results --code 718-7
 medrec meds --active
-medrec messages --person Robin                 # portal messages: who sent each, what it says, and the visit it names
+medrec messages --person Robin                 # portal messages: who sent each and the start of what it says; `records show <id>` gives all of it
 medrec schedule --person Robin                 # the vaccine doses CDC's schedule recommends by age, on their dates, beside those on file
 medrec note add Robin "Ask about the recheck" --tag question --about <record id>
 
@@ -615,8 +615,8 @@ ICD-10 code by what it is called, a report by its conclusion and a result by a
 value that is a text, a document by its title, the name its file came with or
 any private record that links it, a bill or receipt by its own words, with its
 copies and the statements and payments before and after it, and a study by its
-report. A claim, a visit, a prescription, a procedure, a result, a report or a
-vaccine is private too where the clinician it prints, by surname and first initial, is one
+report. A claim, a visit, a prescription, a procedure, a result, a report, a
+vaccine or a message is private too where the clinician it prints, by surname and first initial, is one
 whom a paper of the person's ties to what they treat, even when it spells out
 more of the name. So is a claim that prints a clinician and is of the day of a
 bill, a receipt or a visit's paper from such a practice (not a pharmacy), and
@@ -972,7 +972,7 @@ supported.
 |---|---|
 | `medrec_summary` | The household's people. With `person`: their current medicines (and those on hold or ended by their date), conditions and allergies, immunizations, the latest result of each test with the lab's range and flag, recent visits, and bills with an amount due |
 | `medrec_search` | Documents, records, imaging studies and notes holding every word of a query; a query naming lab tests (`blood tests`, `labs`) also finds every lab result, report and lab claim |
-| `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills`, `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due); `active` keeps current ones (not for `events`, whose `status` says which are still waiting), and conditions, allergies and medicines say what each source says of them ("What is current") |
+| `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills`, `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due); `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended), and conditions, allergies and medicines say what each source says of them ("What is current") |
 | `medrec_document` | A filed document's extracted text, in parts of up to 16,000 characters, with page breaks marked, and its `labeled` lines, a line each and at most 20: a bill's amount due, and (0.9.12 and later) the follow-ups and drugs its labeled lines give, a drug "from a paper" |
 
 Private items (above) are left out of an answer about the whole household,

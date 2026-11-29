@@ -2425,6 +2425,72 @@ fn a_ccdas_sections_are_records_of_their_document_merged_with_fhirs() {
     let again = import();
     assert_eq!(again["records_added"], 0, "{again}");
     assert_eq!(again["records_updated"], 0, "{again}");
+    // The same document laid out again and served under another Binary is
+    // a second paper of the same entries: no raw file is new or replaced,
+    // and each entry names both papers.
+    fn files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                files(&p, out);
+            } else if p.to_string_lossy().contains("/ccda-") {
+                out.push(p);
+            }
+        }
+    }
+    let raw = || {
+        let mut out = Vec::new();
+        files(&e.records(), &mut out);
+        out.sort();
+        let read = |p: &PathBuf| std::fs::read_to_string(p).unwrap();
+        out.iter().map(|p| (p.clone(), read(p))).collect::<Vec<_>>()
+    };
+    let before = raw();
+    assert_eq!(before.len(), 12);
+    use base64::Engine;
+    let laid_out = medrec::testdata::CCDA_XML
+        .replace("><", ">\n<")
+        .replace(" ID=\"", " ID=\"n-")
+        .replace("value=\"#", "value=\"#n-");
+    let mut lines: Vec<String> = medrec::testdata::stream_with_ccda()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let mut trailer: Value = serde_json::from_str(&lines.pop().unwrap()).unwrap();
+    for line in lines.clone() {
+        let mut v: Value = serde_json::from_str(&line).unwrap();
+        match (v["resourceType"].as_str(), v["id"].as_str()) {
+            (Some("Binary"), Some("bin-0001")) => {
+                v["id"] = "bin-0009".into();
+                v["data"] = base64::engine::general_purpose::STANDARD
+                    .encode(&laid_out)
+                    .into();
+            }
+            (Some("DocumentReference"), Some("doc-0001")) => {
+                v["id"] = "doc-0009".into();
+                v["content"][0]["attachment"]["url"] = "Binary/bin-0009".into();
+            }
+            _ => continue,
+        }
+        let t = v["resourceType"].as_str().unwrap().to_string();
+        let n = trailer["counts"][&t].as_u64().unwrap_or(0);
+        trailer["counts"][&t] = (n + 1).into();
+        lines.push(v.to_string());
+    }
+    lines.push(trailer.to_string());
+    let e = provider_env(&base, &(lines.join("\n") + "\n"));
+    let second = import();
+    assert_eq!(second["documents_added"], 1, "{second}");
+    assert_eq!(second["records_added"], 0, "{second}");
+    assert_eq!(raw(), before);
+    let v = index();
+    let both = v["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["documents"].as_array().is_some_and(|d| d.len() >= 2))
+        .count();
+    assert_eq!(both, 12, "every entry names both papers");
     let _ = std::fs::remove_dir_all(&e.root);
 }
 

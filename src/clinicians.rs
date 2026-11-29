@@ -118,11 +118,13 @@ impl Printed {
         // `PA` is a practice's as often as a degree.
         let degree = |w: &str| w != "PA" && nppes::around_a_name(w);
         let mut words = text.split(|c: char| c.is_whitespace() || c == ',');
-        // A performer can be a place, as a claim's provider can.
-        let person_field = if field == "performer" {
-            "provider"
-        } else {
-            field
+        // A performer can be a place, as a claim's provider can; a message's
+        // sender is a person as a visit's clinician is, unless an
+        // organization's words say otherwise.
+        let person_field = match field {
+            "performer" => "provider",
+            "from" => "practitioner",
+            _ => field,
         };
         let a_person = initial
             || text.contains(',')
@@ -895,6 +897,9 @@ mod tests {
         assert_eq!(one("procedure", "performer", "K Placeholder"), mind);
         assert_eq!(one("result", "performer", "PLACEHOLDER, KIM"), mind);
         assert_eq!(one("report", "performer", "K. Placeholder"), mind);
+        // A message's sender is a person by a plain name, as a visit's is.
+        assert_eq!(one("message", "from", "Kim Placeholder"), mind);
+        assert_eq!(one("message", "from", "K Placeholder"), mind);
         // A claim's provider and a performer can be a place's.
         assert_eq!(one("claim", "provider", "Kim Placeholder"), None);
         assert_eq!(one("procedure", "performer", "Kim Placeholder"), None);

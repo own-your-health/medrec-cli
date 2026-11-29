@@ -836,9 +836,13 @@ fn file_streamed(
             o.older = filing == Some(Filing::Older);
             owners.push(o);
         }
-        if let Some((binary, section)) = crate::ccda::read_from(&v) {
-            if let Some(path) = &prov.raw_path {
-                derived.push((path.clone(), binary.to_string(), section.to_string()));
+        if let Some(section) = crate::ccda::read_from(&v) {
+            let key = (
+                v["resourceType"].as_str().unwrap_or_default().to_string(),
+                v["id"].as_str().unwrap_or_default().to_string(),
+            );
+            if let (Some(path), Some(shas)) = (&prov.raw_path, ccda.get(&key)) {
+                derived.push((path.clone(), shas.clone(), section.to_string()));
             }
         }
         if let Some(mut rec) = normalize::record(&v, prov) {
@@ -908,7 +912,7 @@ fn file_streamed(
         &eob_docs,
         &written.paths,
     )?;
-    of_documents(&mut index, &ccda, &derived);
+    of_documents(&mut index, &derived);
     let mut papers = paper_words(folder, &mut index, &owners, &base_prov, &source_dir)?;
     // Before its raw files are read again, as one of the person's.
     record_source(&mut household, &person.id, &req.from, &header);
@@ -1269,13 +1273,15 @@ enum ReadFailure {
 }
 
 /// The resources the C-CDA documents among `binaries` give, added to
-/// `resources`, and each such Binary's SHA-256 by its id.
+/// `resources`, each with the documents that give it by their bytes'
+/// SHA-256, the newest first: by the document's own time, else the later in
+/// the stream. One entry in two documents, or twice in one, is one
+/// resource, as the newest gives it.
 fn from_ccda(
     resources: &mut Vec<RawResource>,
     binaries: &[Binary],
     patient: &str,
-) -> HashMap<String, String> {
-    let mut read = HashMap::new();
+) -> HashMap<(String, String), Vec<String>> {
     // The stream's patient's birth date, to know a document of somebody else.
     let born: Option<String> = resources
         .iter()
@@ -1284,53 +1290,65 @@ fn from_ccda(
             let v: Value = serde_json::from_str(&r.raw).ok()?;
             v.get("birthDate")?.as_str().map(str::to_string)
         });
-    // One entry in two documents, or twice in one, is one resource.
-    let mut ids = HashSet::new();
-    for b in binaries {
-        let given = crate::ccda::resources(&b.id, patient, born.as_deref(), &b.bytes);
-        if given.is_empty() {
-            continue;
+    let mut read = Vec::new();
+    for (at, b) in binaries.iter().enumerate() {
+        let (time, given) = crate::ccda::read(patient, born.as_deref(), &b.bytes);
+        if !given.is_empty() {
+            read.push((time, at, hash::sha256_hex(&b.bytes), given));
         }
-        read.insert(b.id.clone(), hash::sha256_hex(&b.bytes));
+    }
+    // Newest first. Times compare as written, which orders their days.
+    read.sort_by(|a, b| (&b.0, b.1).cmp(&(&a.0, a.1)));
+    let mut of: HashMap<(String, String), Vec<String>> = HashMap::new();
+    for (_, _, sha, given) in read {
         for v in given {
-            if let Ok(r) = RawResource::from_value(&v) {
-                if ids.insert((r.resource_type.clone(), r.id.clone())) {
-                    resources.push(r);
-                }
+            let Ok(r) = RawResource::from_value(&v) else {
+                continue;
+            };
+            let shas = of
+                .entry((r.resource_type.clone(), r.id.clone()))
+                .or_default();
+            if shas.is_empty() {
+                resources.push(r);
+            }
+            if !shas.contains(&sha) {
+                shas.push(sha.clone());
             }
         }
     }
-    read
+    of
 }
 
 /// A record read from a C-CDA names its document and section, and lists the
 /// document among its own.
-fn of_documents(
-    index: &mut PersonIndex,
-    ccda: &HashMap<String, String>,
-    derived: &[(String, String, String)],
-) {
-    for (raw, binary, section) in derived {
-        let Some(sha) = ccda.get(binary) else {
+fn of_documents(index: &mut PersonIndex, derived: &[(String, Vec<String>, String)]) {
+    for (raw, shas, section) in derived {
+        // Every document that gives it, the newest first.
+        let docs: Vec<String> = shas
+            .iter()
+            .filter_map(|sha| index.documents.iter().find(|d| has_bytes(d, sha)))
+            .map(|d| d.id.clone())
+            .collect();
+        let Some(newest) = docs.first() else {
             continue;
         };
-        let Some(doc) = index.documents.iter().find(|d| has_bytes(d, sha)) else {
-            continue;
-        };
-        let doc = doc.id.clone();
         for r in &mut index.records {
             let mut of = false;
             for p in &mut r.provenance {
                 if p.raw_path.as_deref() == Some(raw.as_str()) {
                     p.derived_from = Some(crate::model::DerivedFrom {
-                        document_id: doc.clone(),
+                        document_id: newest.clone(),
                         rule_id: format!("ccda:{section}"),
                     });
                     of = true;
                 }
             }
-            if of && !r.documents.contains(&doc) {
-                r.documents.push(doc.clone());
+            if of {
+                for doc in &docs {
+                    if !r.documents.contains(doc) {
+                        r.documents.push(doc.clone());
+                    }
+                }
             }
         }
     }
@@ -3837,6 +3855,56 @@ mod spool_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One entry in two documents is the newest document's, whichever comes
+    /// first in the stream, and names both.
+    #[test]
+    fn a_ccda_entry_in_two_documents_is_as_the_newest_gives_it() {
+        let older = crate::testdata::CCDA_XML;
+        let newer = older
+            .replacen(
+                r#"<effectiveTime value="20240601120000-0500"/>"#,
+                r#"<effectiveTime value="20240901120000-0500"/>"#,
+                1,
+            )
+            .replacen(
+                r#"<statusCode code="active"/>
+              <effectiveTime xsi:type="IVL_TS"><low value="20240301"/>"#,
+                r#"<statusCode code="completed"/>
+              <effectiveTime xsi:type="IVL_TS"><low value="20240301"/>"#,
+                1,
+            );
+        assert_ne!(newer, older);
+        let bin = |id: &str, s: &str| Binary {
+            id: id.into(),
+            content_type: Some("application/hl7-cda+xml".into()),
+            bytes: s.as_bytes().to_vec(),
+        };
+        let (old_sha, new_sha) = (
+            hash::sha256_hex(older.as_bytes()),
+            hash::sha256_hex(newer.as_bytes()),
+        );
+        for binaries in [
+            vec![bin("bin-0001", older), bin("bin-0002", &newer)],
+            vec![bin("bin-0002", &newer), bin("bin-0001", older)],
+        ] {
+            let mut resources = Vec::new();
+            let of = from_ccda(&mut resources, &binaries, "pat-0001");
+            let meds: Vec<Value> = resources
+                .iter()
+                .filter(|r| r.resource_type == "MedicationStatement")
+                .map(|r| serde_json::from_str(&r.raw).unwrap())
+                .collect();
+            assert_eq!(meds.len(), 1);
+            assert_eq!(meds[0]["status"], "completed");
+            let key = (
+                "MedicationStatement".to_string(),
+                meds[0]["id"].as_str().unwrap().to_string(),
+            );
+            assert_eq!(of[&key], vec![new_sha.clone(), old_sha.clone()]);
+            assert_eq!(resources.len(), 12);
+        }
+    }
 
     /// `merge` as one import of one resource files it: new when no record
     /// holds its resource, unchanged when one holds this provenance, else
