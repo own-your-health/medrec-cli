@@ -350,8 +350,8 @@ impl Kind {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordsArgs {
-    /// tests: each test's latest result. bills: statements. timeline: all.
-    /// schedule: vaccines by age.
+    /// tests: each test's latest result. bills: statements, kind bill.
+    /// timeline: all. schedule: vaccines by age.
     pub kind: Kind,
     /// Name, alias or id.
     #[serde(default)]
@@ -620,8 +620,8 @@ impl Toolset for MedrecTools {
             ToolDef::read(
                 RECORDS,
                 "List records",
-                "One kind of record, newest first. events: one per visit, stay or fill, with \
-                 you_owe; id gives one in full. results with name: one test over time.",
+                "One kind, newest first. events: one per visit, stay or fill, with \
+                 you_owe; id gives one. results with name: one test over time.",
             )
             .input::<RecordsArgs>()
             .output::<Page<Item>>(),
@@ -1631,7 +1631,9 @@ impl MedrecTools {
                         }
                         let currency = b["currency"].as_str().unwrap_or("USD");
                         let mut detail = "bill".to_string();
-                        if b["settled"] == true {
+                        if b["status"] == "cancelled" {
+                            detail.push_str(", cancelled");
+                        } else if b["settled"] == true {
                             detail.push_str(", paid");
                         } else if let Some(left) = b["left"].as_str() {
                             detail.push_str(&format!(", {left} {currency} left"));
@@ -1648,6 +1650,9 @@ impl MedrecTools {
                             doc_type: Some("bill".into()),
                             person_id: p.id.clone(),
                             printed: Printed::of_document(organization.as_deref()),
+                            fields: b
+                                .get("papers")
+                                .map(|v| Map::from_iter([("papers".to_string(), v.clone())])),
                             ..Default::default()
                         });
                     }
@@ -1669,8 +1674,10 @@ impl MedrecTools {
             }
         }
         private.label(&f, &h, &selected, &page, &mut items, person.is_none());
+        // Only what the kind takes: `active` is refused for messages.
         let narrow = match a.kind {
             Kind::Schedule => "name",
+            Kind::Messages => "person, since/until or name",
             _ => "person, since/until, active or name",
         };
         let mut out = page.page(items, narrow)?;

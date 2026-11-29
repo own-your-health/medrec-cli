@@ -205,13 +205,14 @@ pub fn bill_fields(r: &Value, fields: &mut Map<String, Value>) {
     }
 }
 
-/// The sum of a field over lines that all give it in one currency.
+/// The sum of a field over lines that all give it, in one currency; none
+/// where a line does not, since a part would read as the whole.
 fn sum(lines: &[Value], field: &str) -> Option<Value> {
     let mut total: i128 = 0;
     let mut currency: Option<&str> = None;
     let mut any = false;
     for l in lines {
-        let Some(a) = l.get(field) else { continue };
+        let a = l.get(field)?;
         let c = a["currency"].as_str().unwrap_or("USD");
         if currency.is_some_and(|x| x != c) {
             return None;
@@ -356,4 +357,29 @@ pub fn without_links(fields: &Map<String, Value>) -> Map<String, Value> {
         }
     }
     f
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bill with no total of its own has its lines' sum, only where every
+    /// line gives it.
+    #[test]
+    fn a_total_is_its_lines_only_where_each_gives_it() {
+        let usd = |v: f64| json!({"value": v, "currency": "USD"});
+        let part = |code: &str, kind: &str, v: f64| {
+            json!({"type": kind,
+                   "code": {"coding": [{"system": "urn:pk-med:bill-component", "code": code}]},
+                   "amount": usd(v)})
+        };
+        let r = json!({"resourceType": "Invoice", "lineItem": [
+            {"priceComponent": [part("billed", "base", 50.0), part("allowed", "informational", 40.0)]},
+            {"priceComponent": [part("billed", "base", 25.0)]},
+        ]});
+        let mut f = Map::new();
+        bill_fields(&r, &mut f);
+        assert_eq!(f["billed"], json!({"amount": "75.00", "currency": "USD"}));
+        assert!(f.get("allowed").is_none(), "{f:?}");
+    }
 }

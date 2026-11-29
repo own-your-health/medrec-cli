@@ -650,7 +650,14 @@ fn table(
     }
 
     // A source's own bills and payments (`bill` and `payment` records).
-    let from_records = from_records(&now.records, &evs, &mut met, &mut partial, &mut calls);
+    let from_records = from_records(
+        &now.records,
+        &evs,
+        payments,
+        &mut met,
+        &mut partial,
+        &mut calls,
+    );
     if !from_records.bills.is_empty() {
         // Newest first by date, then by id, as the paper bills are.
         let mut all_bills: Vec<(String, Value)> = std::mem::take(&mut out_bills)
@@ -732,6 +739,8 @@ fn table(
 
     // Not billed yet: each event's shares, by provider, nothing has met.
     let mut not_billed = Vec::new();
+    // What each payment of less than a share has still to be counted toward.
+    let mut toward_left: Vec<i128> = partial.iter().map(|pt| pt.paid).collect();
     for ev in &evs {
         let mut by_provider: BTreeMap<String, (Vec<String>, i128)> = BTreeMap::new();
         for c in claims_of(ev) {
@@ -750,12 +759,23 @@ fn table(
         for (provider, (claims, sum)) in by_provider {
             // A payment of less than these claims' share paid toward them:
             // only the rest is still owed, and from where it was paid.
-            let toward: Vec<&Partial> = partial
-                .iter()
-                .filter(|pt| !pt.claims.is_empty() && pt.claims.iter().all(|c| claims.contains(c)))
-                .collect();
-            let paid: i128 = toward.iter().map(|pt| pt.paid).sum();
-            let sum = sum.saturating_sub(paid);
+            // Counted where it shares a claim with the row, up to what is
+            // left of the row and of the payment, so none is counted twice.
+            let mut paid: i128 = 0;
+            let mut toward: Vec<&Partial> = Vec::new();
+            for (pt, left) in partial.iter().zip(toward_left.iter_mut()) {
+                if *left <= 0 || !pt.claims.iter().any(|c| claims.contains(c)) {
+                    continue;
+                }
+                let take = (*left).min(sum - paid);
+                if take <= 0 {
+                    continue;
+                }
+                *left -= take;
+                paid += take;
+                toward.push(pt);
+            }
+            let sum = sum - paid;
             if sum <= 0 {
                 continue;
             }
@@ -775,7 +795,7 @@ fn table(
                 row["fill"] = json!(true);
             }
             if paid > 0 {
-                row["paid"] = json!(money(paid));
+                row["paid_total"] = json!(money(paid));
                 row["paid_from"] =
                     json!(toward.iter().map(|pt| pt.from.clone()).collect::<Vec<_>>());
             }
@@ -948,6 +968,7 @@ fn meet(
 fn from_records(
     records: &[Record],
     evs: &[&Value],
+    household: &[Payment],
     met: &mut BTreeSet<String>,
     partial: &mut Vec<Partial>,
     calls: &mut Vec<Value>,
@@ -1065,8 +1086,12 @@ fn from_records(
         let of_detail = |d: &Value| amount_field(d.get("amount"));
         let period = r.fields.get("period");
         let mut applied: Vec<Value> = Vec::new();
-        if period.is_some() && !details.iter().any(|d| of_detail(d).is_some()) {
-            // A charge for a period: self-paid, of no claim.
+        // A charge for a period is self-paid, of no claim, unless the
+        // platform ties it to a visit or a bill by an amount.
+        let tied = |d: &&Value| {
+            (s(d, "visit").is_some() || s(d, "bill").is_some()) && of_detail(d).is_some()
+        };
+        if period.is_some() && !details.iter().any(tied) {
             self_paid.push(json!({
                 "payment": id,
                 "provider": field(r, "provider"),
@@ -1245,9 +1270,28 @@ fn from_records(
             }
         }
         let mut paid = on_bill.remove(r.id.as_str()).unwrap_or_default();
+        // What the household marked paid on it or a statement it lists, which
+        // its source may not show yet.
+        let mut marked_u: i128 = 0;
+        for pm in household
+            .iter()
+            .filter(|pm| pm.document == r.id || r.documents.contains(&pm.document))
+        {
+            let Some((u, c)) = amount_units(&pm.amount) else {
+                continue;
+            };
+            let mut row = of_household(pm, u, &c);
+            if c == currency {
+                marked_u += u;
+            } else {
+                row["counted"] = json!(false);
+            }
+            paid.push(row);
+        }
         in_order(&mut paid);
         let paid_u: i128 = paid
             .iter()
+            .filter(|p| p.get("counted") != Some(&json!(false)))
             .filter(|p| s(p, "currency") == Some(currency.as_str()))
             .filter_map(|p| s(p, "amount").and_then(units))
             .sum();
@@ -1282,15 +1326,17 @@ fn from_records(
         }
         row.insert("paid".into(), json!(paid));
         row.insert("paid_total".into(), json!(money(paid_u)));
-        // What the source says is still owed is its own figure, the payments
-        // it has netted already.
+        // What the source says is still owed is its own figure, net of the
+        // payments it knows; less what the household marked paid.
         let left = if b.settled || b.cancelled {
             0
         } else {
-            b.owed.as_ref().map_or(0, |(u, _)| *u)
-        };
-        row.insert("left".into(), json!(money(left.max(0))));
-        row.insert("settled".into(), json!(b.settled || b.cancelled));
+            b.owed.as_ref().map_or(0, |(u, _)| *u) - marked_u
+        }
+        .max(0);
+        let settled = b.settled || b.cancelled || (b.owed.is_some() && left == 0);
+        row.insert("left".into(), json!(money(left)));
+        row.insert("settled".into(), json!(settled));
         let due = b
             .owed
             .as_ref()
@@ -1302,7 +1348,7 @@ fn from_records(
             (Some(d), Some(o)) if 0 < d && d < o => Some("asks_less"),
             _ => None,
         };
-        if let Some(reason) = reason.filter(|_| !b.settled && !b.cancelled) {
+        if let Some(reason) = reason.filter(|_| !settled) {
             calls.push(json!({
                 "reason": reason,
                 "bill": r.id,
@@ -1391,6 +1437,23 @@ pub fn ties(bills: &Value) -> Vec<(String, String)> {
     out
 }
 
+/// What a source's bill (a row keyed by its `record`) is of, as `(of, bill)`:
+/// the claim it bills and its event. Privacy follows each to the bill.
+pub fn record_ties(bills: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (id, b) in bills["bills"].as_object().into_iter().flatten() {
+        if b.get("record").is_none() {
+            continue;
+        }
+        for k in ["claim", "event"] {
+            if let Some(of) = b[k].as_str() {
+                out.push((of.to_string(), id.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// The bills a `bills.json` says are settled, by document id.
 pub fn settled(bills: &Value) -> BTreeSet<String> {
     bills["bills"]
@@ -1456,18 +1519,31 @@ pub fn mark_paid(
         ))));
     }
     let idx = folder.index(p).map_err(failed(RECORDS))?;
-    let Some(d) = idx.documents.iter().find(|d| d.id == document) else {
-        return Err(Failed::Refused(CliError::NotFound(format!(
-            "{} has no document {}",
-            crate::printable(&p.name),
-            crate::printable(document)
-        ))));
-    };
-    if d.doc_type.as_deref() != Some("bill") {
+    // A paper bill by its document id, or a source's bill by its record id
+    // or a statement it lists.
+    let source_bill = idx.records.iter().any(|r| {
+        r.kind == "bill" && (r.id == document || r.documents.iter().any(|d| d == document))
+    });
+    if !source_bill && crate::ids::is_valid("r", document) {
         return Err(Failed::Refused(CliError::Usage(format!(
-            "{} is not a bill",
+            "{} is not a source's bill",
             crate::printable(document)
         ))));
+    }
+    if !source_bill {
+        let Some(d) = idx.documents.iter().find(|d| d.id == document) else {
+            return Err(Failed::Refused(CliError::NotFound(format!(
+                "{} has no bill {}",
+                crate::printable(&p.name),
+                crate::printable(document)
+            ))));
+        };
+        if d.doc_type.as_deref() != Some("bill") {
+            return Err(Failed::Refused(CliError::Usage(format!(
+                "{} is not a bill",
+                crate::printable(document)
+            ))));
+        }
     }
     let amount = Amount {
         amount: decimal(units(&amount.amount).unwrap_or(0)),
@@ -1622,7 +1698,7 @@ mod tests {
         assert_eq!(nb("r_talkclaimoneaaaaaaaa"), None);
         let two = nb("r_talkclaimtwoaaaaaaaa").expect("the rest is still owed");
         assert_eq!(
-            (&two["you_owe"], &two["paid"]),
+            (&two["you_owe"], &two["paid_total"]),
             (&json!("10.00"), &json!("20.00"))
         );
         assert_eq!(
@@ -1652,6 +1728,76 @@ mod tests {
         }
         let talk = row(&v, "payments", "record", "r_talkpayaaaaaaaaaaaaa");
         assert_eq!(talk["applied"].as_array().unwrap().len(), 2);
+    }
+
+    /// A part payment of a visit with a claim of no share still counts
+    /// toward the share; a subscription priced by an item that names no
+    /// visit is still self-paid.
+    #[test]
+    fn a_part_payment_counts_beside_a_claim_of_no_share() {
+        let f: Value = serde_json::from_str(FROM_SOURCES).unwrap();
+        let mut idx = index_of(Vec::new());
+        let prov = f["records"][0]["provenance"].clone();
+        let rec = |id: &str, kind: &str, date: &str, fields: Value| {
+            serde_json::from_value::<Record>(json!({"id": id, "kind": kind, "key": id,
+                "date": date, "display": kind, "fields": fields, "provenance": prov}))
+            .unwrap()
+        };
+        let usd = |a: &str| json!({"amount": a, "currency": "USD"});
+        idx.records = vec![
+            rec(
+                "r_zeroclaimaaaaaaaaaaa",
+                "claim",
+                "2024-08-06",
+                json!({"visit": "r_zerovisitaaaaaaaaaaa"}),
+            ),
+            rec(
+                "r_shareclaimaaaaaaaaaa",
+                "claim",
+                "2024-08-06",
+                json!({"visit": "r_zerovisitaaaaaaaaaaa"}),
+            ),
+            rec(
+                "r_zeropayaaaaaaaaaaaaa",
+                "payment",
+                "2024-08-20",
+                json!({
+                "amount": usd("5.00"), "provider": "Example Ear Clinic",
+                "detail": [{"visit": "r_zerovisitaaaaaaaaaaa", "amount": usd("5.00")}]}),
+            ),
+            rec(
+                "r_pricedsubaaaaaaaaaaa",
+                "payment",
+                "2024-08-01",
+                json!({
+                "amount": usd("60.00"), "provider": "Example Ear Clinic",
+                "period": {"start": "2024-08-01", "end": "2024-08-31"},
+                "detail": [{"amount": usd("60.00")}]}),
+            ),
+        ];
+        let claim = |id: &str, owe: &str| {
+            json!({"record": id, "kind": "claim", "role": "office",
+            "rule": "C1", "provider": "Example Ear Clinic", "you_owe": owe})
+        };
+        let events = json!({"schema": "events/v1", "person": "p_test", "events": [
+            {"id": "e_zeroaaaaaaaaaaaaaaaa", "kind": "outpatient", "start": "2024-08-06",
+             "end": "2024-08-06", "place": "Example Ear Clinic",
+             "money": {"currency": "USD", "you_owe": "20.00"},
+             "members": [claim("r_zeroclaimaaaaaaaaaaa", "0.00"), claim("r_shareclaimaaaaaaaaaa", "20.00")]}
+        ], "pending": [], "aliases": {}});
+        let v = build(&person(), &idx, &PersonText::new("p_test"), &events, &[]);
+        let rows = v["not_billed"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{v}");
+        assert_eq!(
+            (&rows[0]["you_owe"], &rows[0]["paid_total"]),
+            (&json!("15.00"), &json!("5.00"))
+        );
+        assert_eq!(
+            v["self_paid"][0]["payment"], "r_pricedsubaaaaaaaaaaa",
+            "{v}"
+        );
+        let call = row(&v, "worth_a_call", "reason", "subscription_and_share");
+        assert_eq!(call["claim"], "r_shareclaimaaaaaaaaaa");
     }
 
     #[test]

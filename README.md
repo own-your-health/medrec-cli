@@ -560,13 +560,16 @@ events together` command that attaches it there, and a bill whose amount
 due is inferred (0.9.13 and later). It also shows the bills and desk
 payments worth a call: a bill
 that asks more or less than its claim says is owed, a bill with no claim
-behind it, a copay paid at the desk that the claims say was not owed. A
+behind it, a copay paid at the desk that the claims say was not owed, and
+(0.9.15 and later) a source's payment of more than its visit's share, or a
+share a claim shows in a period a subscription already paid for. A
 settled bill is not among them, nor one that says it charges for storage or
 is self-pay for want of a claim, since no insurer is billed for those. It
 then lists the shares the claims say are owed that no bill has asked for
 yet, with pharmacy fills marked, since those are usually paid at the
 counter. `--limit` bounds the bills; the other two lists are shown whole.
-`paid` takes a `bill` document's id (`d_…`) and `undo` a payment id
+`paid` takes a `bill` document's id (`d_…`), or (0.9.15 and later) a
+source's bill's record id (`r_…`) or a statement it lists, and `undo` a payment id
 (`o_…`) that `bills payments` lists. Payments are kept in the person's
 `marks.json`, apart from the event decisions in `overrides.json`.
 Receipts give what was paid and
@@ -981,7 +984,7 @@ supported.
 |---|---|
 | `medrec_summary` | The household's people. With `person`: their current medicines (and those on hold or ended by their date), conditions and allergies, immunizations, the latest result of each test with the lab's range and flag, recent visits, and bills with an amount due |
 | `medrec_search` | Documents, records, imaging studies and notes holding every word of a query; a query naming lab tests (`blood tests`, `labs`) also finds every lab result, report and lab claim |
-| `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills` (statements, and from 0.9.15 a source's own bills, kind `bill`), `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due); `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended), and conditions, allergies and medicines say what each source says of them ("What is current") |
+| `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills` (statements, and from 0.9.15 a source's own bills, kind `bill` with `fields.papers` its statements' ids), `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due); `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended), and conditions, allergies and medicines say what each source says of them ("What is current") |
 | `medrec_document` | A filed document's extracted text, in parts of up to 16,000 characters, with page breaks marked, and its `labeled` lines, a line each and at most 20: a bill's amount due, and (0.9.12 and later) the follow-ups and drugs its labeled lines give, a drug "from a paper" |
 
 Private items (above) are left out of an answer about the whole household,

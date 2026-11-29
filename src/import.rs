@@ -850,13 +850,31 @@ fn file_streamed(
             for w in &mut rec.words {
                 w.version = Some(version::content_digest(r)[..16].into());
             }
-            // A bill's account is the Account the stream has.
+            // A bill's account is the Account the stream has, else the one
+            // an earlier import filed under this source.
             if rec.kind == "bill" {
                 let named = normalize::path_str(&v, "account.reference")
                     .and_then(|t| crate::providers::local(t, base_prov.source.fhir_base.as_deref()))
                     .filter(|(ty, _)| *ty == "Account")
-                    .and_then(|(_, id)| accounts.get(id));
-                if let Some(n) = named {
+                    .map(|(_, id)| id);
+                let number = match named {
+                    Some(id) => match accounts.get(id) {
+                        Some(n) => Some(n.clone()),
+                        None => {
+                            let rel = format!("{source_dir}/{}.json", id_sub("Account", id));
+                            folder
+                                .store
+                                .read_text(&rel)?
+                                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                                .as_ref()
+                                .and_then(|a| normalize::path_str(a, "identifier.0.value"))
+                                .filter(|n| !n.is_empty())
+                                .map(str::to_string)
+                        }
+                    },
+                    None => None,
+                };
+                if let Some(n) = number {
                     rec.fields.insert("account".into(), serde_json::json!(n));
                 }
             }
@@ -2599,9 +2617,11 @@ pub(crate) fn take_from_another(
         let Some(mut new) = read(&p)?.filter(|n| n.key == r.key) else {
             continue;
         };
-        // A fill's is its prescription's.
-        if let Some(of) = r.fields.get("prescriber") {
-            new.fields.entry("prescriber").or_insert(of.clone());
+        // A fill's is its prescription's, and a bill's account its Account's.
+        for k in ["prescriber", "account"] {
+            if let Some(of) = r.fields.get(k) {
+                new.fields.entry(k).or_insert(of.clone());
+            }
         }
         let was = showed(r);
         r.fields = new.fields;

@@ -2663,6 +2663,77 @@ fn a_sources_bill_and_payments_are_records_its_statement_is_the_bills_paper() {
         ["owes 30.00 USD", "paid 10.00 USD", "paid 20.00 USD"],
         "{timeline}"
     );
+
+    // A mark on its statement is a payment of the bill.
+    e.ok(&[
+        "bills",
+        "paid",
+        statement["id"].as_str().unwrap(),
+        "--on",
+        "2026-03-25",
+        "--amount",
+        "30.00",
+    ]);
+    let list = e.ok(&["bills", "list"]);
+    let row = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["record"] == bill["id"])
+        .unwrap();
+    assert_eq!(
+        (&row["paid_total"], &row["left"], &row["settled"]),
+        (
+            &serde_json::json!("50.00"),
+            &serde_json::json!("0.00"),
+            &serde_json::json!(true)
+        ),
+        "{row}"
+    );
+
+    // A later export that changes the bill and not its account keeps the
+    // account.
+    let mut lines: Vec<String> = medrec::testdata::stream_with_payments()
+        .lines()
+        .filter(|l| !l.contains("\"resourceType\":\"Account\""))
+        .map(|l| match l.contains("\"resourceType\":\"Invoice\"") {
+            true => l
+                .replace(
+                    "\"totalNet\":{\"value\":30.0",
+                    "\"totalNet\":{\"value\":25.0",
+                )
+                .replace("\"versionId\":\"1\"", "\"versionId\":\"2\"")
+                .replace("2026-03-25T11:00:00Z", "2026-03-26T11:00:00Z"),
+            false => l.to_string(),
+        })
+        .collect();
+    let mut trailer: Value = serde_json::from_str(&lines.pop().unwrap()).unwrap();
+    trailer["counts"]["Account"] = 0.into();
+    lines.push(trailer.to_string());
+    let later = provider_env(&base, &(lines.join("\n") + "\n"));
+    later.ok(&[
+        "import",
+        "--from",
+        "fakeprov",
+        "--from-profile",
+        "adult1",
+        "--patient",
+        "pat-0001",
+        "--person",
+        "Robin",
+    ]);
+    let list = later.ok(&["bills", "list"]);
+    let row = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["record"] == bill["id"])
+        .unwrap_or_else(|| panic!("{list}"));
+    assert_eq!(
+        (&row["account"], &row["amount_due"]),
+        (&serde_json::json!("0000001"), &serde_json::json!("25.00")),
+        "{row}"
+    );
     let _ = std::fs::remove_dir_all(&e.root);
 }
 

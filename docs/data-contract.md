@@ -2106,7 +2106,7 @@ that leaves a private member out and ignores them still names it, and
 `records-message-<n>.json`, whose messages a reader that does not know them
 may show or count without their rules; and (0.9.15) a source's bills in
 `bills.json`, keyed by record id, which a reader that joins every bill to
-`documents.json` cannot find, with `paid` on a `not_billed` row, without
+`documents.json` cannot find, with `paid_total` on a `not_billed` row, without
 which it would show a part paid as not paid at all.
 `reader` (0.9.11 and later) is the oldest medrec version whose contract a
 reader must follow to read the views: medrec raises it, in the release that
@@ -2233,7 +2233,11 @@ bill is `past_due`; a reader works `past_due` out for the day it answers.
 It is made without the household's payments: a reader leaves out the
 bills `bills.json` has `settled` as it answers (0.9.1 and later). A bill
 whose amount due is an invoice's only amount carries `amount_due_from`, as
-its statement does (0.9.13 and later): a reader says it is inferred. Each
+its statement does (0.9.13 and later): a reader says it is inferred. A
+source's bill (0.9.15 and later) is listed by what it says is still owed,
+with `record`, its record id, and `document`, its first statement's id, else
+its record id; a reader leaves it out when `bills.json` has it `settled`
+under `record`. A statement a source's bill lists is not listed itself. Each
 medicine, condition, allergy and visit carries its record's `id`, a
 vaccine its last dose's and a latest result its own (0.9.1 and later), so
 a reader finds them in `private.json`. A vaccine a claim tells of (Records,
@@ -2504,10 +2508,13 @@ when they have no bills. It is made from the person's documents, their
  }}
 ```
 
-- **`bills`**, by document id, newest first by `date` (the statement date,
-  else the document's), then by id: every `bill` that is not
-  `same_statement_as` another. A reader joins it to `documents.json` by
-  id. `copies` lists the later copies of the same statement, and
+- **`bills`**, by document id for a paper bill and (0.9.15 and later) by
+  record id for a source's bill, newest first by `date` (the statement
+  date, else the document's; a source's bill's first day), then by id: every
+  `bill` document that is not `same_statement_as` another nor a statement a
+  source's bill lists, and every source's bill. A reader joins a paper bill
+  to `documents.json` by id, and a source's bill (it has `record`) to its
+  record. `copies` lists the later copies of the same statement, and
   `copy_of` maps each copy to the bill it copies.
   `amount_due`, `due_date` and `phone` are the statement's, each absent
   when it gives none, and `amount_due_from` (0.9.13 and later) the
@@ -2550,7 +2557,8 @@ when they have no bills. It is made from the person's documents, their
   is the bill it pays. One that pays no bill, paid on a day of an event
   whose place or a claim's provider is its organization (the only such
   event), is a desk payment: `event` names that visit.
-- **`worth_a_call`**, the bills' order, then desk payments. A `settled` bill
+- **`worth_a_call`**: the paper bills' calls in their order, then (0.9.15
+  and later) the source's payments' and bills', then desk receipts'. A `settled` bill
   is never in it, for any reason (0.9.6 and later):
   - `asks_more`: the bill asks more than its claim's share.
   - `asks_less`: it asks less, above zero.
@@ -2558,14 +2566,21 @@ when they have no bills. It is made from the person's documents, their
     no event and follows no earlier bill from the same biller. Insurance
     may not have been billed. A `self_pay` bill is not one (0.9.6 and later).
   - `desk_copay`: a desk payment above what that visit's claims from its
-    organization (else all its claims) say is owed; `bill` is the receipt.
+    organization (else all its claims) say is owed; `bill` is the receipt,
+    or (0.9.15 and later) `payment` the source's payment.
+  - `paid_more` (0.9.15 and later): a source's payment of a visit above its
+    claims' share, with `payment` and, of one claim, `claim`.
+  - `subscription_and_share` (0.9.15 and later): a claim with a share in a
+    period a subscription paid for, with `payment` and `claim`.
 
   `asked` is the bill's `amount_due` or the amount paid at the desk, and
   `owed` the claims' share.
 - **`not_billed`**, the events' order, then by provider: each event's
   claims with a share above zero that no bill and no desk payment has met,
   summed per provider. A bill meets its `claim` and its event's claims from
-  its organization; a desk payment, the claims it was compared with. `fill`
+  its organization; a desk payment, the claims it was compared with, when
+  it is at least their share (0.9.15 and later; less is paid toward them,
+  below). `fill`
   is `true` for a pharmacy fill, usually paid at the counter, and absent
   otherwise.
 - **Entered in error** (0.9.9 and later). The bills are made of the papers,
@@ -2605,10 +2620,12 @@ when they have no bills. It is made from the person's documents, their
   event's one claim whose share equals `amount_due`, else its one claim from
   the bill's organization, else its only claim. It meets that claim and the
   event's claims from its organization, as a paper bill does. `paid` lists
-  the `payment` records that pay it (`from: "payment"`, by `record`).
-  `left` is `amount_due`, the source's own figure net of what it was paid,
-  and `settled` is `true` when its status is `balanced`, it owes nothing, or
-  it is `cancelled`. `asks_more` and `asks_less` are as for a paper bill.
+  the `payment` records that pay it (`from: "payment"`, by `record`) and the
+  household's payments marked on it, by its record id or a statement it
+  lists (`from: "household"`). `left` is `amount_due`, the source's own
+  figure net of the payments it knows, less what the household marked, and
+  `settled` is `true` when its status is `balanced`, nothing is left, or it
+  is `cancelled`. `asks_more` and `asks_less` are as for a paper bill.
 - **`payments`** (0.9.15 and later), the `payment` records in order of date,
   each with `record`, `provider`, `on`, `amount`, `currency`, and `applied`:
   what it paid, each `{bill, amount}`, `{visit, claims, amount}` or `{event,
@@ -2636,7 +2653,7 @@ when they have no bills. It is made from the person's documents, their
 - **Less than a share** (0.9.15 and later). A receipt or a payment below the
   share of the claims it is compared with meets none of them: what it paid
   is paid toward them. Their `not_billed` row's `you_owe` is the rest, with
-  `paid`, what was paid toward them, and `paid_from`, where: `{from:
+  `paid_total`, what was paid toward them, and `paid_from`, where: `{from:
   "receipt", document}` or `{from: "payment", record}`. A row with nothing
   left is not listed.
 - **What is private** (0.9.15 and later). A source's bill and a payment are

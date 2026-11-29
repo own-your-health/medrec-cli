@@ -757,7 +757,7 @@ enum BillsCmd {
     },
     /// Mark a bill paid, as on a receipt that was never filed.
     Paid {
-        /// The bill's document id (d_…).
+        /// The bill's document id (d_…), or a source's bill's record id (r_…).
         document: String,
         /// The day it was paid (YYYY-MM-DD).
         #[arg(long)]
@@ -1779,6 +1779,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
         BillsCmd::List { person, list } => {
             let (f, h) = read(store, cli)?;
             let (mut items, mut calls, mut not_billed) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut paid_by_source, mut self_paid) = (Vec::new(), Vec::new());
             let mut unreadable: Vec<String> = Vec::new();
             let mut notes: Vec<String> = Vec::new();
             let selected = medrec::people::selected(&h, person.as_deref())?;
@@ -1826,6 +1827,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                     if row.get("record").is_none() {
                         row["document"] = id.clone().into();
                     }
+                    row["id"] = id.clone().into();
                     row["person"] = p.id.clone().into();
                     row["person_name"] = p.name.clone().into();
                     items.push(row);
@@ -1833,6 +1835,8 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 for (key, into) in [
                     ("worth_a_call", &mut calls),
                     ("not_billed", &mut not_billed),
+                    ("payments", &mut paid_by_source),
+                    ("self_paid", &mut self_paid),
                 ] {
                     for mut row in v[key].as_array().cloned().unwrap_or_default() {
                         row["person"] = p.id.clone().into();
@@ -1849,7 +1853,13 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             });
             not_billed.sort_by_key(|v| std::cmp::Reverse(date(v, "start")));
             let shown = list.take(&items);
-            let doc = serde_json::json!({ "items": shown, "worth_a_call": calls, "not_billed": not_billed });
+            let doc = serde_json::json!({
+                "items": shown,
+                "worth_a_call": calls,
+                "not_billed": not_billed,
+                "payments": paid_by_source,
+                "self_paid": self_paid,
+            });
             let mut doc = noted(doc, &notes);
             if !unreadable.is_empty() {
                 doc["marks_unreadable"] = unreadable.into();
@@ -1865,14 +1875,29 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                         "paid_total",
                         "left",
                         "settled",
-                        "document",
+                        "id",
                     ],
                 );
                 if !calls.is_empty() {
                     println!();
                     table(
                         &serde_json::json!({ "items": v["worth_a_call"] }),
-                        &["reason", "person_name", "asked", "owed", "bill", "claim"],
+                        &[
+                            "reason",
+                            "person_name",
+                            "asked",
+                            "owed",
+                            "bill",
+                            "payment",
+                            "claim",
+                        ],
+                    );
+                }
+                if !self_paid.is_empty() {
+                    println!();
+                    table(
+                        &serde_json::json!({ "items": v["self_paid"] }),
+                        &["provider", "person_name", "amount", "currency", "payment"],
                     );
                 }
                 if !not_billed.is_empty() {
@@ -1884,6 +1909,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                             "person_name",
                             "provider",
                             "you_owe",
+                            "paid_total",
                             "event",
                             "fill",
                         ],
@@ -1897,9 +1923,9 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             on,
             amount,
         } => {
-            if !medrec::ids::is_valid("d", document) {
+            if !medrec::ids::is_valid("d", document) && !medrec::ids::is_valid("r", document) {
                 return Err(CliError::Usage(format!(
-                    "`{}` is not a document id (d_…)",
+                    "`{}` is not a bill's document id (d_…) or a source's bill's record id (r_…)",
                     medrec::printable(document)
                 )));
             }

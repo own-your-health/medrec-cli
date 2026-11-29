@@ -702,9 +702,12 @@ fn statuses(idx: &mut PersonIndex, tmp: &Path) -> Result<usize, CliError> {
                 };
                 now.status = new.status;
                 now.fields = new.fields;
-                // A fill's is its prescription's.
-                if let Some(p) = r.fields.get("prescriber") {
-                    now.fields.entry("prescriber").or_insert(p.clone());
+                // A fill's is its prescription's, and a bill's account its
+                // Account's.
+                for k in ["prescriber", "account"] {
+                    if let Some(p) = r.fields.get(k) {
+                        now.fields.entry(k).or_insert(p.clone());
+                    }
                 }
             }
         }
@@ -797,7 +800,7 @@ fn agrees(shape: &Record, r: &Record) -> bool {
         }
         Some(v)
     };
-    let elsewhere = ["prescriber", about::FIELD, panels::MEMBERS];
+    let elsewhere = ["prescriber", "account", about::FIELD, panels::MEMBERS];
     let said = |(k, v): (&String, &Value)| {
         let same = shape.fields.get(k) == Some(v) || read(k).as_ref() == Some(v);
         same || elsewhere.contains(&k.as_str())

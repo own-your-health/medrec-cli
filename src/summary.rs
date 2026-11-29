@@ -156,8 +156,12 @@ pub struct ResultRow {
 /// medrec does not know whether it was paid.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Bill {
-    /// The document's id.
+    /// The document's id; of a source's bill, its first statement's, else
+    /// its record id.
     pub document: String,
+    /// A source's bill's record id (0.9.15 and later).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -568,11 +572,18 @@ fn bills(
     today: &str,
     settled: &std::collections::BTreeSet<String>,
 ) -> Vec<Bill> {
+    // A source's bill's statement is that bill's, not a bill of its own.
+    let source_papers: std::collections::BTreeSet<&str> = idx
+        .records
+        .iter()
+        .filter(|r| r.kind == "bill")
+        .flat_map(|r| r.documents.iter().map(String::as_str))
+        .collect();
     let mut docs: Vec<&crate::model::Document> = idx
         .documents
         .iter()
         .filter(|d| d.doc_type.as_deref() == Some("bill") && d.same_statement_as.is_none())
-        .filter(|d| d.statement.is_some())
+        .filter(|d| d.statement.is_some() && !source_papers.contains(d.id.as_str()))
         .collect();
     let when = |d: &crate::model::Document| {
         let s = d.statement.as_ref();
@@ -580,6 +591,8 @@ fn bills(
             .or_else(|| d.date.clone())
     };
     docs.sort_by_key(|d| std::cmp::Reverse(when(d)));
+    let mut when_of: BTreeMap<String, Option<String>> =
+        docs.iter().map(|d| (d.id.clone(), when(d))).collect();
     let mut out: Vec<(String, Bill)> = Vec::new();
     for d in docs {
         let s = d.statement.as_ref().expect("filtered on a statement");
@@ -599,6 +612,7 @@ fn bills(
             account,
             Bill {
                 document: d.id.clone(),
+                record: None,
                 title: d.title.clone().map(|t| clip(&t, CLIP)),
                 organization: d.organization.clone(),
                 statement_date: s.statement_date.clone(),
@@ -610,10 +624,53 @@ fn bills(
             },
         ));
     }
-    out.into_iter()
+    let mut out: Vec<Bill> = out
+        .into_iter()
         .map(|(_, b)| b)
         .filter(|b| owes(&b.amount_due) && !settled.contains(&b.document))
-        .collect()
+        .collect();
+    // A source's own bills, by what each says is still owed.
+    for r in idx.records.iter().filter(|r| r.kind == "bill") {
+        let owed = r.fields.get("owed");
+        let amount = owed.and_then(|o| o.get("amount")?.as_str());
+        let currency = owed
+            .and_then(|o| o.get("currency")?.as_str())
+            .unwrap_or("USD");
+        let Some(amount) = amount.and_then(crate::claims::units) else {
+            continue;
+        };
+        let due = format!("{} {currency}", crate::claims::decimal(amount));
+        let gone = matches!(r.status.as_deref(), Some("cancelled") | Some("balanced"));
+        if gone || !owes(&due) || settled.contains(&r.id) {
+            continue;
+        }
+        when_of.insert(r.id.clone(), r.date.clone());
+        out.push(Bill {
+            document: r.documents.first().cloned().unwrap_or_else(|| r.id.clone()),
+            record: Some(r.id.clone()),
+            title: Some(clip(&r.display, CLIP)),
+            organization: r
+                .fields
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            statement_date: r.date.clone(),
+            amount_due: due,
+            amount_due_from: None,
+            due_date: None,
+            past_due: false,
+            statements: r.documents.len().max(1),
+        });
+    }
+    // Newest first, as the statements are; a sort that keeps their order.
+    let key = |b: &Bill| {
+        when_of
+            .get(b.record.as_ref().unwrap_or(&b.document))
+            .cloned()
+            .flatten()
+    };
+    out.sort_by_key(|b| std::cmp::Reverse(key(b)));
+    out
 }
 
 /// A newest statement without an amount: kept as a marker so an older
@@ -621,6 +678,7 @@ fn bills(
 fn unpaid_unknown(d: &crate::model::Document) -> Bill {
     Bill {
         document: d.id.clone(),
+        record: None,
         title: None,
         organization: None,
         statement_date: None,

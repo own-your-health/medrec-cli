@@ -316,6 +316,41 @@ fn the_tools_answer_from_the_folder_within_their_schemas() {
     let _ = std::fs::remove_dir_all(&e.root);
 }
 
+/// A page of messages says how to narrow it by what that kind takes, and
+/// `active` is not one.
+#[test]
+fn a_page_of_messages_names_no_active() {
+    let e = Env::new("messages-page");
+    e.ok(&["init", e.records().to_str().unwrap()]);
+    e.ok(&[
+        "people",
+        "add",
+        "Robin Testperson",
+        "--birth-date",
+        "2020-02-02",
+    ]);
+    e.with_provider(&medrec::testdata::stream_with_messages(), "provider")
+        .ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            "pat-0001",
+            "--person",
+            "Robin",
+        ]);
+    let t = e.tools();
+    let r = call(&t, RECORDS, json!({"kind": "messages", "limit": 1}));
+    let v = assert_fits(&t, RECORDS, &r).clone();
+    let hint = v["hint"].as_str().unwrap_or_else(|| panic!("{v}"));
+    assert!(
+        hint.ends_with("narrow with person, since/until or name."),
+        "{hint}"
+    );
+}
+
 /// A source's own bill is listed with the bills, by its record id, with what
 /// is left on it; its statement is not a bill of its own.
 #[test]
@@ -361,6 +396,28 @@ fn a_sources_bill_is_listed_with_the_bills() {
     assert!(
         !items.iter().any(|i| i["kind"] == "document"),
         "the statement is the bill's paper: {v}"
+    );
+    // The summary lists the bill by what it says is owed, not its statement.
+    let r = call(&t, SUMMARY, json!({"person": "Robin"}));
+    let v = assert_fits(&t, SUMMARY, &r).clone();
+    let section = v["summary"]["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["section"] == "bills")
+        .unwrap_or_else(|| panic!("{v}"))
+        .clone();
+    let due = section["items"].as_array().unwrap();
+    assert_eq!(due.len(), 1, "{section}");
+    // Under its statement's id, which `medrec_document` opens.
+    assert_eq!(
+        (&due[0]["detail"], &due[0]["source"]),
+        (&json!("30.00 USD due"), &json!("Example Health")),
+        "{section}"
+    );
+    assert!(
+        due[0]["id"].as_str().unwrap().starts_with("d_"),
+        "{section}"
     );
 }
 
