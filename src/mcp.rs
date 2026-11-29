@@ -1478,6 +1478,16 @@ impl MedrecTools {
                                 )
                             })
                             .collect();
+                    // A bill whose payment equals another visit's claim.
+                    let conflicts: std::collections::BTreeMap<String, String> = of_bills["bills"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(id, b)| {
+                            let event = b["conflict"]["event"].as_str()?;
+                            Some((id.clone(), event.to_string()))
+                        })
+                        .collect();
                     let lost = crate::bills::lost(&of_bills);
                     private.paid_errors.extend(
                         lost.iter()
@@ -1519,6 +1529,11 @@ impl MedrecTools {
                         let mut detail = label(d.doc_type.as_deref()).to_string();
                         if let Some(how) = s.and_then(crate::bill::inferred) {
                             detail.push_str(&format!(", amount due {how}"));
+                        }
+                        if let Some(event) = conflicts.get(&d.id) {
+                            detail.push_str(&format!(
+                                ", what was paid equals a claim of another visit ({event}), not this one's"
+                            ));
                         }
                         if past_due {
                             detail.push_str(", past due");
@@ -1959,7 +1974,7 @@ fn sections(s: summary::Summary) -> PersonSummary {
                 detail: Some(format!(
                     "{} due{}{}{}",
                     b.amount_due,
-                    if b.amount_due_inferred {
+                    if b.amount_due_from.is_some() {
                         " (inferred: the invoice's only amount)"
                     } else {
                         ""

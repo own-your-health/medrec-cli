@@ -75,6 +75,7 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "flywire",
     "embryooptions",
     "ecw",
+    "mycareplan",
 ];
 const INFO_TIMEOUT: Duration = Duration::from_secs(10);
 

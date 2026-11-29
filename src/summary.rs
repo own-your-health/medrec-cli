@@ -166,10 +166,11 @@ pub struct Bill {
     pub statement_date: Option<String>,
     /// `123.45 USD`.
     pub amount_due: String,
-    /// The amount due is an invoice's only amount, no label's (0.9.13 and
-    /// later): a reader says it is inferred.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub amount_due_inferred: bool,
+    /// Where the amount due was read from when no label gives it, as the
+    /// statement's `amount_due_from` (`only_amount`, 0.9.13 and later): a
+    /// reader says it is inferred.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount_due_from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due_date: Option<String>,
     /// The due date is before today.
@@ -602,7 +603,7 @@ fn bills(
                 organization: d.organization.clone(),
                 statement_date: s.statement_date.clone(),
                 amount_due: format!("{} {}", due.amount, due.currency),
-                amount_due_inferred: s.amount_due_from.is_some(),
+                amount_due_from: s.amount_due_from.clone(),
                 due_date: s.due_date.clone(),
                 past_due: s.due_date.as_deref().is_some_and(|d| d < today),
                 statements: 1,
@@ -624,7 +625,7 @@ fn unpaid_unknown(d: &crate::model::Document) -> Bill {
         organization: None,
         statement_date: None,
         amount_due: String::new(),
-        amount_due_inferred: false,
+        amount_due_from: None,
         due_date: None,
         past_due: false,
         statements: 1,

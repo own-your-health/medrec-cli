@@ -193,8 +193,9 @@ Document types: `visit_summary`, `lab_report`, `imaging_report`,
 `other`.
 
 **A bill's statement** (0.2.9 and later). A `bill` carries `statement`:
-`{statement_date, amount_due: {amount, currency}, due_date, account}`, each
-only where its text labels it (`Statement date`, `Amount due` or `Balance
+`{statement_date, amount_due: {amount, currency}, due_date, account,
+amount_due_from}`, each only where its text labels it (but for an
+invoice's only amount, below, with `amount_due_from`) (`Statement date`, `Amount due` or `Balance
 due`, `Due date` or `Please pay by`, `Account number` or `Guarantor
 account #`), on the label's line or, under a column's header, on the next
 line. An amount is a plain decimal with two places, negative for a credit.
@@ -234,7 +235,10 @@ is no bar. A reader says the amount is inferred, the invoice's only
 amount; `bills.json` carries `amount_due_from` on the bill too, and
 `settled` compares what was paid with it. A labelled `amount_due` has no
 `amount_due_from`, and a reader treats a value it does not know as
-inferred.
+inferred. A bill filed before 0.9.13 gains it from its stored text the
+next time a bill or receipt is filed for that person, or at `medrec
+reindex`; one an older medrec saved since, keeping the amount and dropping
+the marker, gets the marker back when its text gives the same amount.
 
 **Fields of a paper** (0.9.12 and later). A paper of any type but `bill`,
 `receipt`, `eob` and `insurance_card`, or of none, carries `fields`: what its
@@ -2146,7 +2150,9 @@ order. Notes are not in it; a reader adds them from `notes.md`.
 items; `standing` is uncut. It is computed as of no day, so no
 bill is `past_due`; a reader works `past_due` out for the day it answers.
 It is made without the household's payments: a reader leaves out the
-bills `bills.json` has `settled` as it answers (0.9.1 and later). Each
+bills `bills.json` has `settled` as it answers (0.9.1 and later). A bill
+whose amount due is an invoice's only amount carries `amount_due_from`, as
+its statement does (0.9.13 and later): a reader says it is inferred. Each
 medicine, condition, allergy and visit carries its record's `id`, a
 vaccine its last dose's and a latest result its own (0.9.1 and later), so
 a reader finds them in `private.json`. A vaccine a claim tells of (Records,
@@ -3073,7 +3079,10 @@ readers ship with medrec:
     settled (0.9.1 and later), and is `past_due` when its `due_date` is
     before today and it is not settled. `medrec_records` with `kind:
     "bills"` adds `past due` to such a bill's `detail`, `paid` to a
-    settled bill's, and `<amount> left` to one partly paid. Each is worked
+    settled bill's, and `<amount> left` to one partly paid; and (0.9.13 and
+    later) `amount due inferred: the invoice's only amount` to one whose
+    amount due is inferred, and that what was paid equals a claim of
+    another visit to one with a `conflict`. Each is worked
     out as the call is answered, from `bills.json` and the day.
   - a document's text is its `text.json` entry. Pages are the form feeds
     between `pdftotext` pages, shown as `--- page N ---`.

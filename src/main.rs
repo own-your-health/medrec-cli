@@ -1794,6 +1794,11 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                     },
                 ));
                 for (id, b) in v["bills"].as_object().into_iter().flatten() {
+                    if b["amount_due_from"].is_string() {
+                        notes.push(format!(
+                            "bill {id}: its amount due is inferred: the invoice's only amount"
+                        ));
+                    }
                     if let (Some(claim), Some(event)) = (
                         b["conflict"]["claim"].as_str(),
                         b["conflict"]["event"].as_str(),

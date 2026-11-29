@@ -467,7 +467,8 @@ fn is_invoice(d: &Document, text: &str) -> bool {
 /// carries an amount: such a line means what is owed is not the one amount.
 /// Wording of those without an amount on its line ("payment due upon
 /// receipt") is no bar. `None` when the text prints no amount, two or more,
-/// a negative one, or such a line. 0.00 is not counted.
+/// a negative one (`-80.00`, `(80.00)`, `80.00-`, `80.00 CR`), or such a
+/// line. 0.00 is not counted.
 fn only_amount(text: &str) -> Option<Amount> {
     static RE: OnceLock<(Regex, Regex)> = OnceLock::new();
     let (number, applied) = RE.get_or_init(|| {
@@ -497,7 +498,17 @@ fn only_amount(text: &str) -> Option<Amount> {
                 continue;
             }
             let lead: String = chars[..start].iter().rev().take(3).collect();
-            if lead.contains('-') || lead.contains('(') {
+            let trail: String = chars[end..]
+                .iter()
+                .take(4)
+                .collect::<String>()
+                .to_lowercase();
+            let trail = trail.trim_start();
+            if lead.contains('-')
+                || lead.contains('(')
+                || after == Some('-')
+                || trail.starts_with("cr") && !trail[2..].starts_with(|c: char| c.is_alphabetic())
+            {
                 return None;
             }
             let a = amount(m.as_str())?;
@@ -551,7 +562,13 @@ pub fn backfill(index: &mut PersonIndex, texts: &PersonText) -> usize {
             None => st,
             Some(old) => Statement {
                 statement_date: old.statement_date.clone().or(st.statement_date),
+                // An older medrec's save keeps `amount_due` and drops
+                // `amount_due_from`: the same amount read again as inferred
+                // is inferred still.
                 amount_due_from: match &old.amount_due {
+                    Some(a) if Some(a) == st.amount_due.as_ref() => {
+                        old.amount_due_from.clone().or(st.amount_due_from)
+                    }
                     Some(_) => old.amount_due_from.clone(),
                     None => st.amount_due_from,
                 },
@@ -648,6 +665,32 @@ mod tests {
         let mut receipt = titled(None);
         receipt.doc_type = Some("receipt".into());
         unread(&receipt, INVOICE);
+        for credit in ["80.00-", "80.00 CR", "80.00CR"] {
+            let text = INVOICE.replace("80.00\nTotal", &format!("{credit}\nTotal"));
+            unread(&titled(None), &text);
+        }
+    }
+
+    /// An inferred amount an older medrec saved without its marker gets the
+    /// marker back when its text gives the same amount; a different amount
+    /// kept is the paper's own.
+    #[test]
+    fn an_inferred_amount_saved_by_an_older_medrec_is_inferred_again() {
+        for (kept, marked) in [("80.00", true), ("75.00", false)] {
+            let mut index = PersonIndex::new("p_test");
+            let mut texts = no_texts();
+            let mut d = titled(None);
+            d.statement = Some(Statement {
+                amount_due: usd(kept),
+                ..Statement::default()
+            });
+            index.documents.push(d);
+            texts.texts.insert("d_invoice".into(), INVOICE.into());
+            backfill(&mut index, &texts);
+            let st = index.documents[0].statement.clone().unwrap();
+            assert_eq!(st.amount_due, usd(kept));
+            assert_eq!(st.amount_due_from.is_some(), marked, "{kept}");
+        }
     }
 
     /// A label's amount due stays the paper's, not inferred.

@@ -198,6 +198,8 @@ const PLATFORMS: &[&str] = &[
     "icanotes",
     "modmed",
     "modernizing medicine",
+    "my care plan",
+    "mycareplan",
     "mychart",
     "nextgen",
     "nextgen healthcare",
