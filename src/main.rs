@@ -1867,7 +1867,14 @@ fn bills_cards(
     let f = Folder::open(&cfg, if write { Access::Write } else { Access::Read })?;
     let h = f.household()?;
     let selected = medrec::people::selected(&h, person)?;
-    let (mut charges, cleaned) = cards::charges(&read.transactions);
+    let (mut charges, cleaned, lone_refunds) = cards::charges(&read.transactions);
+    // The refunds a write applied already, for anyone in the household.
+    let mut applied: std::collections::BTreeSet<String> = Default::default();
+    for p in &h.people {
+        if let Some(m) = f.marks_if_readable(p)? {
+            applied.extend(m.cards_refunds);
+        }
+    }
     charges.retain(|c| c.date.as_str() >= since.as_str() && c.date.as_str() <= today.as_str());
     let mut people = Vec::new();
     for p in &selected {
@@ -1886,13 +1893,17 @@ fn bills_cards(
         };
         // What was kept of days this read did not cover, or of a day
         // Spending cut short, stays.
-        let kept = cards::merged(&marks.cards, read_now, &since, &today, &read.cut);
+        let mut kept = cards::merged(&marks.cards, read_now, &since, &today, &read.cut);
+        // A refund read now of a charge kept from days not read.
+        let refunded = cards::refund_kept(&mut kept, &lone_refunds, &applied);
+        applied.extend(refunded.iter().cloned());
         let (before, after) = (build(&marks.cards), build(&kept));
         let counts = cards::matched(&after);
         let change = cards::changed(&before, &after);
-        let differs = marks.cards != kept;
+        let differs = marks.cards != kept || !refunded.is_empty();
         if write && differs {
             marks.cards = kept;
+            marks.cards_refunds.extend(refunded.iter().cloned());
             marks.cards_read = Some(cards::ReadAt {
                 at: medrec::model::now_rfc3339(),
                 from: since.clone(),
@@ -1903,6 +1914,7 @@ fn bills_cards(
         let mut row = to_value(&counts);
         row["person"] = p.id.clone().into();
         row["changed"] = to_value(&change);
+        row["refunded_kept"] = refunded.len().into();
         row["written"] = (write && differs).into();
         people.push(row);
     }

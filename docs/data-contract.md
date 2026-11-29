@@ -1277,6 +1277,13 @@ fields it knows, never drops a mark. It is absent until the first mark.
   (`day_cut`) that the read does not give again. `cards_read` is `{at, from,
   to}`: the time and days of the read that last changed `cards`. A later
   `--write` that finds the same charges leaves both as they are.
+  A refund the read gives of no charge it read (0.9.20 and later) takes
+  away a kept one of days before it: the latest of the same shop, amount
+  and currency on or before the refund's day, a settled one before an
+  alert. `cards_refunds` (absent when empty) is the Spending ids of the
+  refunds a write applied so, for anyone in the household, so that none
+  takes away a second charge; the answer counts them per person in
+  `refunded_kept`.
 - A private mark is the household saying an item (`item`, one of this
   person's record, document or event ids) is private (`true`) or not
   (`false`), whatever the rules say. An item has at most one mark: another

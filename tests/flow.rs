@@ -5313,5 +5313,35 @@ esac"#,
         file,
     ]);
     assert_eq!(out.status.code(), Some(2));
+    // A refund read later, of a charge kept from days it does not read,
+    // takes the charge away, once.
+    let mut back = page.clone();
+    back["data"]["transactions"] = serde_json::json!([tx(
+        "tx-visit-back",
+        "2026-03-25",
+        "Example Health",
+        -99.0,
+        "refund"
+    )]);
+    let back_file = e.root.join("back.json");
+    std::fs::write(&back_file, back.to_string()).unwrap();
+    let later = [
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-03-21",
+        "--transactions",
+        back_file.to_str().unwrap(),
+        "--write",
+    ];
+    let undone = e.ok(&later);
+    assert_eq!(undone["people"][0]["refunded_kept"], 1, "{undone}");
+    assert_eq!(undone["people"][0]["written"], true, "{undone}");
+    assert_eq!(marks(), Some(0));
+    let again = e.ok(&later);
+    assert_eq!(again["people"][0]["refunded_kept"], 0, "{again}");
+    assert_eq!(again["people"][0]["written"], false, "{again}");
     let _ = std::fs::remove_dir_all(&e.root);
 }

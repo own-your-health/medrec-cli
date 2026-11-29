@@ -181,7 +181,9 @@ pub struct Cleaned {
 /// The charges that can be evidence: no card payment, no charge a refund
 /// cancels (the same shop and amount, on or after its day), and no pending
 /// charge a settled one of the same shop within [`NEAR_DAYS`] stands for.
-pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned) {
+/// With them, the refunds of no charge read, which may be of a charge an
+/// earlier write kept ([`refund_kept`]).
+pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned, Vec<Transaction>) {
     let mut counted = Cleaned::default();
     let shop = |t: &Transaction| t.merchant.trim().to_lowercase();
     let at = |t: &Transaction| crate::events::day(&t.date).unwrap_or(i64::MIN);
@@ -212,6 +214,7 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned) {
         .collect();
     refunds.sort_by(|a, b| a.date.cmp(&b.date).then(a.id.cmp(&b.id)));
     let mut gone: BTreeSet<&str> = BTreeSet::new();
+    let mut alone: Vec<Transaction> = Vec::new();
     for r in refunds {
         let fits = |c: &&&Transaction| {
             !gone.contains(c.id.as_str())
@@ -232,7 +235,10 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned) {
                 gone.insert(c.id.as_str());
                 counted.refunded += 2;
             }
-            None => counted.refunds_alone += 1,
+            None => {
+                counted.refunds_alone += 1;
+                alone.push(r.clone());
+            }
         }
     }
     live.retain(|c| !gone.contains(c.id.as_str()));
@@ -252,7 +258,41 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned) {
         .collect();
     let mut out = out;
     out.sort_by(|a, b| a.date.cmp(&b.date).then(a.transaction.cmp(&b.transaction)));
-    (out, counted)
+    (out, counted, alone)
+}
+
+/// Each refund of no charge read cancels a charge kept before: the latest of
+/// the same shop, amount and currency on or before its day, a settled one
+/// before an alert. A refund in `applied` (one a write applied already,
+/// for any person) cancels nothing again. Returns those it applied.
+pub fn refund_kept(
+    kept: &mut Vec<Charge>,
+    refunds: &[Transaction],
+    applied: &BTreeSet<String>,
+) -> Vec<String> {
+    let shop = |m: &str| m.trim().to_lowercase();
+    let mut done = Vec::new();
+    for r in refunds.iter().filter(|r| !applied.contains(&r.id)) {
+        let fits = |c: &Charge| {
+            shop(&c.merchant) == shop(&r.merchant)
+                && units(&c.amount.amount) == Some(-r.amount)
+                && c.amount.currency == r.currency
+                && c.date <= r.date
+        };
+        let of = kept
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, c)| !c.pending)
+            .find(|(_, c)| fits(c))
+            .or_else(|| kept.iter().enumerate().rev().find(|(_, c)| fits(c)))
+            .map(|(i, _)| i);
+        if let Some(i) = of {
+            kept.remove(i);
+            done.push(r.id.clone());
+        }
+    }
+    done
 }
 
 /// The charges of a person's: of an organization one of their events is
@@ -656,7 +696,7 @@ mod tests {
         .unwrap();
         assert_eq!(read.transactions.len(), 6, "t1 once");
         assert_eq!(read.cut.iter().collect::<Vec<_>>(), ["2024-05-21"]);
-        let (charges, cleaned) = charges(&read.transactions);
+        let (charges, cleaned, _) = charges(&read.transactions);
         let ids: Vec<&str> = charges.iter().map(|c| c.transaction.as_str()).collect();
         assert_eq!(ids, ["t1", "t6"]);
         assert_eq!(charges[0].amount.amount, "25.00");
@@ -684,7 +724,7 @@ mod tests {
                 .unwrap()
                 .transactions
         };
-        let (kept, _) = super::charges(&txs(vec![
+        let (kept, _, _) = super::charges(&txs(vec![
             tx(
                 "s1",
                 "2024-06-01",
