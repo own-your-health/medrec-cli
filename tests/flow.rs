@@ -5175,42 +5175,122 @@ fn card_charges_are_counted_then_kept_on_write() {
     assert_eq!(card["evidence"]["transaction"], "tx-visit", "{card}");
     assert_eq!(card["evidence"]["card_last4"], "0000");
 
-    // Read through hh: a stand-in that prints the same page.
+    // A narrower read keeps what was kept of the days it does not cover.
+    let narrow = [
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-03-08",
+        "--transactions",
+        file,
+        "--write",
+    ];
+    let kept = e.ok(&narrow);
+    assert_eq!(kept["people"][0]["written"], false, "{kept}");
+    assert_eq!(marks(), Some(1));
+    // An unpadded --since is the same day.
+    let unpadded = e.ok(&[
+        "bills",
+        "cards",
+        "--since",
+        "2026-1-1",
+        "--transactions",
+        file,
+    ]);
+    assert_eq!(unpadded["from"], "2026-01-01", "{unpadded}");
+
+    // Read through hh: a stand-in that writes down what it was asked and
+    // gives the first range's newer days, then, through `next`, its older.
+    let mut older = page.clone();
+    older["data"]["transactions"] = serde_json::json!([tx(
+        "tx-older",
+        "2026-02-10",
+        "Example Tea House",
+        6.0,
+        "charge"
+    )]);
+    let mut newer = page.clone();
+    newer["data"]["next"] = serde_json::json!({"from": "2026-01-01", "to": "2026-02-28"});
+    let mut empty = page.clone();
+    empty["data"]["transactions"] = serde_json::json!([]);
+    for (name, v) in [("newer", &newer), ("older", &older), ("empty", &empty)] {
+        std::fs::write(e.root.join(format!("{name}.json")), v.to_string()).unwrap();
+    }
     let hh = e.root.join("hh");
-    std::fs::write(
-        &hh,
-        format!(
-            "#!/bin/sh\ncat '{}'\n",
-            e.root.join("transactions.json").display()
-        ),
-    )
-    .unwrap();
-    {
+    let asked = e.root.join("asked.txt");
+    let script = |body: &str| {
+        std::fs::write(
+            &hh,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nd='{}'\n{body}\n",
+                asked.display(),
+                e.root.display()
+            ),
+        )
+        .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let out = e.run_env(
-        &["--json", "bills", "cards", "--since", "2026-01-01"],
-        &[("MEDREC_TEST_HH", hh.to_str().unwrap())],
+    };
+    script(
+        r#"case "$5 $7" in
+  "2026-01-01 2026-04-02") cat "$d/newer.json" ;;
+  "2026-01-01 2026-02-28") cat "$d/older.json" ;;
+  *) cat "$d/empty.json" ;;
+esac"#,
     );
+    let via_hh = |extra: &[&str]| {
+        let mut a = vec!["--json", "bills", "cards", "--since", "2026-01-01"];
+        a.extend(extra);
+        e.run_env(&a, &[("MEDREC_TEST_HH", hh.to_str().unwrap())])
+    };
+    let out = via_hh(&["--household", "h_example"]);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
     let via: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(via["charges"], 1, "{via}");
-    // One that fails is said by its exit code alone.
-    std::fs::write(&hh, "#!/bin/sh\necho private >&2\nexit 3\n").unwrap();
-    let out = e.run_env(
-        &["--json", "bills", "cards", "--since", "2026-01-01"],
-        &[("MEDREC_TEST_HH", hh.to_str().unwrap())],
+    assert_eq!(via["charges"], 2, "the older page too: {via}");
+    let log = std::fs::read_to_string(&asked).unwrap();
+    assert!(
+        log.contains("data spending transactions --from 2026-01-01 --to 2026-04-02 --json --household h_example"),
+        "{log}"
     );
-    assert!(!out.status.success());
+    assert!(log.contains("--from 2026-01-01 --to 2026-02-28"), "{log}");
+    assert!(
+        log.contains("--from 2026-04-03 --to 2026-07-03"),
+        "92 days a read: {log}"
+    );
+    // A next that does not move on is refused, not followed for ever.
+    newer["data"]["next"] = serde_json::json!({"from": "2026-01-01", "to": "2026-04-02"});
+    std::fs::write(e.root.join("newer.json"), newer.to_string()).unwrap();
+    let out = via_hh(&[]);
+    assert_eq!(out.status.code(), Some(5));
+    // One that fails is said by its error code alone, as the family's: hh
+    // exits 1 with {ok: false, error} and words of its own.
+    script(
+        r#"echo '{"ok":false,"error":"not_signed_in","message":"private"}'; echo private >&2; exit 1"#,
+    );
+    let out = via_hh(&[]);
+    assert_eq!(out.status.code(), Some(3));
     let text =
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    assert!(text.contains("exited 3"), "{text}");
+    assert!(text.contains("hh login"), "{text}");
     assert!(!text.contains("private"), "{text}");
+    script(r#"echo '{"ok":false,"text":"private"}'; exit 1"#);
+    let out = via_hh(&[]);
+    assert_eq!(out.status.code(), Some(5));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
+    script("exit 2");
+    assert_eq!(
+        via_hh(&[]).status.code(),
+        Some(2),
+        "an hh without the command"
+    );
+    script("exit 7");
+    assert_eq!(via_hh(&[]).status.code(), Some(1));
     // A --since that is not a day is refused.
     let out = e.run(&[
         "--json",

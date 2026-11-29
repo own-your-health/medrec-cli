@@ -444,6 +444,33 @@ fn a_sources_bill_is_listed_with_the_bills() {
         "{card}"
     );
     assert!(!v.to_string().contains("0000"), "{v}");
+    // A charge at a private visit is private with it: an answer about the
+    // whole household leaves it out, one about Robin has it.
+    let list = e.ok(&["bills", "list", "--person", "Robin"]);
+    let near = list["cards"][0]["events"][0]
+        .as_str()
+        .unwrap_or_else(|| panic!("{list}"))
+        .to_string();
+    let open = call(&t, RECORDS, json!({"kind": "bills"}));
+    let open = assert_fits(&t, RECORDS, &open).clone();
+    assert!(
+        open.to_string().contains(card["id"].as_str().unwrap()),
+        "{open}"
+    );
+    e.ok(&["private", "mark", &near]);
+    let everyone = call(&t, RECORDS, json!({"kind": "bills"}));
+    let everyone = assert_fits(&t, RECORDS, &everyone).clone();
+    assert!(
+        !everyone.to_string().contains(card["id"].as_str().unwrap()),
+        "{everyone}"
+    );
+    let robin = call(&t, RECORDS, json!({"kind": "bills", "person": "Robin"}));
+    let robin = assert_fits(&t, RECORDS, &robin).clone();
+    assert!(
+        robin.to_string().contains(card["id"].as_str().unwrap()),
+        "{robin}"
+    );
+    e.ok(&["private", "reset", &near]);
     // The summary lists the bill by what it says is owed, not its statement.
     let r = call(&t, SUMMARY, json!({"person": "Robin"}));
     let v = assert_fits(&t, SUMMARY, &r).clone();

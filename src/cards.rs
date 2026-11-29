@@ -9,7 +9,7 @@
 //! It reads Spending only: nothing is written there.
 
 use std::collections::BTreeSet;
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,10 @@ pub const WINDOW_DAYS: i64 = 30;
 pub const NEAR_DAYS: i64 = 3;
 /// The longest range one read of Spending covers.
 const READ_DAYS: i64 = 92;
+/// The most pages one range of a read may take: 350 transactions each.
+const MAX_PAGES: usize = 200;
+/// The most one page of `hh`'s may be.
+const MAX_PAGE_BYTES: usize = 32 * 1024 * 1024;
 /// The program that reads Spending; a test names a stand-in.
 const HH: &str = "hh";
 const TEST_HH: &str = "MEDREC_TEST_HH";
@@ -86,36 +90,51 @@ pub struct Transaction {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Read {
     pub transactions: Vec<Transaction>,
-    /// A page said a day had more transactions than it lists (`day_cut`).
-    pub cut: bool,
-}
-
-fn usage(m: impl Into<String>) -> CliError {
-    CliError::Usage(m.into())
+    /// The days a page said had more transactions than it lists
+    /// (`day_cut`): what was kept of them before stays.
+    pub cut: BTreeSet<String>,
 }
 
 /// Spending's answer, a page of it (`data`, or the whole `{ok, data}`), or
-/// a list of either.
-pub fn parse(v: &Value) -> Result<Read, CliError> {
+/// a list of either. What is wrong with it is said without its contents;
+/// the caller says whose answer it was.
+pub fn parse(v: &Value) -> Result<Read, String> {
     let mut out = Read::default();
     let pages: Vec<&Value> = match v.as_array() {
         Some(a) => a.iter().collect(),
         None => vec![v],
     };
+    let mut unread = 0;
     for page in pages {
         if page.get("ok") == Some(&Value::Bool(false)) {
-            return Err(usage("Spending refused the read"));
+            return Err("Spending refused the read".into());
         }
         let data = page.get("data").unwrap_or(page);
         if data.get("schema").and_then(Value::as_str) != Some(SPENDING_SCHEMA) {
-            return Err(usage(format!("not a read of {SPENDING_SCHEMA}")));
+            return Err(format!("not a read of {SPENDING_SCHEMA}"));
         }
-        out.cut |= data.get("day_cut").is_some_and(|d| !d.is_null());
-        for t in data["transactions"].as_array().into_iter().flatten() {
-            if let Some(t) = transaction(t) {
-                out.transactions.push(t);
+        match data.get("day_cut") {
+            None | Some(Value::Null) => {}
+            Some(d) => {
+                let d = d.as_str().filter(|d| crate::events::day(d).is_some());
+                let d = d.ok_or("a page's day_cut is not a day")?;
+                out.cut.insert(d.to_string());
             }
         }
+        let txs = data["transactions"]
+            .as_array()
+            .ok_or("a page has no transactions list")?;
+        for t in txs {
+            match transaction(t) {
+                Some(t) => out.transactions.push(t),
+                None => unread += 1,
+            }
+        }
+    }
+    if unread > 0 {
+        return Err(format!(
+            "{unread} transaction(s) do not read (an id, a day and an amount of at most four decimals each)"
+        ));
     }
     // One transaction once, though two pages or two reads list it.
     let mut seen = BTreeSet::new();
@@ -176,6 +195,17 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned) {
     }
     // Oldest first, so a refund takes the latest charge before it.
     live.sort_by(|a, b| a.date.cmp(&b.date).then(a.id.cmp(&b.id)));
+    // An alert a settled charge stands for goes first, so no refund is
+    // spent on it.
+    let settled: Vec<&Transaction> = live.iter().filter(|c| !c.pending).copied().collect();
+    live.retain(|c| {
+        let replaced = c.pending
+            && settled
+                .iter()
+                .any(|s| shop(s) == shop(c) && (at(s) - at(c)).abs() <= NEAR_DAYS);
+        counted.pending_replaced += usize::from(replaced);
+        !replaced
+    });
     let mut refunds: Vec<&Transaction> = txs
         .iter()
         .filter(|t| t.kind == "refund" || (t.kind == "charge" && t.amount < 0))
@@ -183,13 +213,20 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned) {
     refunds.sort_by(|a, b| a.date.cmp(&b.date).then(a.id.cmp(&b.id)));
     let mut gone: BTreeSet<&str> = BTreeSet::new();
     for r in refunds {
-        let of = live.iter().rev().find(|c| {
+        let fits = |c: &&&Transaction| {
             !gone.contains(c.id.as_str())
                 && shop(c) == shop(r)
                 && c.amount == -r.amount
                 && c.currency == r.currency
                 && at(c) <= at(r)
-        });
+        };
+        // A settled charge before an alert.
+        let of = live
+            .iter()
+            .rev()
+            .filter(|c| !c.pending)
+            .find(fits)
+            .or_else(|| live.iter().rev().find(fits));
         match of {
             Some(c) => {
                 gone.insert(c.id.as_str());
@@ -199,18 +236,9 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned) {
         }
     }
     live.retain(|c| !gone.contains(c.id.as_str()));
-    let settled: Vec<&Transaction> = live.iter().filter(|c| !c.pending).copied().collect();
-    let mut out = Vec::new();
-    for c in &live {
-        if c.pending
-            && settled
-                .iter()
-                .any(|s| shop(s) == shop(c) && (at(s) - at(c)).abs() <= NEAR_DAYS)
-        {
-            counted.pending_replaced += 1;
-            continue;
-        }
-        out.push(Charge {
+    let out: Vec<Charge> = live
+        .iter()
+        .map(|c| Charge {
             transaction: c.id.clone(),
             merchant: c.merchant.clone(),
             date: c.date.clone(),
@@ -220,8 +248,9 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned) {
             },
             card_last4: c.last4.clone(),
             pending: c.pending,
-        });
-    }
+        })
+        .collect();
+    let mut out = out;
     out.sort_by(|a, b| a.date.cmp(&b.date).then(a.transaction.cmp(&b.transaction)));
     (out, counted)
 }
@@ -242,6 +271,31 @@ pub fn of_person(charges: &[Charge], events: &Value) -> Vec<Charge> {
         })
         .cloned()
         .collect()
+}
+
+/// The charges to keep after a read of `since` to `until`: those it gave,
+/// and of those kept before, each dated outside the days read, or on a day
+/// Spending cut short (`day_cut`) that the read does not give again.
+pub fn merged(
+    before: &[Charge],
+    read: Vec<Charge>,
+    since: &str,
+    until: &str,
+    cut: &BTreeSet<String>,
+) -> Vec<Charge> {
+    let given: BTreeSet<String> = read.iter().map(|c| c.transaction.clone()).collect();
+    let mut out = read;
+    out.extend(
+        before
+            .iter()
+            .filter(|c| {
+                let outside = c.date.as_str() < since || c.date.as_str() > until;
+                (outside || cut.contains(&c.date)) && !given.contains(&c.transaction)
+            })
+            .cloned(),
+    );
+    out.sort_by(|a, b| a.date.cmp(&b.date).then(a.transaction.cmp(&b.transaction)));
+    out
 }
 
 /// A day from an event's first to [`WINDOW_DAYS`] after its last.
@@ -273,67 +327,121 @@ pub fn of_org(ev: &Value, merchant: &str) -> bool {
 }
 
 /// Read Spending from `since` to `until` through `hh`, as the signed-in
-/// person: [`READ_DAYS`] at a time, each range's pages followed to the end.
-/// `hh`'s own output stays out: only its exit code is said.
-pub fn read_spending(since: &str, until: &str, household: Option<&str>) -> Result<Read, CliError> {
+/// person: [`READ_DAYS`] at a time, each range's pages followed to the end,
+/// each call bounded by `timeout`. `hh`'s own output stays out: only its
+/// exit code is said.
+pub fn read_spending(
+    since: &str,
+    until: &str,
+    household: Option<&str>,
+    timeout: Duration,
+) -> Result<Read, CliError> {
     let (Some(from), Some(to)) = (crate::events::day(since), crate::events::day(until)) else {
-        return Err(usage("--since and the day it reads to are YYYY-MM-DD"));
+        return Err(CliError::Usage(
+            "--since and the day it reads to are YYYY-MM-DD".into(),
+        ));
     };
     if from > to {
-        return Err(usage("--since is after the day it reads to"));
+        return Err(CliError::Usage(
+            "--since is after the day it reads to".into(),
+        ));
     }
     let program = std::env::var(TEST_HH).unwrap_or_else(|_| HH.into());
+    let bad = |m: &str| CliError::Upstream(format!("hh data spending transactions: {m}"));
     let mut pages = Vec::new();
     let mut start = from;
     while start <= to {
         let end = (start + READ_DAYS - 1).min(to);
-        let mut range = Some((crate::events::iso(start), crate::events::iso(end)));
+        let mut range = Some((start, end));
+        let mut taken = 0;
         while let Some((a, b)) = range.take() {
-            let mut cmd = Command::new(&program);
-            cmd.args([
+            taken += 1;
+            if taken > MAX_PAGES {
+                return Err(bad(&format!("more than {MAX_PAGES} pages for one range")));
+            }
+            let (a_s, b_s) = (crate::events::iso(a), crate::events::iso(b));
+            let mut args = vec![
                 "data",
                 "spending",
                 "transactions",
                 "--from",
-                &a,
+                &a_s,
                 "--to",
-                &b,
-                "--json",
-            ]);
+                &b_s,
+            ];
+            args.push("--json");
             if let Some(h) = household {
-                cmd.args(["--household", h]);
+                args.extend(["--household", h]);
             }
-            let out = cmd
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .map_err(|_| CliError::Other("hh could not be run: is it installed?".into()))?;
-            if !out.status.success() {
-                let code = out
-                    .status
-                    .code()
-                    .map_or("a signal".into(), |c| c.to_string());
-                return Err(CliError::Other(format!(
-                    "hh data spending transactions exited {code}; run it in a terminal to see why"
-                )));
+            let ran = crate::proc::Bounded::new(&program)
+                .args(&args)
+                .timeout(timeout)
+                .max_stdout(MAX_PAGE_BYTES)
+                .run()
+                .map_err(|e| {
+                    if crate::proc::is_timeout(&e) {
+                        bad(&format!("no answer within {} s", timeout.as_secs()))
+                    } else if matches!(e, CliError::Upstream(_)) {
+                        bad("its answer was too large")
+                    } else {
+                        CliError::Other("hh could not be run: is it installed?".into())
+                    }
+                })?;
+            if ran.code != Some(0) {
+                return Err(hh_exit(ran.code, &ran.stdout));
             }
-            let page: Value = serde_json::from_slice(&out.stdout)
-                .map_err(|_| CliError::Other("hh gave what is not JSON".into()))?;
-            let next = page
-                .pointer("/data/next")
-                .filter(|n| !n.is_null())
-                .and_then(|n| {
-                    Some((
-                        n.get("from")?.as_str()?.to_string(),
-                        n.get("to")?.as_str()?.to_string(),
-                    ))
-                });
+            let page: Value =
+                serde_json::from_slice(&ran.stdout).map_err(|_| bad("its answer is not JSON"))?;
+            let next = match page.pointer("/data/next") {
+                None | Some(Value::Null) => None,
+                Some(n) => {
+                    let day = |k: &str| {
+                        n.get(k)
+                            .and_then(Value::as_str)
+                            .and_then(crate::events::day)
+                    };
+                    // The rest is older: within the range and ending before it.
+                    match (day("from"), day("to")) {
+                        (Some(nf), Some(nt)) if a <= nf && nf <= nt && nt < b => Some((nf, nt)),
+                        _ => return Err(bad("a page's next is not a range before it")),
+                    }
+                }
+            };
             pages.push(page);
             range = next;
         }
         start = end + 1;
     }
-    parse(&Value::Array(pages))
+    parse(&Value::Array(pages)).map_err(|m| bad(&m))
+}
+
+/// `hh`'s failure as the family's (`piekstra-cli/1`). hh exits 1 with
+/// `{ok: false, error}` on stdout, 2 for a command or flag it does not know;
+/// only its `error` code is read, never its words.
+fn hh_exit(code: Option<i32>, stdout: &[u8]) -> CliError {
+    let what = "hh data spending transactions";
+    let error = serde_json::from_slice::<Value>(stdout)
+        .ok()
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string));
+    match (code, error.as_deref()) {
+        (Some(1), Some("not_signed_in")) => {
+            CliError::Auth(format!("{what}: hh is not signed in; run `hh login`, then try again"))
+        }
+        (Some(1), Some("denied")) => CliError::Auth(format!(
+            "{what}: the household's rules refuse Spending to this sign-in (admins and members only)"
+        )),
+        (Some(1), Some("no_such_household" | "not_joined")) => CliError::NotFound(format!(
+            "{what}: no such household for this sign-in; check --household"
+        )),
+        (Some(1), Some("tool_missing")) | (Some(2), _) => CliError::Usage(format!(
+            "{what}: this hh does not have the command; update hh"
+        )),
+        (Some(1), _) => CliError::Upstream(format!(
+            "{what} was refused or failed (exit 1); try again later, or run it in a terminal to see why"
+        )),
+        (Some(c), _) => CliError::Other(format!("{what} exited {c}; run it in a terminal to see why")),
+        (None, _) => CliError::Other(format!("{what} was ended by a signal")),
+    }
 }
 
 /// A person's card charges counted, as the bills would match them.
@@ -389,14 +497,17 @@ pub fn matched(bills: &Value) -> Matched {
     m
 }
 
-/// What changed of a person's card matches between two builds: by charge,
-/// the event it paid (or was pending at).
+/// What changed of a person's card matches between two builds, both on the
+/// person's events as they are now: what the charges kept before pay, and
+/// what those of this read would. By charge, the event it pays (or is
+/// pending at). A visit moved or gone since the last write changes both
+/// alike, so it is not counted here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Changed {
     /// Charges that pay a visit now and did not.
     pub gained: usize,
-    /// Charges that paid a visit and now pay none: a moved date, a visit
-    /// gone, a refund.
+    /// Charges that pay a visit and would pay none: refunded, or no longer
+    /// in Spending.
     pub lost: usize,
     /// Charges that pay another visit than they did.
     pub moved: usize,
@@ -522,7 +633,7 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(read.transactions.len(), 6, "t1 once");
-        assert!(read.cut);
+        assert_eq!(read.cut.iter().collect::<Vec<_>>(), ["2024-05-21"]);
         let (charges, cleaned) = charges(&read.transactions);
         let ids: Vec<&str> = charges.iter().map(|c| c.transaction.as_str()).collect();
         assert_eq!(ids, ["t1", "t6"]);
@@ -539,6 +650,45 @@ mod tests {
         );
         // Not a read of Spending's transactions.
         assert!(parse(&json!({"data": {"schema": "other/1"}})).is_err());
+        // No list, or a row that does not read, is no read at all.
+        assert!(parse(&json!({"data": {"schema": SPENDING_SCHEMA}})).is_err());
+        let odd = json!({"data": {"schema": SPENDING_SCHEMA, "transactions": [
+            {"id": "t9", "date": "2024-05-01", "amount": "1.00001"}]}});
+        assert!(parse(&odd).unwrap_err().contains("1 transaction"));
+        // A refund takes the settled charge, not the alert a statement
+        // replaced.
+        let txs = |v: Vec<Value>| {
+            parse(&json!({"data": {"schema": SPENDING_SCHEMA, "transactions": v}}))
+                .unwrap()
+                .transactions
+        };
+        let (kept, _) = super::charges(&txs(vec![
+            tx(
+                "s1",
+                "2024-06-01",
+                "Example Valley Clinic",
+                30.0,
+                "charge",
+                false,
+            ),
+            tx(
+                "a1",
+                "2024-06-02",
+                "Example Valley Clinic",
+                30.0,
+                "charge",
+                true,
+            ),
+            tx(
+                "r1",
+                "2024-06-05",
+                "Example Valley Clinic",
+                -30.0,
+                "refund",
+                false,
+            ),
+        ]));
+        assert!(kept.is_empty(), "{kept:?}");
         assert!(parse(&json!({"ok": false})).is_err());
     }
 

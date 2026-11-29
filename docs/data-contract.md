@@ -159,7 +159,9 @@ Ids are a one-letter kind (`p` person, `g` organization, `s` source, `d` documen
 `r` record, `m` study, `i` import, `n` note, `q` review item, `f` folder, `t` refresh
 attempt, `x` refresh request, `h` refreshing machine), `_`, and 20 random base-32
 characters (100 bits). An id names nothing about the person or the record. `links`
-are fields only: medrec reads and writes nothing in Huishouden.
+are fields only: medrec reads and writes nothing through them. Its one read of
+Huishouden is `medrec bills cards` (0.9.18 and later), which reads Spending's card
+transactions as the signed-in person and writes nothing there (`marks.json`, `cards`).
 
 ## index.json (`medrec-index/v1`)
 
@@ -1225,7 +1227,8 @@ What the household marked on a person's records that the rules do not
 decide: the bills they marked paid (`bills.json`, below), the items they
 marked private or not (`private.json`, below), what they said of the
 providers the items print (`providers.json`, below), and the clinicians they
-said are of no private area (`private.json`, below). It is a file of its own
+said are of no private area (`private.json`, below), and (0.9.18 and later)
+the card charges kept as evidence of what was paid (`cards`). It is a file of its own
 so that a medrec before 0.9.1, which rewrites `overrides.json` with only the
 fields it knows, never drops a mark. It is absent until the first mark.
 
@@ -1268,9 +1271,12 @@ fields it knows, never drops a mark. It is absent until the first mark.
   the charge is known only from a card alert (absent otherwise). Only the
   charges of a shop of the person's events (an event's `place` or a claim's
   `provider`, by the name rule), from an event's first day to 30 days after
-  its last, are kept. Each write replaces them all, so a charge refunded or
-  moved since the last read goes. `cards_read` is `{at, from, to}`: when they
-  were read and the days read.
+  its last, are kept. A write replaces those dated in the days it read (from
+  `--since` to today), so a charge refunded since the last read goes, and
+  keeps those of other days, and of a day Spending said it cut short
+  (`day_cut`) that the read does not give again. `cards_read` is `{at, from,
+  to}`: the time and days of the read that last changed `cards`. A later
+  `--write` that finds the same charges leaves both as they are.
 - A private mark is the household saying an item (`item`, one of this
   person's record, document or event ids) is private (`true`) or not
   (`false`), whatever the rules say. An item has at most one mark: another
@@ -1302,7 +1308,8 @@ fields it knows, never drops a mark. It is absent until the first mark.
   mark follows its members to the event that holds any of them.
 - `by` and `request` are as in `overrides.json`: who asked and the request
   it came from, `null` from a terminal, neither trusted.
-- medrec writes it (`medrec bills paid|undo`, `medrec private
+- medrec writes it (`medrec bills paid|undo`, `medrec bills cards --write`
+  (0.9.18 and later), `medrec private
   mark|unmark|reset` (with `--clinician` too), `medrec labels set|same|different|wrong|undo`, and paid,
   unpaid, private and provider requests in `_requests/`, below). Readers read it only
   to judge the freshness of the views made from it (views, below).
@@ -2532,7 +2539,7 @@ shares the claims say are owed that nothing has asked for or paid yet.
 Every person has a `bills.json`, with an empty `bills` and empty lists
 when they have no bills. It is made from the person's documents, their
 `bill` and `payment` records (0.9.15 and later), their `events.json` and the
-`payments` in their `marks.json`.
+`payments` and (0.9.18 and later) `cards` in their `marks.json`.
 
 ```json
 {"schema": "medrec-bills/v1", "person": "p_…",
@@ -2629,8 +2636,9 @@ when they have no bills. It is made from the person's documents, their
     claims' share, with `payment` and, of one claim, `claim`.
   - `subscription_and_share` (0.9.15 and later): a claim with a share in a
     period a subscription paid for, with `payment` and `claim`.
-  - `card_conflict` (0.9.18 and later): a card charge that fits two or more
-    visits, with `card` and `events`; it pays none of them.
+  - `card_conflict` (0.9.18 and later): a card charge that fits more than one
+    visit, or more than one claim of a visit, with `card` and `events` (each
+    visit once); it pays none of them.
 
   `asked` is the bill's `amount_due` or the amount paid at the desk, and
   `owed` the claims' share. A source's bill's call (0.9.16 and later) also has
@@ -2725,7 +2733,9 @@ when they have no bills. It is made from the person's documents, their
 - **`cards`** (0.9.18 and later), the card charges of `marks.json` `cards`,
   in order of date, each with `card` (its id, `c_` and 20 base32 characters
   of the SHA-256 of the person's id and the transaction's),
-  `provider` (the shop), `on`, `amount`, `currency` and `evidence`:
+  `provider` (the shop), `on`, `amount`, `currency`, `events` (the events of
+  its shop whose window holds its day, the ones its privacy follows) and
+  `evidence`:
   `{source: "card", transaction, merchant, date, amount, currency,
   card_last4}`. After the source's own payments, a charge:
   - is `same_as` a source's `payment` record of a shop of its organization,
@@ -2738,7 +2748,8 @@ when they have no bills. It is made from the person's documents, their
     equals: "share"}]`;
   - else pays the one claim of such a visit that owes that amount
     (`equals: "claim"`), the visit's other claims still owed;
-  - with two or more of either, pays none: `conflict` is `true` and a
+  - with more than one of either (two visits, or two claims of one visit),
+    pays none: `conflict` is `true` and a
     `card_conflict` call is worth making;
   - with none, has no `applied`.
 
@@ -2766,7 +2777,8 @@ when they have no bills. It is made from the person's documents, their
   left is not listed.
 - **What is private** (0.9.15 and later). A source's bill and a payment are
   items of `private.json` by their record id, and (0.9.18 and later) a
-  card charge by its `card` id, private with the event it paid. Where a reader leaves a
+  card charge by its `card` id: private with any event its row names in
+  `events`, and with the payment record it is `same_as`. Where a reader leaves a
   private item out, it leaves out the `bills` row of a private bill, the
   `payments` row and the `self_paid` row of a private payment, an `applied`
   entry naming a private bill, a `paid` or `paid_from` entry naming a
@@ -3033,6 +3045,7 @@ nothing is private.
  "documents": {"d_…": {"area": "substance_use", "from": "provider"}},
  "events": {"e_…": {"area": "substance_use", "from": "members"}},
  "studies": {"m_…": {"area": "substance_use", "from": "report"}},
+ "cards": {"c_…": {"area": "substance_use", "from": "record"}},
  "unreported_studies": ["m_…"]}
 ```
 
@@ -3211,6 +3224,12 @@ nothing is private.
   mark on an event id the person no longer has that shares a member with
   it (`marks.json`, above). A mark naming a record or document the person
   no longer has, or an event none of whose members remain, is skipped.
+- **`cards`** (0.9.18 and later) has the card charges of `bills.json`
+  `cards` that are private, by their `c_` id, `from: "record"`: a charge is
+  private with any event its row names in `events` (the visits of its shop
+  in its window) and with the payment record it is `same_as`. A reader
+  leaves one out of answers about the whole household as it does any
+  private item. Views before 0.9.18 have no `cards` map, and no charges.
 - **`studies`** (0.9.5 and later) has the studies whose report makes them
   private. **`unreported_studies`** has the ids of those with no `report`, or
   one the person does not have. No report judges them, so a reader leaves
@@ -3350,7 +3369,15 @@ readers ship with medrec:
     whole household when that event is private). A source's bill (0.9.15
     and later) is an item of kind `bill` with its record id, `detail`
     `bill` and `, cancelled`, `, paid` or `, <amount> <currency> left`, and
-    `fields.papers`, the statements it lists. Each is worked
+    `fields.papers`, the statements it lists. Each card charge `bills cards
+    --write` kept (0.9.18 and later) is an item of kind `payment` with its
+    `c_` id, titled `Card charge <amount> <currency>`, `source` the shop,
+    `date` its day, and `detail` what it paid: `card charge, paid a visit
+    (e_…)`, `paid one claim of a visit`, `payment pending at a visit`, `fits
+    more than one visit or claim, so it pays none`, `the same as the
+    source's payment`, or `paid no visit`. It never carries the card's
+    digits. An answer about the whole household leaves out a private
+    charge, and the id of a private event. Each is worked
     out as the call is answered, from `bills.json` and the day.
   - a document's text is its `text.json` entry. Pages are the form feeds
     between `pdftotext` pages, shown as `--- page N ---`.

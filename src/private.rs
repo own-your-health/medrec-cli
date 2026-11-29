@@ -760,7 +760,7 @@ pub fn build(
     }
 
     let mut out = json!({"schema": SCHEMA, "person": p.id,
-        "records": {}, "documents": {}, "events": {}, "studies": {}});
+        "records": {}, "documents": {}, "events": {}, "studies": {}, "cards": {}});
     let heads = idx.records.iter().filter(|r| crate::panels::heads(r));
     let heads: BTreeSet<&str> = heads.map(|r| r.id.as_str()).collect();
     for (id, w) in items {
@@ -769,6 +769,7 @@ pub fn build(
             Some("d_") => "documents",
             Some("e_") => "events",
             Some("m_") => "studies",
+            Some("c_") => "cards",
             _ => continue,
         };
         let mut v = w.json();
@@ -1307,7 +1308,7 @@ impl Private {
     /// From a `private.json`.
     pub fn of(v: &Value) -> Private {
         let mut items = BTreeMap::new();
-        for kind in ["records", "documents", "events", "studies"] {
+        for kind in ["records", "documents", "events", "studies", "cards"] {
             for (id, w) in v[kind].as_object().into_iter().flatten() {
                 if let Some(a) = w["area"].as_str() {
                     items.insert(id.clone(), a.to_string());

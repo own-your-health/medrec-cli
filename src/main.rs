@@ -1831,10 +1831,8 @@ fn bills_cards(
     use medrec::cards;
     let today = medrec::model::today();
     let since = match since {
-        Some(s) => {
-            pk_cli_core::dates::parse_iso(s)?;
-            s.to_string()
-        }
+        // The day as YYYY-MM-DD, so it compares with the charges' days.
+        Some(s) => pk_cli_core::dates::fmt_iso(pk_cli_core::dates::parse_iso(s)?),
         None => {
             let t = medrec::events::day_of(&today)
                 .ok_or_else(|| CliError::Other("today's date does not read".into()))?;
@@ -1844,11 +1842,13 @@ fn bills_cards(
     if since > today {
         return Err(CliError::Usage("--since is after today".into()));
     }
-    // Its people first, so a wrong --person reads nothing of Spending.
+    // Its people first, so a wrong --person reads nothing of Spending; the
+    // folder's lock is taken only once Spending is read.
     let cfg = load(store, cli)?;
-    let f = Folder::open(&cfg, if write { Access::Write } else { Access::Read })?;
-    let h = f.household()?;
-    let selected = medrec::people::selected(&h, person)?;
+    {
+        let f = Folder::open(&cfg, Access::Read)?;
+        medrec::people::selected(&f.household()?, person)?;
+    }
     let read = match transactions {
         Some(path) => {
             let text = std::fs::read_to_string(path).map_err(|_| {
@@ -1859,16 +1859,19 @@ fn bills_cards(
             })?;
             let v: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|_| CliError::Usage("--transactions is not JSON".into()))?;
-            cards::parse(&v)?
+            cards::parse(&v).map_err(|m| CliError::Usage(format!("--transactions: {m}")))?
         }
-        None => cards::read_spending(&since, &today, household)?,
+        None => cards::read_spending(&since, &today, household, cfg.import_timeout())?,
     };
+    let f = Folder::open(&cfg, if write { Access::Write } else { Access::Read })?;
+    let h = f.household()?;
+    let selected = medrec::people::selected(&h, person)?;
     let (mut charges, cleaned) = cards::charges(&read.transactions);
     charges.retain(|c| c.date.as_str() >= since.as_str() && c.date.as_str() <= today.as_str());
     let mut people = Vec::new();
     for p in &selected {
         let events = medrec::events::of_person(&f, &h, p)?;
-        let kept = cards::of_person(&charges, &events);
+        let read_now = cards::of_person(&charges, &events);
         let marks = f.marks_if_readable(p)?;
         let Some(mut marks) = marks else {
             return Err(CliError::Other(format!(
@@ -1880,6 +1883,9 @@ fn bills_cards(
         let build = |cs: &[cards::Charge]| {
             medrec::bills::build_with_cards(p, &idx, &texts, &events, &marks.payments, cs)
         };
+        // What was kept of days this read did not cover, or of a day
+        // Spending cut short, stays.
+        let kept = cards::merged(&marks.cards, read_now, &since, &today, &read.cut);
         let (before, after) = (build(&marks.cards), build(&kept));
         let counts = cards::matched(&after);
         let change = cards::changed(&before, &after);
@@ -1903,7 +1909,8 @@ fn bills_cards(
         "from": since,
         "to": today,
         "transactions": read.transactions.len(),
-        "complete": !read.cut,
+        "complete": read.cut.is_empty(),
+        "cut": read.cut.iter().collect::<Vec<_>>(),
         "cleaned": to_value(&cleaned),
         "charges": charges.len(),
         "write": write,
@@ -2064,7 +2071,67 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                         columns.push("asked_in_all");
                     }
                     columns.extend(["owed", "bill", "payment", "claim"]);
-                    table(&serde_json::json!({ "items": v["worth_a_call"] }), &columns);
+                    // A card that fits more than one visit names them.
+                    let conflict = calls.iter().any(|c| c["reason"] == "card_conflict");
+                    if conflict {
+                        columns.extend(["card", "events"]);
+                    }
+                    let rows: Vec<serde_json::Value> = v["worth_a_call"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|c| {
+                            let mut c = c.clone();
+                            if let Some(e) = c["events"].as_array() {
+                                let ids: Vec<&str> =
+                                    e.iter().filter_map(serde_json::Value::as_str).collect();
+                                c["events"] = ids.join(" ").into();
+                            }
+                            c
+                        })
+                        .collect();
+                    table(&serde_json::json!({ "items": rows }), &columns);
+                }
+                if !card_charges.is_empty() {
+                    println!();
+                    // What each card charge paid, in a word.
+                    let rows: Vec<serde_json::Value> = card_charges
+                        .iter()
+                        .map(|c| {
+                            let first = c["applied"].as_array().and_then(|a| a.first());
+                            let paid = if let Some(r) = c["same_as"].as_str() {
+                                format!("the same as {r}")
+                            } else if c["conflict"] == true {
+                                "more than one visit or claim: none".to_string()
+                            } else if let Some(a) = first {
+                                let ev = a["event"].as_str().unwrap_or("");
+                                match (a["pending"] == true, a["equals"].as_str()) {
+                                    (true, _) => format!("pending at {ev}"),
+                                    (false, Some("claim")) => format!("one claim of {ev}"),
+                                    _ => ev.to_string(),
+                                }
+                            } else {
+                                "none".to_string()
+                            };
+                            serde_json::json!({
+                                "on": c["on"], "person_name": c["person_name"],
+                                "provider": c["provider"], "amount": c["amount"],
+                                "currency": c["currency"], "paid": paid, "card": c["card"],
+                            })
+                        })
+                        .collect();
+                    table(
+                        &serde_json::json!({ "items": rows }),
+                        &[
+                            "on",
+                            "person_name",
+                            "provider",
+                            "amount",
+                            "currency",
+                            "paid",
+                            "card",
+                        ],
+                    );
                 }
                 if !self_paid.is_empty() {
                     println!();

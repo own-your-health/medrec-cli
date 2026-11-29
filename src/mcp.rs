@@ -1678,7 +1678,7 @@ impl MedrecTools {
                         let what = if c.get("same_as").is_some() {
                             "the same as the source's payment".to_string()
                         } else if c["conflict"] == true {
-                            "fits two visits, so it pays neither".to_string()
+                            "fits more than one visit or claim, so it pays none".to_string()
                         } else if let Some(a) = applied {
                             let event = a["event"].as_str().unwrap_or("");
                             let shown = person.is_some() || !private.held_back(event);

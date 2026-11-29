@@ -1284,6 +1284,7 @@ fn from_records(
     // come first, so a claim one of them met is paid already.
     let met_by_records: BTreeSet<String> = met.difference(&met_before).cloned().collect();
     let mut card_taken: BTreeSet<String> = BTreeSet::new();
+    let mut same_taken: BTreeSet<&str> = BTreeSet::new();
     for (cid, c) in cards {
         let Some(paid) = units(&c.amount.amount).map(|u| (u, c.amount.currency.clone())) else {
             continue;
@@ -1308,10 +1309,24 @@ fn from_records(
         if c.pending {
             row["pending"] = json!(true);
         }
+        // The events of its shop in its window: privacy follows each.
+        let near: Vec<&str> = evs
+            .iter()
+            .filter(|ev| {
+                on.is_some_and(|on| crate::cards::in_window(ev, on))
+                    && crate::cards::of_org(ev, &c.merchant)
+            })
+            .filter_map(|ev| s(ev, "id"))
+            .collect();
+        row["events"] = json!(near);
         // The same payment as one the source gives: its organization's, of
-        // the same amount, within a few days.
+        // the same amount, within a few days, not refunded, and not another
+        // charge's already.
         let same_as = payments.iter().find(|(r, p)| {
             *p == paid
+                && p.0 > 0
+                && !refunded.contains(r.id.as_str())
+                && !same_taken.contains(r.id.as_str())
                 && r.fields
                     .get("provider")
                     .and_then(Value::as_str)
@@ -1322,6 +1337,7 @@ fn from_records(
                 }
         });
         if let Some((r, _)) = same_as {
+            same_taken.insert(r.id.as_str());
             row["same_as"] = json!(r.id);
             out_cards.push(row);
             continue;
@@ -1652,6 +1668,15 @@ pub fn ties(bills: &Value) -> Vec<(String, String)> {
 /// payment)`: the bill or event it was matched to. Privacy follows each.
 pub fn record_ties(bills: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
+    // A card charge is private with any event of its shop in its window, and
+    // with the source's payment it is the same as.
+    for c in bills["cards"].as_array().into_iter().flatten() {
+        let Some(id) = s(c, "card") else { continue };
+        let near = c["events"].as_array().into_iter().flatten();
+        for of in near.filter_map(Value::as_str).chain(s(c, "same_as")) {
+            out.push((of.to_string(), id.to_string()));
+        }
+    }
     let cards = bills["cards"].as_array().into_iter().flatten();
     for p in bills["payments"]
         .as_array()
@@ -2210,6 +2235,8 @@ mod tests {
             };
         let cards = [
             charge("tx-one", clinic, "2024-05-08", "25.00", false),
+            // The claim tx-one met is taken: a second charge of it pays none.
+            charge("tx-one-again", clinic, "2024-05-09", "25.00", false),
             charge("tx-pending", clinic, "2024-05-22", "45.00", true),
             charge("tx-part", clinic, "2024-05-25", "15.00", false),
             charge("tx-both", dental, "2024-06-12", "40.00", false),
@@ -2282,19 +2309,37 @@ mod tests {
         assert_eq!(
             crate::cards::matched(&v),
             crate::cards::Matched {
-                kept: 6,
+                kept: 7,
                 matched: 1,
                 partial: 1,
                 pending: 1,
                 conflict: 1,
                 same_as_payment: 0,
-                unmatched: 2,
+                unmatched: 3,
                 claims_met: 2,
             }
         );
         // Privacy follows each to its event.
         let ties = record_ties(&v);
         assert!(ties.contains(&("e_oneaaaaaaaaaaaaaaaaa".to_string(), cards[0].id("p_test"))));
+        assert!(row("tx-one-again").get("applied").is_none());
+        // A charge that pays none is private with each visit of its shop in
+        // its window, and a conflict with each it fits.
+        let tie = |ev: &str, tx: &str| {
+            let id = cards
+                .iter()
+                .find(|c| c.transaction == tx)
+                .unwrap()
+                .id("p_test");
+            ties.contains(&(ev.to_string(), id))
+        };
+        assert!(
+            tie("e_oneaaaaaaaaaaaaaaaaa", "tx-none") && tie("e_twoaaaaaaaaaaaaaaaaa", "tx-none")
+        );
+        assert!(
+            tie("e_threeaaaaaaaaaaaaaaa", "tx-both") && tie("e_fouraaaaaaaaaaaaaaaa", "tx-both")
+        );
+        assert!(!tie("e_threeaaaaaaaaaaaaaaa", "tx-one"));
     }
 
     /// A source's bill, the paper it lists and its payments join the bill's
@@ -2793,12 +2838,12 @@ mod tests {
 
         // A card charge of the desk payment's amount, at its shop, two days
         // after: the same payment, which the source's record already paid.
-        let card = crate::cards::Charge {
-            transaction: "tx-desk".into(),
+        let card = |tx: &str, day: &str, amount: &str| crate::cards::Charge {
+            transaction: tx.into(),
             merchant: "Example Foot Office".into(),
-            date: "2024-05-16".into(),
+            date: day.into(),
             amount: Amount {
-                amount: "25.00".into(),
+                amount: amount.into(),
                 currency: "USD".into(),
             },
             card_last4: None,
@@ -2810,16 +2855,36 @@ mod tests {
             &PersonText::new("p_test"),
             &f["events"],
             &[],
-            &[card],
+            &[
+                card("tx-desk", "2024-05-16", "25.00"),
+                // A second charge of that amount is not the same payment
+                // again, and the claim the desk payment met is not its.
+                card("tx-desk-again", "2024-05-17", "25.00"),
+                // The amount of a payment the source refunded: not it.
+                card("tx-after-refund", "2024-07-02", "15.00"),
+            ],
         );
-        let row = w["cards"]
-            .as_array()
-            .unwrap()
+        let row = |tx: &str| {
+            w["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["evidence"]["transaction"] == tx)
+                .unwrap()
+                .clone()
+        };
+        let desk = row("tx-desk");
+        assert_eq!(desk["same_as"], "r_deskpayaaaaaaaaaaaaa", "{desk}");
+        assert!(desk.get("applied").is_none(), "{desk}");
+        let again = row("tx-desk-again");
+        assert!(again.get("same_as").is_none(), "{again}");
+        assert!(again.get("applied").is_none(), "{again}");
+        assert!(row("tx-after-refund").get("same_as").is_none());
+        // Private with the payment it is the same as.
+        let ties = record_ties(&w);
+        assert!(ties
             .iter()
-            .find(|r| r.get("card").is_some())
-            .unwrap();
-        assert_eq!(row["same_as"], "r_deskpayaaaaaaaaaaaaa", "{row}");
-        assert!(row.get("applied").is_none(), "{row}");
+            .any(|(of, id)| of == "r_deskpayaaaaaaaaaaaaa" && *id == desk["card"]));
     }
 
     /// A part payment of a visit with a claim of no share still counts
