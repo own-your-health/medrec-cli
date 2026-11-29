@@ -577,10 +577,10 @@ fn coded(system: &str, code: &str) -> Value {
 }
 
 /// The entry's own key: its first id with what it says (its code, time,
-/// value and what it gives), so two entries that share an id are two, and
-/// one a later rendering of the document gives again, under another Binary,
-/// is the same.
-fn entry_key(n: &Node) -> String {
+/// value and what it gives, with the words its original text points at),
+/// so two entries that share an id are two, and one a later rendering of
+/// the document gives again, under another Binary, is the same.
+fn entry_key(doc: &Doc, n: &Node) -> String {
     let id = n.all("id").find(|i| !i.null()).map(|i| {
         format!(
             "{}|{}",
@@ -597,18 +597,24 @@ fn entry_key(n: &Node) -> String {
         "participant",
     ] {
         for c in n.all(k) {
-            canon(c, &mut says);
+            canon(doc, c, &mut says);
         }
     }
     format!("{}|{says}", id.unwrap_or_default())
 }
 
 /// An element as what it says: its name, its attributes in order of name,
-/// its words and its elements, without the spaces between them or the
-/// narrative it points at (`originalText`, `text`, `reference`), which a
-/// rendering lays out and numbers as it likes.
-fn canon(n: &Node, out: &mut String) {
-    if matches!(n.name.as_str(), "originalText" | "text" | "reference") {
+/// its words and its elements, without the spaces between them. An original
+/// text is the words it points at, not where they are, which a rendering
+/// lays out and numbers as it likes.
+fn canon(doc: &Doc, n: &Node, out: &mut String) {
+    if n.name == "originalText" {
+        let words = doc.text_of(n).unwrap_or_default();
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        out.push_str(&format!("<originalText>{words:?}</>"));
+        return;
+    }
+    if matches!(n.name.as_str(), "text" | "reference") {
         return;
     }
     out.push('<');
@@ -627,7 +633,7 @@ fn canon(n: &Node, out: &mut String) {
                     out.push_str(&format!("{t:?}"));
                 }
             }
-            Piece::Child(i) => canon(&n.children[*i], out),
+            Piece::Child(i) => canon(doc, &n.children[*i], out),
         }
     }
     out.push_str("</>");
@@ -636,11 +642,18 @@ fn canon(n: &Node, out: &mut String) {
 /// What every resource read from one document carries.
 struct Base<'a> {
     patient: &'a str,
+    doc: &'a Doc<'a>,
 }
 
 impl Base<'_> {
     fn resource(&self, ty: &str, loinc: &str, entry: &Node, mut body: Map<String, Value>) -> Value {
-        let key = format!("{}|{loinc}|{ty}|{}", self.patient, entry_key(entry));
+        // A result's time can be its panel's, which the entry does not hold.
+        let when = ["effectiveDateTime", "effectivePeriod"].map(|k| body.get(k).cloned());
+        let key = format!(
+            "{}|{loinc}|{ty}|{}|{when:?}",
+            self.patient,
+            entry_key(self.doc, entry)
+        );
         let id = format!("ccda-{}", &hash::sha256_hex(key.as_bytes())[..32]);
         let mut m = Map::new();
         m.insert("resourceType".into(), json!(ty));
@@ -1049,7 +1062,7 @@ pub fn read(patient: &str, born: Option<&str>, bytes: &[u8]) -> (Option<String>,
 
 fn of_sections(root: &Node, patient: &str) -> Vec<Value> {
     let doc = Doc::new(root);
-    let base = Base { patient };
+    let base = Base { patient, doc: &doc };
     let mut out = Vec::new();
     for s in sections(root) {
         let Some((kind, loinc)) = section_kind(s) else {
@@ -1239,6 +1252,24 @@ mod tests {
         assert_eq!(
             resources("pat-0001", Some("2020-02-02"), &again),
             resources("pat-0001", Some("2020-02-02"), RECORD)
+        );
+    }
+
+    const ALIKE: &[u8] = include_bytes!("../tests/fixtures/ccda/alike.xml");
+
+    /// Results alike but for their panel's date, or for the words their
+    /// original text points at, are each their own, however laid out.
+    #[test]
+    fn entries_alike_but_for_their_panels_date_or_their_words_are_apart() {
+        let ids = |v: Vec<Value>| v.iter().map(|r| r["id"].clone()).collect::<Vec<_>>();
+        let all = ids(resources("pat-0001", None, ALIKE));
+        assert_eq!(all.len(), 4);
+        let unique: std::collections::BTreeSet<String> =
+            all.iter().map(|i| i.to_string()).collect();
+        assert_eq!(unique.len(), 4, "{all:?}");
+        assert_eq!(
+            ids(resources("pat-0001", None, &rendered_again(ALIKE))),
+            all
         );
     }
 

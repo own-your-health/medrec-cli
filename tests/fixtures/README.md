@@ -26,6 +26,8 @@ real record, document, study or provider response.
   vocabularies' (SNOMED CT, RxNorm, LOINC, CVX, CPT) with no names from
   them; every name, value and date is invented. `testdata::stream_with_ccda`
   serves it as `doc-0001`'s Binary.
+- `ccda/alike.xml` is an invented C-CDA of results that share an id and differ
+  only by their panel's date or by the words their original text points at.
 - `ccda/edges.xml` is an invented C-CDA of entries a reader must not misread:
   a section known only by its LOINC code and one with that code in another
   system, planned entries, "no known" medicines and allergies, results that

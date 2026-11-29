@@ -3369,16 +3369,17 @@ profile. Its standard output is NDJSON:
    document, or in a later rendering of the document under another Binary,
    is the same resource. Where one import's documents repeat it, it is of the newest of them by the document's `effectiveTime` (else the last in the stream), and every one of them is in its `documents`; across imports, of the one imported last. Its
    `extension` (`…/fhir/ccda-section`) names the section's code, and nothing
-   of the document's own, so a later rendering files nothing new. Its
-   documents are by the provenance's `derived_from`. An entry's id ignores the
-   document's layout: its spaces, its narrative and how that is numbered, and
-   the order of attributes. A document whose patient
+   of the document's own, so a later rendering files nothing new. An entry's
+   id ignores the document's layout: its spaces, how its narrative is
+   numbered, and the order of attributes. It keeps the words an original
+   text points at, and a result's time where that is its panel's. A document whose patient
    (`recordTarget`) has a birth date other than the stream's Patient's, to
    the precision both give, is somebody else's and gives no records. It is merged like the
    stream's resources, so a record of the same kind, code and date from
    another source is one record. Its provenance's `derived_from` is
-   `{document_id: <the document's d_ id>, rule_id: "ccda:<section code>"}`,
-   and the record's `documents` lists that document. A code's name is the
+   `{document_id: <the d_ id of the newest document that gave it>, rule_id:
+   "ccda:<section code>"}`, and the record's `documents` lists every document
+   that gave it. A code's name is the
    one the document gives, else the narrative words its `originalText`
    points at. Codes keep their systems (SNOMED CT, RxNorm, LOINC,
    ICD-10-CM, CVX, CPT, NDC; others as `urn:oid:<oid>`). A time with no zone

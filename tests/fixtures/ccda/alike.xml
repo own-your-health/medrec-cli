@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An invented C-CDA of results that share an id and say nearly the same:
+     two that differ only by their panel's date, and two with no code that
+     differ only by the words their original text points at. Every value is
+     invented. -->
+<ClinicalDocument xmlns="urn:hl7-org:v3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <templateId root="2.16.840.1.113883.10.20.22.1.2" extension="2015-08-01"/>
+  <id root="2.25.0" extension="ccda-0003"/>
+  <code code="34133-9" codeSystem="2.16.840.1.113883.6.1"/>
+  <recordTarget>
+    <patientRole>
+      <patient><birthTime value="20200202"/></patient>
+    </patientRole>
+  </recordTarget>
+  <component>
+    <structuredBody>
+      <component>
+        <section>
+          <templateId root="2.16.840.1.113883.10.20.22.2.3.1" extension="2015-08-01"/>
+          <code code="30954-2" codeSystem="2.16.840.1.113883.6.1"/>
+          <title>Results alike</title>
+          <text><table><tbody>
+            <tr><td ID="test1">Example test one</td></tr>
+            <tr><td ID="test2">Example test two</td></tr>
+          </tbody></table></text>
+          <entry>
+            <organizer classCode="BATTERY" moodCode="EVN">
+              <id root="2.25.0"/>
+              <statusCode code="completed"/>
+              <effectiveTime value="20240301"/>
+              <component>
+                <observation classCode="OBS" moodCode="EVN">
+                  <id root="2.25.0"/>
+                  <code code="2345-7" codeSystem="2.16.840.1.113883.6.1"/>
+                  <statusCode code="completed"/>
+                  <value xsi:type="PQ" value="5" unit="mmol/L"/>
+                </observation>
+              </component>
+            </organizer>
+          </entry>
+          <entry>
+            <organizer classCode="BATTERY" moodCode="EVN">
+              <id root="2.25.0"/>
+              <statusCode code="completed"/>
+              <effectiveTime value="20240401"/>
+              <component>
+                <observation classCode="OBS" moodCode="EVN">
+                  <id root="2.25.0"/>
+                  <code code="2345-7" codeSystem="2.16.840.1.113883.6.1"/>
+                  <statusCode code="completed"/>
+                  <value xsi:type="PQ" value="5" unit="mmol/L"/>
+                </observation>
+              </component>
+            </organizer>
+          </entry>
+          <entry>
+            <organizer classCode="BATTERY" moodCode="EVN">
+              <id root="2.25.0"/>
+              <statusCode code="completed"/>
+              <effectiveTime value="20240501"/>
+              <component>
+                <observation classCode="OBS" moodCode="EVN">
+                  <id root="2.25.0"/>
+                  <code nullFlavor="OTH"><originalText><reference value="#test1"/></originalText></code>
+                  <statusCode code="completed"/>
+                  <value xsi:type="PQ" value="5" unit="mmol/L"/>
+                </observation>
+              </component>
+              <component>
+                <observation classCode="OBS" moodCode="EVN">
+                  <id root="2.25.0"/>
+                  <code nullFlavor="OTH"><originalText><reference value="#test2"/></originalText></code>
+                  <statusCode code="completed"/>
+                  <value xsi:type="PQ" value="5" unit="mmol/L"/>
+                </observation>
+              </component>
+            </organizer>
+          </entry>
+        </section>
+      </component>
+    </structuredBody>
+  </component>
+</ClinicalDocument>
