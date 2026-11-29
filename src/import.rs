@@ -990,6 +990,12 @@ fn file_streamed(
     });
     let not_served = not_served.flatten();
     let records_not_served = not_served.as_ref().map(|n| n.values().sum());
+    crate::history::update_by(|b| {
+        b.kind = "import".into();
+        b.cli = Some(header.source.cli.clone());
+        b.cli_version = Some(header.source.version.clone());
+        b.import = Some(import_id.clone());
+    });
     index.imports.push(ImportRun {
         id: import_id.clone(),
         source_dir: source_dir.clone(),
@@ -3904,6 +3910,14 @@ fn record_source(h: &mut Household, pid: &str, cli: &str, header: &Header) {
             last_pull: Some(header.pulled_at.clone()),
         }),
     }
+    let source = h.sources.iter().find(|s| {
+        s.person == pid
+            && s.cli.as_deref() == Some(cli)
+            && s.patient_id.as_deref() == Some(header.patient.id.as_str())
+            && s.organization.as_deref() == Some(header.organization.id.as_str())
+    });
+    let source = source.map(|s| s.id.clone());
+    crate::history::update_by(|b| b.source = source);
     // One FHIR base can serve many practices (athenahealth's), so an
     // organization is told apart by its name.
     if !h

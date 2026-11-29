@@ -5084,3 +5084,161 @@ fn init_refuses_to_adopt_a_folder_holding_a_views_folder() {
     }
     let _ = std::fs::remove_dir_all(&e.root);
 }
+
+#[test]
+fn each_update_is_kept_in_the_history_with_what_it_changed() {
+    let base = Env::new("history");
+    setup(&base);
+    let import = |e: &Env| {
+        e.ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            "pat-0001",
+            "--person",
+            "Robin",
+        ])
+    };
+    let e = provider_env(&base, medrec::testdata::STREAM);
+    import(&e);
+    // Adding the person started the history, so the first import is an
+    // entry of what it added.
+    let first = e.ok(&["changes", "--person", "Robin"]);
+    let added = &first["people"][0]["entries"][0]["counts"]["added"];
+    assert_eq!(added["condition"], 1, "{first}");
+    // The source then says the condition resolved and the result is high.
+    let mut later = String::new();
+    for line in medrec::testdata::STREAM.lines() {
+        let mut v: Value = serde_json::from_str(line).unwrap();
+        match (v["resourceType"].as_str(), v["id"].as_str()) {
+            (Some("Condition"), Some("cond-0001")) => {
+                v["clinicalStatus"]["coding"][0]["code"] = "resolved".into();
+                v["meta"]["versionId"] = "2".into();
+                v["meta"]["lastUpdated"] = "2026-03-07T11:00:00Z".into();
+            }
+            (Some("Observation"), Some("obs-0001")) => {
+                v["interpretation"][0]["coding"][0]["code"] = "H".into();
+                v["interpretation"][0]["coding"][0]["display"] = "High".into();
+                v["meta"]["versionId"] = "2".into();
+                v["meta"]["lastUpdated"] = "2026-03-07T11:00:00Z".into();
+            }
+            _ => {}
+        }
+        later.push_str(&v.to_string());
+        later.push('\n');
+    }
+    let e = provider_env(&base, &later);
+    import(&e);
+    let out = e.ok(&["changes", "--person", "Robin"]);
+    let entries = out["people"][0]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{out}");
+    let entry = &entries[0];
+    assert_eq!(entry["by"]["kind"], "import", "{entry}");
+    assert_eq!(entry["by"]["cli"], "fakeprov", "{entry}");
+    assert!(
+        entry["by"]["source"].as_str().unwrap().starts_with("s_"),
+        "{entry}"
+    );
+    assert!(
+        entry["by"]["import"].as_str().unwrap().starts_with("i_"),
+        "{entry}"
+    );
+    assert_eq!(entry["counts"]["changed"]["condition"], 1, "{entry}");
+    assert_eq!(entry["counts"]["changed"]["result"], 1, "{entry}");
+    assert_eq!(
+        entry["counts"]["derived"]["no_longer_current"]["condition"], 1,
+        "{entry}"
+    );
+    assert_eq!(
+        entry["counts"]["derived"]["result_flagged"]["result"], 1,
+        "{entry}"
+    );
+    let flagged = entry["derived"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["what"] == "result_flagged")
+        .unwrap();
+    assert_eq!(flagged["flag"], "high", "{entry}");
+    assert!(entry.get("kinds").is_none(), "{entry}");
+    // Field names only: no value of the record is in it (a reason word is
+    // medrec's own, as `status_resolved`).
+    assert!(!entry.to_string().contains("High"), "{entry}");
+    // The views: the month index and the month, with what is open.
+    let pid = out["people"][0]["person"].as_str().unwrap().to_string();
+    let views = e.records().join("views").join(&pid);
+    let find = |stem: &str| -> Value {
+        let path = std::fs::read_dir(&views)
+            .unwrap()
+            .map(|x| x.unwrap().path())
+            .find(|x| {
+                let n = x.file_name().unwrap().to_str().unwrap();
+                n.starts_with(&format!("{stem}.")) && n.ends_with(".json")
+            })
+            .unwrap_or_else(|| panic!("no {stem} view"));
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    };
+    let index = find("changes");
+    assert_eq!(index["schema"], "medrec-changes-index/v1");
+    let month = index["months"][0]["month"].as_str().unwrap().to_string();
+    assert_eq!(
+        index["months"][0]["counts"]["changed"]["condition"], 1,
+        "{index}"
+    );
+    let shown = find(&format!("changes-{month}"));
+    assert_eq!(shown["schema"], "medrec-changes/v1");
+    assert_eq!(
+        shown["entries"][0]["open"]["counts"]["changed"]["condition"], 1,
+        "{shown}"
+    );
+    // Marked private, the condition leaves what is open, and the history
+    // itself has no new entry: a mark changes no record.
+    let condition = entry["records"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| {
+            c["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f == "status")
+        })
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    e.ok(&["private", "mark", &condition]);
+    let shown = find(&format!("changes-{month}"));
+    let open = &shown["entries"][0]["open"]["counts"];
+    assert!(open["changed"].get("condition").is_none(), "{shown}");
+    assert_eq!(open["changed"]["result"], 1, "{shown}");
+    let again = e.ok(&["changes", "--person", "Robin", "--since", "2020-01-01"]);
+    assert_eq!(
+        again["people"][0]["entries"].as_array().unwrap().len(),
+        2,
+        "{again}"
+    );
+    let result = entry["records"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| {
+            c["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f == "fields.interpretation")
+        });
+    assert!(result, "{entry}");
+    let none = e.ok(&["changes", "--person", "Robin", "--since", "2999-01-01"]);
+    assert_eq!(
+        none["people"][0]["entries"],
+        serde_json::json!([]),
+        "{none}"
+    );
+    let _ = std::fs::remove_dir_all(&e.root);
+}

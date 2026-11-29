@@ -70,6 +70,7 @@ const EVERY_PERSON: &[&str] = &[
     "private.json",
     crate::standing::FILE,
     crate::medicines::FILE,
+    crate::history::FILE,
     SEARCH_PARTS,
 ];
 
@@ -310,6 +311,7 @@ pub(crate) fn sync_with(
         kept,
         files,
         states,
+        histories,
         made_from,
     } = match make(f, all, titles, directories, codes, &BTreeMap::new())? {
         Pass::Made(made) => *made,
@@ -352,6 +354,9 @@ pub(crate) fn sync_with(
     // the next one makes again.
     for s in &states {
         s.write(store)?;
+    }
+    for w in &histories {
+        w.write(store)?;
     }
     out.files_written = upload(store, &uploads)?;
     let index_bytes = json(&index);
@@ -431,6 +436,8 @@ struct Made {
     kept: usize,
     files: BTreeMap<String, Vec<u8>>,
     states: Vec<NewState>,
+    /// Each person's history to write, of those whose views are made again.
+    histories: Vec<crate::history::Write>,
     /// The state each person's views are made from.
     made_from: Vec<(String, Option<String>)>,
 }
@@ -553,6 +560,7 @@ fn make(
     let mut people = BTreeMap::new();
     let mut files = BTreeMap::new();
     let mut states: Vec<NewState> = Vec::new();
+    let mut histories: Vec<crate::history::Write> = Vec::new();
     let mut made_from: Vec<(String, Option<String>)> = Vec::new();
     // Each person's files read once, whoever's events need them.
     let mut loaded: BTreeMap<String, Loaded> = BTreeMap::new();
@@ -722,7 +730,19 @@ fn make(
             in_error: &gone,
             salt: &|| salt.get_or_init(|| crate::ids::new("s")).clone(),
         });
+        // The history: what changed since the last pass, written before the
+        // views with the state it was told against.
+        let months = {
+            let st = crate::standing::Standings::of(&h.sources, p, &me.idx);
+            let today = crate::model::today();
+            let now = crate::history::snapshot(&me.idx, &bills, &st, &today);
+            let held = crate::history::read(f, p)?;
+            let (months, write) = crate::history::pass(p, held, now, &st, &today);
+            histories.extend(write);
+            months
+        };
         let from = EventsFrom {
+            history: months,
             bills,
             private,
             events,
@@ -772,6 +792,7 @@ fn make(
         held,
         files,
         states,
+        histories,
         made_from,
     })))
 }
@@ -1271,6 +1292,8 @@ pub struct LinkedFiles {
 /// What a person's `events.json` is made from beyond their own files, and
 /// the `bills.json` and `private.json` made from it.
 pub(crate) struct EventsFrom {
+    /// The person's history, newest month first.
+    pub history: Vec<crate::history::Month>,
     pub events: Value,
     pub bills: Value,
     pub private: Value,
@@ -1321,6 +1344,11 @@ pub(crate) fn person(
         crate::medicines::FILE,
         json(&crate::medicines::build(&p.id, idx, &private)),
     );
+    let (history, months) = crate::history::views(&p.id, &from.history, &private);
+    put(crate::history::FILE, json(&history));
+    for (name, v) in months {
+        put(&name, json(&v));
+    }
     if let Some(v) = &from.code_names {
         put(crate::code_names::FILE, json(v));
     }
@@ -2134,6 +2162,7 @@ pub(crate) mod tests {
             None,
             None,
             EventsFrom {
+                history: Vec::new(),
                 events: serde_json::json!({"schema": crate::events::SCHEMA, "events": []}),
                 bills: serde_json::json!({"schema": crate::bills::SCHEMA, "bills": {}}),
                 private: serde_json::json!({"schema": crate::private::SCHEMA}),

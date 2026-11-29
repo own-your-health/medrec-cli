@@ -632,7 +632,7 @@ fn source_of(r: &Record) -> &str {
 /// Why a record that was current is not now, by what its words say: a status
 /// that ends it (`status_<word>`), refuted, an abatement, a visit's
 /// diagnosis, entered in error, on hold, a draft, or ended by its date.
-fn left_current(now: Option<&Standings>, id: &str, today: &str) -> String {
+pub(crate) fn left_current(now: Option<&Standings>, id: &str, today: &str) -> String {
     let Some(s) = now else {
         return "no_standing".into();
     };
