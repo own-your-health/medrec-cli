@@ -2475,7 +2475,10 @@ from CPT evaluation-and-management codes:
   other, and stays where the decision put it only when its bill places it
   nowhere. A cancelled bill's members
   carry `cancelled: true`, its paper too when its date had put it in the
-  bill's event already, and count as no bill. An event they change
+  bill's event already or a decision keeps it elsewhere, and count as no
+  bill. A paper two of a source's bills list is placed once: by a live bill
+  before a cancelled one, then by one in an event, then by the first by id;
+  it is cancelled only when every bill listing it is. An event they change
   expects a bill only when no live bill or receipt is in it, and its
   `confidence` and `status` follow its members: one that lost its only
   paper to B2 expects a bill again.
