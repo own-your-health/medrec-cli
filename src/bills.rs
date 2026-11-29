@@ -902,6 +902,8 @@ struct SourceBill<'a> {
     org: &'a str,
     owed: Option<(i128, String)>,
     patient_paid: Option<(i128, String)>,
+    /// The patient's share it gives, before any payment.
+    patient_responsibility: Option<(i128, String)>,
     start: Option<i64>,
     cancelled: bool,
     settled: bool,
@@ -1020,6 +1022,7 @@ fn from_records(
                     .and_then(Value::as_str)
                     .unwrap_or(""),
                 patient_paid: amount_field(r.fields.get("patient_paid")),
+                patient_responsibility: amount_field(r.fields.get("patient_responsibility")),
                 start,
                 cancelled: gone(r),
                 settled: r.status.as_deref() == Some("balanced")
@@ -1051,6 +1054,9 @@ fn from_records(
     }
 
     let mut on_bill: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    // Of those, what was put on a bill because it equals what the bill owes
+    // or says was paid: its source may not have netted it yet.
+    let mut by_equal: BTreeMap<&str, i128> = BTreeMap::new();
     let mut taken: BTreeSet<&str> = BTreeSet::new();
     let mut out_payments = Vec::new();
     let mut self_paid = Vec::new();
@@ -1162,6 +1168,8 @@ fn from_records(
                     .entry(b.rec.id.as_str())
                     .or_default()
                     .push(paid_row(paid.0));
+                let e = by_equal.entry(b.rec.id.as_str()).or_default();
+                *e = e.saturating_add(paid.0);
                 applied.push(json!({"bill": b.rec.id, "amount": money(paid.0)}));
             } else if let [i] = events_of(evs, org, r.date.as_deref().and_then(day)).as_slice() {
                 // Paid at the only visit there that day.
@@ -1348,7 +1356,19 @@ fn from_records(
             .filter(|(_, c)| *c == currency)
             .map(|(u, _)| *u);
         let claim_owed = claim.and_then(owed);
-        let reason = match (due, claim_owed) {
+        // What it asks in all, beside the claim's share: `owed` is net of the
+        // payments the source knows, so they are added back, unless it gives
+        // the patient's share itself.
+        let in_currency = |a: &Option<(i128, String)>| {
+            a.as_ref().filter(|(_, c)| *c == currency).map(|(u, _)| *u)
+        };
+        // Added back are the payments that name it, not one put on it for
+        // equalling it, which its source may not have netted yet.
+        let named_u = paid_u.saturating_sub(by_equal.get(r.id.as_str()).copied().unwrap_or(0));
+        let asked_in_all = in_currency(&b.patient_responsibility).or_else(|| {
+            due.map(|d| d.saturating_add(in_currency(&b.patient_paid).unwrap_or(named_u)))
+        });
+        let reason = match (asked_in_all, claim_owed) {
             (Some(d), Some(o)) if d > o => Some("asks_more"),
             (Some(d), Some(o)) if 0 < d && d < o => Some("asks_less"),
             _ => None,
@@ -1360,6 +1380,7 @@ fn from_records(
                 "claim": claim.and_then(|c| s(c, "record")),
                 "event": event.and_then(|i| s(evs[i], "id")),
                 "asked": due.map(money),
+                "asked_in_all": asked_in_all.map(money),
                 "owed": claim_owed.map(money),
                 "currency": currency,
             }));
@@ -1772,6 +1793,24 @@ mod tests {
         }
         let talk = row(&v, "payments", "record", "r_talkpayaaaaaaaaaaaaa");
         assert_eq!(talk["applied"].as_array().unwrap().len(), 2);
+
+        // A bill part paid owes the rest of its share: what it asks in all is
+        // what it owes and what was paid on it, so it asks no less.
+        let eye = bill(&v, "r_eyebillaaaaaaaaaaaaa");
+        assert_eq!(
+            (
+                &eye["amount_due"],
+                &eye["paid_total"],
+                &eye["claim_you_owe"]
+            ),
+            (&json!("10.00"), &json!("20.00"), &json!("30.00")),
+            "{eye}"
+        );
+        let calls = v["worth_a_call"].as_array().unwrap();
+        assert!(
+            !calls.iter().any(|c| c["bill"] == "r_eyebillaaaaaaaaaaaaa"),
+            "{v}"
+        );
     }
 
     /// A part payment of a visit with a claim of no share still counts
@@ -1842,6 +1881,98 @@ mod tests {
         );
         let call = row(&v, "worth_a_call", "reason", "subscription_and_share");
         assert_eq!(call["claim"], "r_shareclaimaaaaaaaaaa");
+    }
+
+    /// What a source's bill asks in all is its patient's share where it
+    /// gives one in its currency, else what it owes and what was paid on it
+    /// by the source's word or by payments that name it; not one put on it
+    /// for equalling what it owes.
+    #[test]
+    fn a_sources_bill_is_compared_by_what_it_asks_in_all() {
+        let f: Value = serde_json::from_str(FROM_SOURCES).unwrap();
+        let prov = f["records"][0]["provenance"].clone();
+        let rec = |id: &str, kind: &str, date: &str, fields: Value| {
+            serde_json::from_value::<Record>(json!({"id": id, "kind": kind, "key": id,
+                "date": date, "display": kind, "status": "issued", "fields": fields,
+                "provenance": prov}))
+            .unwrap()
+        };
+        let money = |a: &str, c: &str| json!({"amount": a, "currency": c});
+        let usd = |a: &str| money(a, "USD");
+        let events = json!({"schema": "events/v1", "person": "p_test", "events": [
+            {"id": "e_noseaaaaaaaaaaaaaaaa", "kind": "outpatient", "start": "2024-09-10",
+             "end": "2024-09-10", "place": "Example Nose Clinic",
+             "money": {"currency": "USD", "you_owe": "30.00"},
+             "members": [{"record": "r_noseclaimaaaaaaaaaaa", "kind": "claim", "role": "office",
+                          "rule": "C1", "provider": "Example Nose Clinic", "you_owe": "30.00"}]}
+        ], "pending": [], "aliases": {}});
+        // Each case: the bill's own fields beside `owed`, and payments.
+        let case = |bill: Value, pays: Vec<Value>| -> Option<Value> {
+            let mut fields = json!({"when": "2024-09-10", "provider": "Example Nose Clinic",
+                "service_period": {"start": "2024-09-10", "end": "2024-09-10"}});
+            for (k, v) in bill.as_object().unwrap() {
+                fields[k] = v.clone();
+            }
+            let mut idx = index_of(Vec::new());
+            idx.records = vec![
+                rec("r_noseclaimaaaaaaaaaaa", "claim", "2024-09-10", json!({})),
+                rec("r_nosebillaaaaaaaaaaaa", "bill", "2024-09-10", fields),
+            ];
+            for (i, p) in pays.into_iter().enumerate() {
+                let id = format!("r_nosepay{}aaaaaaaaaaaa", (b'a' + i as u8) as char);
+                idx.records.push(rec(&id, "payment", "2024-09-20", p));
+            }
+            let v = build(&person(), &idx, &PersonText::new("p_test"), &events, &[]);
+            let calls = v["worth_a_call"].as_array().unwrap();
+            calls
+                .iter()
+                .find(|c| c["bill"] == "r_nosebillaaaaaaaaaaaa")
+                .cloned()
+        };
+        let named = |a: &str| {
+            json!({"amount": usd(a), "provider": "Example Nose Clinic",
+            "detail": [{"bill": "r_nosebillaaaaaaaaaaaa", "amount": usd(a)}]})
+        };
+
+        // Its patient's share is what it asks, whatever was paid.
+        let call = case(
+            json!({"owed": usd("10.00"), "patient_responsibility": usd("50.00")}),
+            vec![named("20.00")],
+        )
+        .expect("asks more than the share");
+        assert_eq!(
+            (
+                &call["reason"],
+                &call["asked"],
+                &call["asked_in_all"],
+                &call["owed"]
+            ),
+            (
+                &json!("asks_more"),
+                &json!("10.00"),
+                &json!("50.00"),
+                &json!("30.00")
+            )
+        );
+        // Its own word of what was paid comes before the payments named.
+        assert_eq!(
+            case(
+                json!({"owed": usd("10.00"), "patient_paid": usd("20.00")}),
+                vec![named("5.00")]
+            ),
+            None
+        );
+        // A share in another currency is not its figure.
+        assert_eq!(
+            case(
+                json!({"owed": usd("10.00"), "patient_responsibility": money("50.00", "EUR")}),
+                vec![named("20.00")]
+            ),
+            None
+        );
+        // A payment put on it for equalling what it owes is not added back.
+        let equal = json!({"amount": usd("30.00"), "provider": "Example Nose Clinic"});
+        assert_eq!(case(json!({"owed": usd("30.00")}), vec![equal]), None);
     }
 
     #[test]

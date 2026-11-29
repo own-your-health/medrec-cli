@@ -1044,6 +1044,12 @@ struct ReindexArgs {
     /// write nothing.
     #[arg(long)]
     dry_run: bool,
+    /// With `--dry-run`: also write the amounts before and after of what
+    /// would change or go in each person's bills, calls and shares to this
+    /// new file, readable by its owner alone (0600). The counts never hold
+    /// an amount.
+    #[arg(long, requires = "dry_run", value_name = "FILE")]
+    amounts_to: Option<std::path::PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -1456,6 +1462,16 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             Ok(())
         }
         Command::Reindex(a) => {
+            // Where the amounts go is checked before the folder is opened.
+            if let Some(to) = &a.amounts_to {
+                let parent = to.parent().filter(|d| !d.as_os_str().is_empty());
+                if to.exists() || parent.is_some_and(|d| !d.is_dir()) {
+                    return Err(CliError::Usage(format!(
+                        "{}: --amounts-to takes a new file in a directory that is there",
+                        to.display()
+                    )));
+                }
+            }
             let cfg = load(&store, cli)?;
             // A dry run reads what a run would, and takes no lock.
             let access = if a.dry_run {
@@ -1466,6 +1482,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             let f = Folder::open(&cfg, access)?;
             let h = f.household()?;
             let r = medrec::reindex::claims(&f, &h, a.person.as_deref(), a.dry_run)?;
+            if let Some(to) = &a.amounts_to {
+                write_amounts(to, &h, &r)?;
+            }
             output::emit(json, "reindex", to_value(&r), |_| {
                 if r.dry_run {
                     println!("nothing was written; a run would do this:");
@@ -1889,18 +1908,14 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 );
                 if !calls.is_empty() {
                     println!();
-                    table(
-                        &serde_json::json!({ "items": v["worth_a_call"] }),
-                        &[
-                            "reason",
-                            "person_name",
-                            "asked",
-                            "owed",
-                            "bill",
-                            "payment",
-                            "claim",
-                        ],
-                    );
+                    // A source's bill's call is by what it asks in all.
+                    let in_all = calls.iter().any(|c| c.get("asked_in_all").is_some());
+                    let mut columns = vec!["reason", "person_name", "asked"];
+                    if in_all {
+                        columns.push("asked_in_all");
+                    }
+                    columns.extend(["owed", "bill", "payment", "claim"]);
+                    table(&serde_json::json!({ "items": v["worth_a_call"] }), &columns);
                 }
                 if !self_paid.is_empty() {
                     println!();
@@ -3481,6 +3496,42 @@ fn import_cmd(cli: &Cli, a: &ImportArgs, store: &ConfigStore) -> Result<(), CliE
 }
 
 /// What a run says of the papers' raw files that do not read.
+/// The amounts of a dry run, by each person's place in the household: no
+/// name or id. A new file, its owner's alone.
+fn write_amounts(
+    to: &std::path::Path,
+    h: &medrec::model::Household,
+    r: &medrec::reindex::Reindexed,
+) -> Result<(), CliError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let views = r
+        .people
+        .iter()
+        .filter_map(|p| Some((&p.person, p.views.as_ref()?)));
+    let views = views.chain(r.others.iter().map(|o| (&o.person, &o.views)));
+    let place = |id: &str| {
+        h.people
+            .iter()
+            .position(|p| p.id == id)
+            .map_or(0, |i| i + 1)
+    };
+    let mut people: Vec<serde_json::Value> = views
+        .map(|(id, v)| serde_json::json!({"person": place(id), "amounts": v.amounts}))
+        .collect();
+    people.sort_by_key(|p| p["person"].as_u64());
+    let doc = serde_json::json!({"schema": "medrec-dry-run-amounts/v1", "people": people});
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)
+        .map_err(|e| CliError::Other(format!("{}: {e}", to.display())))?;
+    let text = serde_json::to_vec_pretty(&doc).map_err(|e| CliError::Other(e.to_string()))?;
+    file.write_all(&text)
+        .map_err(|e| CliError::Other(format!("{}: {e}", to.display())))
+}
+
 fn papers_unread(n: usize) -> Option<String> {
     (n > 0).then(|| {
         format!(

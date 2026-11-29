@@ -559,7 +559,8 @@ visit says is owed, with the `medrec
 events together` command that attaches it there, and a bill whose amount
 due is inferred (0.9.13 and later). It also shows the bills and desk
 payments worth a call: a bill
-that asks more or less than its claim says is owed, a bill with no claim
+that asks more or less than its claim says is owed (a source's bill by what
+it asks in all, shown as `asked_in_all`, from 0.9.16), a bill with no claim
 behind it, a copay paid at the desk that the claims say was not owed, and
 (0.9.15 and later) a source's payment of more than its visit's share, or a
 share a claim shows in a period a subscription already paid for. A
@@ -606,7 +607,10 @@ no source's word wins:
   record: its line says `not every source heard`. After upgrading to 0.9.9 run
   `medrec reindex`, which reads them from the raw files. `medrec reindex
   --dry-run` counts first what it and the new rules would change, for each person,
-  and writes nothing.
+  and writes nothing. From 0.9.16 it also counts why each record left a list of
+  current ones, by its source and what its words say, and which fields of a bill
+  changed; `--amounts-to <FILE>` writes the amounts of what moved to a new file
+  of the owner's alone.
 - A prescription whose end date has passed is not current: it follows the
   current ones with that date and any fill after it, as one on hold does. A
   fill is a fact and changes nothing. An allergy is never ended by a date.
