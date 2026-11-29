@@ -1656,6 +1656,64 @@ impl MedrecTools {
                             ..Default::default()
                         });
                     }
+                    // Card charges the household read (0.9.18 and later):
+                    // what paid a visit, with where and when, never the
+                    // card's digits. One of a private visit is left out of
+                    // an answer about the whole household.
+                    let cards = of_bills["cards"].as_array().into_iter().flatten();
+                    for c in cards {
+                        let Some(id) = c["card"].as_str() else {
+                            continue;
+                        };
+                        let date = c["on"].as_str().map(str::to_string);
+                        if doc_type.is_some_and(|t| t != "payment")
+                            || !r.holds(date.as_deref())
+                            || (person.is_none() && private.held_back(id))
+                        {
+                            continue;
+                        }
+                        let currency = c["currency"].as_str().unwrap_or("USD");
+                        let amount = c["amount"].as_str().unwrap_or("");
+                        let applied = c["applied"].as_array().and_then(|a| a.first());
+                        let what = if c.get("same_as").is_some() {
+                            "the same as the source's payment".to_string()
+                        } else if c["conflict"] == true {
+                            "fits two visits, so it pays neither".to_string()
+                        } else if let Some(a) = applied {
+                            let event = a["event"].as_str().unwrap_or("");
+                            let shown = person.is_some() || !private.held_back(event);
+                            let at = if shown {
+                                format!(" ({event})")
+                            } else {
+                                String::new()
+                            };
+                            match (a["pending"] == true, a["equals"] == "claim") {
+                                (true, _) => format!("payment pending at a visit{at}"),
+                                (false, true) => format!("paid one claim of a visit{at}"),
+                                (false, false) => format!("paid a visit{at}"),
+                            }
+                        } else {
+                            "paid no visit".to_string()
+                        };
+                        let merchant = c["provider"].as_str().map(str::to_string);
+                        let title = format!("Card charge {amount} {currency}");
+                        if !named(&title) {
+                            continue;
+                        }
+                        items.push(Item {
+                            kind: "payment".into(),
+                            person: p.name.clone(),
+                            date,
+                            title,
+                            detail: Some(format!("card charge, {what}")),
+                            source: merchant.clone(),
+                            id: id.to_string(),
+                            doc_type: Some("payment".into()),
+                            person_id: p.id.clone(),
+                            printed: Printed::of_document(merchant.as_deref()),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
         }

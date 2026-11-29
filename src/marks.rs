@@ -40,6 +40,14 @@ pub struct Marks {
     /// Clinicians they said are of no private area (0.9.10 and later).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clinicians: Vec<crate::clinicians::Opened>,
+    /// The card charges `medrec bills cards --write` read last, each of an
+    /// organization the person's events are of (0.9.18 and later). Each
+    /// write replaces them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<crate::cards::Charge>,
+    /// When they were read, and the days read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cards_read: Option<crate::cards::ReadAt>,
     /// What a later medrec writes here, kept as it is.
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -56,6 +64,8 @@ impl Marks {
             providers: Vec::new(),
             providers_undone: Vec::new(),
             clinicians: Vec::new(),
+            cards: Vec::new(),
+            cards_read: None,
             other: Map::new(),
         }
     }

@@ -5084,3 +5084,143 @@ fn init_refuses_to_adopt_a_folder_holding_a_views_folder() {
     }
     let _ = std::fs::remove_dir_all(&e.root);
 }
+
+/// `bills cards` reads Spending's transactions, keeps the charges of the
+/// shops of a person's visits, and writes them only with `--write`; a
+/// second write of the same read changes nothing. `hh` is a stand-in.
+#[test]
+fn card_charges_are_counted_then_kept_on_write() {
+    let base = Env::new("cards");
+    setup(&base);
+    let e = provider_env(&base, &medrec::testdata::stream_with_payments());
+    e.ok(&[
+        "import",
+        "--from",
+        "fakeprov",
+        "--from-profile",
+        "adult1",
+        "--patient",
+        "pat-0001",
+        "--person",
+        "Robin",
+    ]);
+    let tx = |id: &str, day: &str, shop: &str, amount: f64, kind: &str| {
+        serde_json::json!({"id": id, "date": day, "description": shop, "merchant": shop,
+            "amount": amount, "currency": "USD", "kind": kind, "card": "Example card",
+            "last4": "0000", "source": "statement", "pending": false, "category": "Medical",
+            "counted": true, "url": "https://example.invalid"})
+    };
+    let page = serde_json::json!({"ok": true, "data": {
+    "schema": "huishouden.spending_transactions/1", "household": "h_example",
+    "from": "2026-03-01", "to": "2026-03-31", "clipped": false, "time_zone": "America/New_York",
+    "currency": "USD", "complete": true, "next": null, "count": 4, "url": "https://example.invalid",
+    "transactions": [
+        tx("tx-visit", "2026-03-06", "Example Health", 99.0, "charge"),
+        tx("tx-shop", "2026-03-07", "Example Tea House", 4.5, "charge"),
+        tx("tx-back", "2026-03-09", "Example Tea House", -4.5, "refund"),
+        tx("tx-pay", "2026-03-20", "Example Card Payment", -200.0, "payment"),
+    ]}});
+    let file = e.root.join("transactions.json");
+    std::fs::write(&file, page.to_string()).unwrap();
+    let file = file.to_str().unwrap();
+    let marks = || {
+        let mut n = None;
+        for entry in std::fs::read_dir(e.records()).unwrap() {
+            let p = entry.unwrap().path().join("marks.json");
+            if let Ok(t) = std::fs::read_to_string(&p) {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                n = Some(v["cards"].as_array().map_or(0, Vec::len));
+            }
+        }
+        n
+    };
+    let args = [
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-01-01",
+        "--transactions",
+        file,
+    ];
+    let dry = e.ok(&args);
+    assert_eq!(
+        (&dry["transactions"], &dry["charges"]),
+        (&4.into(), &1.into()),
+        "{dry}"
+    );
+    assert_eq!(dry["cleaned"]["refunded"], 2);
+    assert_eq!(dry["cleaned"]["card_payments"], 1);
+    let robin = &dry["people"][0];
+    assert_eq!(robin["kept"], 1, "{dry}");
+    assert_eq!(robin["written"], false);
+    assert_eq!(marks().unwrap_or(0), 0, "a dry run writes nothing");
+
+    let mut w = args.to_vec();
+    w.push("--write");
+    let wrote = e.ok(&w);
+    assert_eq!(wrote["people"][0]["written"], true, "{wrote}");
+    assert_eq!(marks(), Some(1));
+    let again = e.ok(&w);
+    assert_eq!(again["people"][0]["written"], false, "{again}");
+    // The bills show it, with its evidence.
+    let list = e.ok(&["bills", "list"]);
+    let card = list["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p.get("card").is_some())
+        .unwrap_or_else(|| panic!("{list}"));
+    assert_eq!(card["evidence"]["transaction"], "tx-visit", "{card}");
+    assert_eq!(card["evidence"]["card_last4"], "0000");
+
+    // Read through hh: a stand-in that prints the same page.
+    let hh = e.root.join("hh");
+    std::fs::write(
+        &hh,
+        format!(
+            "#!/bin/sh\ncat '{}'\n",
+            e.root.join("transactions.json").display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let out = e.run_env(
+        &["--json", "bills", "cards", "--since", "2026-01-01"],
+        &[("MEDREC_TEST_HH", hh.to_str().unwrap())],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let via: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(via["charges"], 1, "{via}");
+    // One that fails is said by its exit code alone.
+    std::fs::write(&hh, "#!/bin/sh\necho private >&2\nexit 3\n").unwrap();
+    let out = e.run_env(
+        &["--json", "bills", "cards", "--since", "2026-01-01"],
+        &[("MEDREC_TEST_HH", hh.to_str().unwrap())],
+    );
+    assert!(!out.status.success());
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("exited 3"), "{text}");
+    assert!(!text.contains("private"), "{text}");
+    // A --since that is not a day is refused.
+    let out = e.run(&[
+        "--json",
+        "bills",
+        "cards",
+        "--since",
+        "2026-13-01",
+        "--transactions",
+        file,
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&e.root);
+}

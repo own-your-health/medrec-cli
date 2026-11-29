@@ -397,6 +397,53 @@ fn a_sources_bill_is_listed_with_the_bills() {
         !items.iter().any(|i| i["kind"] == "document"),
         "the statement is the bill's paper: {v}"
     );
+    // A card charge read from Spending is listed with the bills, by where
+    // and when, and never with the card's digits.
+    let page = json!({"ok": true, "data": {
+        "schema": "huishouden.spending_transactions/1", "from": "2026-03-01", "to": "2026-03-31",
+        "complete": true, "next": null, "transactions": [
+            {"id": "tx-visit", "date": "2026-03-06", "description": "EXAMPLE HEALTH", "merchant": "Example Health",
+             "amount": 99.0, "currency": "USD", "kind": "charge", "card": "Example card", "last4": "0000",
+             "source": "statement", "pending": false}]}});
+    let file = e.records().parent().unwrap().join("cards.json");
+    std::fs::write(&file, page.to_string()).unwrap();
+    e.ok(&[
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-01-01",
+        "--transactions",
+        file.to_str().unwrap(),
+        "--write",
+    ]);
+    let r = call(&t, RECORDS, json!({"kind": "bills", "person": "Robin"}));
+    let v = assert_fits(&t, RECORDS, &r).clone();
+    let card = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "payment")
+        .unwrap_or_else(|| panic!("{v}"))
+        .clone();
+    assert!(card["id"].as_str().unwrap().starts_with("c_"), "{card}");
+    assert_eq!(
+        (
+            &card["title"],
+            &card["detail"],
+            &card["source"],
+            &card["date"]
+        ),
+        (
+            &json!("Card charge 99.00 USD"),
+            &json!("card charge, paid no visit"),
+            &json!("Example Health"),
+            &json!("2026-03-06")
+        ),
+        "{card}"
+    );
+    assert!(!v.to_string().contains("0000"), "{v}");
     // The summary lists the bill by what it says is owed, not its statement.
     let r = call(&t, SUMMARY, json!({"person": "Robin"}));
     let v = assert_fits(&t, SUMMARY, &r).clone();

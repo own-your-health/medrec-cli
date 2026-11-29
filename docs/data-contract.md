@@ -1260,6 +1260,17 @@ fields it knows, never drops a mark. It is absent until the first mark.
 - `payments_undone` (`[{request, at}]`, 0.9.7 and later, absent when empty) is
   the requests whose payments were taken back, for 90 days. A request in it
   that is served again records no payment; a new request does.
+- `cards` (0.9.18 and later, absent when empty) is the card charges
+  `medrec bills cards --write` last read from Huishouden Spending, each
+  `{transaction, merchant, date, amount: {amount, currency}, card_last4,
+  pending}`. `transaction` is Spending's id, `merchant` the shop as Spending
+  cleans it, `card_last4` four digits or absent, and `pending` `true` while
+  the charge is known only from a card alert (absent otherwise). Only the
+  charges of a shop of the person's events (an event's `place` or a claim's
+  `provider`, by the name rule), from an event's first day to 30 days after
+  its last, are kept. Each write replaces them all, so a charge refunded or
+  moved since the last read goes. `cards_read` is `{at, from, to}`: when they
+  were read and the days read.
 - A private mark is the household saying an item (`item`, one of this
   person's record, document or event ids) is private (`true`) or not
   (`false`), whatever the rules say. An item has at most one mark: another
@@ -2618,6 +2629,8 @@ when they have no bills. It is made from the person's documents, their
     claims' share, with `payment` and, of one claim, `claim`.
   - `subscription_and_share` (0.9.15 and later): a claim with a share in a
     period a subscription paid for, with `payment` and `claim`.
+  - `card_conflict` (0.9.18 and later): a card charge that fits two or more
+    visits, with `card` and `events`; it pays none of them.
 
   `asked` is the bill's `amount_due` or the amount paid at the desk, and
   `owed` the claims' share. A source's bill's call (0.9.16 and later) also has
@@ -2708,6 +2721,36 @@ when they have no bills. It is made from the person's documents, their
   names a payment's `identifier`, and on that payment: neither pays anything.
   `refund` is `true` on a refund of no payment there. `self_paid` is `true`
   on one in the next list.
+
+- **`cards`** (0.9.18 and later), the card charges of `marks.json` `cards`,
+  in order of date, each with `card` (its id, `c_` and 20 base32 characters
+  of the SHA-256 of the person's id and the transaction's),
+  `provider` (the shop), `on`, `amount`, `currency` and `evidence`:
+  `{source: "card", transaction, merchant, date, amount, currency,
+  card_last4}`. After the source's own payments, a charge:
+  - is `same_as` a source's `payment` record of a shop of its organization,
+    of the same amount, within 3 days, and pays nothing more;
+  - else pays the one visit whose share it equals: an event of its shop's
+    organization (its `place`, or a claim's `provider`), from its first day
+    to 30 days after its last, whose claims of that organization (else all
+    its claims) that no source's payment or earlier charge met owe that
+    amount in all. Its `applied` is `[{event, claims, amount, by: "card",
+    equals: "share"}]`;
+  - else pays the one claim of such a visit that owes that amount
+    (`equals: "claim"`), the visit's other claims still owed;
+  - with two or more of either, pays none: `conflict` is `true` and a
+    `card_conflict` call is worth making;
+  - with none, has no `applied`.
+
+  One charge pays at most one visit. A charge `pending: true` that fits a
+  visit has its `applied` entry `pending: true` too, and meets no claim until
+  a settled charge (a statement) replaces it. A charge met a claim the way a
+  payment does (Less than a share, below, with `paid_from` `{from: "card",
+  card}`). The source's payments come first, then the cards,
+  then receipt papers: a claim a receipt met can still be the one a charge
+  pays. A refund, a payment of the card's balance, and a pending
+  charge a settled one of the same shop within 3 days stands for are none of
+  these: `bills cards` keeps none of them.
 - **`self_paid`** (0.9.15 and later): each payment for a `period` no
   `detail` of which names a visit or a bill with an amount (a subscription),
   as `{payment, provider, period, amount, currency}`. It meets no claim. A claim with a share above zero from its
@@ -2718,10 +2761,12 @@ when they have no bills. It is made from the person's documents, their
   share of the claims it is compared with meets none of them: what it paid
   is paid toward them. Their `not_billed` row's `you_owe` is the rest, with
   `paid_total`, what was paid toward them, and `paid_from`, where: `{from:
-  "receipt", document}` or `{from: "payment", record}`. A row with nothing
+  "receipt", document}`, `{from: "payment", record}` or (0.9.18 and later)
+  `{from: "card", card}`. A row with nothing
   left is not listed.
 - **What is private** (0.9.15 and later). A source's bill and a payment are
-  items of `private.json` by their record id. Where a reader leaves a
+  items of `private.json` by their record id, and (0.9.18 and later) a
+  card charge by its `card` id, private with the event it paid. Where a reader leaves a
   private item out, it leaves out the `bills` row of a private bill, the
   `payments` row and the `self_paid` row of a private payment, an `applied`
   entry naming a private bill, a `paid` or `paid_from` entry naming a

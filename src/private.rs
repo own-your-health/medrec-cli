@@ -690,7 +690,7 @@ pub fn build(
     }
     // A document tied to a private one is private.
     let mut ties = papers_tied(idx);
-    let bills = crate::bills::build(p, idx, texts, &built.events, &[]);
+    let bills = crate::bills::build_with_cards(p, idx, texts, &built.events, &[], &all_marks.cards);
     ties.extend(crate::bills::ties(&bills));
     // What a source's bill follows: the claim it bills and its event.
     let follows = crate::bills::record_ties(&bills);

@@ -583,7 +583,24 @@ medrec bills list --person Robin                              # newest first: as
 medrec bills paid <bill document id> --on 2026-11-20 --amount 120.00
 medrec bills payments --person Robin                          # the payments marked
 medrec bills undo <payment id>
+medrec bills cards --person Robin --since 2026-01-01             # a dry run: counts only
+medrec bills cards --person Robin --since 2026-01-01 --write     # keep the charges
 ```
+
+`bills cards` (0.9.18 and later) reads the household's card transactions
+from Huishouden Spending, through `hh data spending transactions` as the
+signed-in person, from `--since` (365 days before today when not given) to
+today, and never writes there. It keeps the charges of the shops of each
+person's visits and counts what the bills would make of them: a charge pays
+the one visit of its shop whose share it equals, from the visit's day to 30
+days after, else the one claim it equals. Two visits it fits are a conflict
+and it pays neither. A charge known only from a card alert is pending and
+pays nothing until a statement confirms it, and a refund cancels the charge
+it refunds. A source's own payment of the same amount comes first. It is a
+dry run of counts unless `--write`, which keeps each person's charges in
+their `marks.json`; each write replaces those of the last. `hh`'s output is
+never shown, only its exit code when it fails. `--transactions FILE` reads a
+saved answer of Spending's in place of `hh`.
 
 `bills list` notes a bill joined to a visit by its date alone whose
 payment equals the share of a claim of another visit and not what its own
@@ -601,7 +618,7 @@ is self-pay for want of a claim, since no insurer is billed for those. It
 then lists the shares the claims say are owed that no bill has asked for
 yet, with pharmacy fills marked, since those are usually paid at the
 counter. A source's self-paid subscriptions follow, and `--json` also has
-its `payments`. `--limit` bounds the bills; the other lists are shown whole.
+its `payments` and (0.9.18 and later) the card charges, `cards`. `--limit` bounds the bills; the other lists are shown whole.
 `paid` takes a `bill` document's id (`d_…`): a source's bill, and a
 statement it lists, give their payments from the source, so neither takes
 one. `undo` takes a payment id

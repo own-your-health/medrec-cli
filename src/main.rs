@@ -776,6 +776,28 @@ enum BillsCmd {
     },
     /// Drop a marked payment.
     Undo { id: String },
+    /// Card charges as evidence of what was paid at a visit (0.9.18 and
+    /// later): read from Huishouden Spending through `hh data spending
+    /// transactions`, as the signed-in person, and never written there. A
+    /// dry run of counts unless `--write`, which keeps each person's charges
+    /// in their marks.json for the bills to match.
+    Cards {
+        #[arg(long)]
+        person: Option<String>,
+        /// The first day read (YYYY-MM-DD); 365 days before today when not
+        /// given. It reads to today.
+        #[arg(long)]
+        since: Option<String>,
+        /// Spending's household, when the signed-in person has more than one.
+        #[arg(long)]
+        household: Option<String>,
+        /// A Spending read saved as a file, in place of running `hh`.
+        #[arg(long, value_name = "FILE")]
+        transactions: Option<PathBuf>,
+        /// Keep the charges in each person's marks.json.
+        #[arg(long)]
+        write: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1795,6 +1817,128 @@ fn owner_of<'a>(
     )))
 }
 
+/// `medrec bills cards`: read Spending (or `--transactions`), keep each
+/// person's charges, and say in counts what the bills would make of them.
+fn bills_cards(
+    cli: &Cli,
+    store: &ConfigStore,
+    person: Option<&str>,
+    since: Option<&str>,
+    household: Option<&str>,
+    transactions: Option<&std::path::Path>,
+    write: bool,
+) -> Result<(), CliError> {
+    use medrec::cards;
+    let today = medrec::model::today();
+    let since = match since {
+        Some(s) => {
+            pk_cli_core::dates::parse_iso(s)?;
+            s.to_string()
+        }
+        None => {
+            let t = medrec::events::day_of(&today)
+                .ok_or_else(|| CliError::Other("today's date does not read".into()))?;
+            medrec::events::iso(t - 365)
+        }
+    };
+    if since > today {
+        return Err(CliError::Usage("--since is after today".into()));
+    }
+    // Its people first, so a wrong --person reads nothing of Spending.
+    let cfg = load(store, cli)?;
+    let f = Folder::open(&cfg, if write { Access::Write } else { Access::Read })?;
+    let h = f.household()?;
+    let selected = medrec::people::selected(&h, person)?;
+    let read = match transactions {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).map_err(|_| {
+                CliError::Usage(format!(
+                    "{} does not read",
+                    medrec::printable(&path.display().to_string())
+                ))
+            })?;
+            let v: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|_| CliError::Usage("--transactions is not JSON".into()))?;
+            cards::parse(&v)?
+        }
+        None => cards::read_spending(&since, &today, household)?,
+    };
+    let (mut charges, cleaned) = cards::charges(&read.transactions);
+    charges.retain(|c| c.date.as_str() >= since.as_str() && c.date.as_str() <= today.as_str());
+    let mut people = Vec::new();
+    for p in &selected {
+        let events = medrec::events::of_person(&f, &h, p)?;
+        let kept = cards::of_person(&charges, &events);
+        let marks = f.marks_if_readable(p)?;
+        let Some(mut marks) = marks else {
+            return Err(CliError::Other(format!(
+                "{}'s marks.json does not read: fix or remove it first",
+                medrec::printable(&p.name)
+            )));
+        };
+        let (idx, texts) = (f.index(p)?, f.text(p)?);
+        let build = |cs: &[cards::Charge]| {
+            medrec::bills::build_with_cards(p, &idx, &texts, &events, &marks.payments, cs)
+        };
+        let (before, after) = (build(&marks.cards), build(&kept));
+        let counts = cards::matched(&after);
+        let change = cards::changed(&before, &after);
+        let differs = marks.cards != kept;
+        if write && differs {
+            marks.cards = kept;
+            marks.cards_read = Some(cards::ReadAt {
+                at: medrec::model::now_rfc3339(),
+                from: since.clone(),
+                to: today.clone(),
+            });
+            f.save_marks(p, &marks)?;
+        }
+        let mut row = to_value(&counts);
+        row["person"] = p.id.clone().into();
+        row["changed"] = to_value(&change);
+        row["written"] = (write && differs).into();
+        people.push(row);
+    }
+    let out = serde_json::json!({
+        "from": since,
+        "to": today,
+        "transactions": read.transactions.len(),
+        "complete": !read.cut,
+        "cleaned": to_value(&cleaned),
+        "charges": charges.len(),
+        "write": write,
+        "people": people,
+    });
+    output::emit(cli.common.json, "bills-cards", out, |v| {
+        println!(
+            "{} transactions read ({} to {}), {} charges{}",
+            v["transactions"],
+            medrec::printable(v["from"].as_str().unwrap_or("")),
+            medrec::printable(v["to"].as_str().unwrap_or("")),
+            v["charges"],
+            if v["complete"] == false {
+                "; a day had more than Spending lists"
+            } else {
+                ""
+            },
+        );
+        for p in v["people"].as_array().into_iter().flatten() {
+            println!(
+                "{}: {} kept, {} paid a visit, {} paid one claim, {} pending, {} conflicts, {} the same as a source's payment, {} paid none; {} claims met; {} gained, {} lost, {} moved{}",
+                medrec::printable(p["person"].as_str().unwrap_or("")),
+                p["kept"], p["matched"], p["partial"], p["pending"], p["conflict"],
+                p["same_as_payment"], p["unmatched"], p["claims_met"],
+                p["changed"]["gained"], p["changed"]["lost"], p["changed"]["moved"],
+                if p["written"] == true { "; written" } else { "" },
+            );
+        }
+        if v["write"] == false {
+            println!("A dry run: nothing written. --write keeps them.");
+        }
+    });
+    Ok(())
+}
+
 fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliError> {
     let json = cli.common.json;
     match cmd {
@@ -1802,6 +1946,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             let (f, h) = read(store, cli)?;
             let (mut items, mut calls, mut not_billed) = (Vec::new(), Vec::new(), Vec::new());
             let (mut paid_by_source, mut self_paid) = (Vec::new(), Vec::new());
+            let mut card_charges = Vec::new();
             let mut unreadable: Vec<String> = Vec::new();
             let mut notes: Vec<String> = Vec::new();
             let selected = medrec::people::selected(&h, person.as_deref())?;
@@ -1867,6 +2012,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                     ("not_billed", &mut not_billed),
                     ("payments", &mut paid_by_source),
                     ("self_paid", &mut self_paid),
+                    ("cards", &mut card_charges),
                 ] {
                     for mut row in v[key].as_array().cloned().unwrap_or_default() {
                         row["person"] = p.id.clone().into();
@@ -1888,6 +2034,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 "worth_a_call": calls,
                 "not_billed": not_billed,
                 "payments": paid_by_source,
+                "cards": card_charges,
                 "self_paid": self_paid,
             });
             let mut doc = noted(doc, &notes);
@@ -1943,6 +2090,23 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 }
                 notes.iter().for_each(|n| note(cli, n));
             });
+        }
+        BillsCmd::Cards {
+            person,
+            since,
+            household,
+            transactions,
+            write,
+        } => {
+            bills_cards(
+                cli,
+                store,
+                person.as_deref(),
+                since.as_deref(),
+                household.as_deref(),
+                transactions.as_deref(),
+                *write,
+            )?;
         }
         BillsCmd::Paid {
             document,

@@ -645,7 +645,14 @@ fn make(
             .and_then(|m| m.as_ref().ok())
             .unwrap_or(&none);
         let payments = read.payments.as_slice();
-        let mut bills = crate::bills::build(p, &me.idx, &me.texts, &events.events, payments);
+        let mut bills = crate::bills::build_with_cards(
+            p,
+            &me.idx,
+            &me.texts,
+            &events.events,
+            payments,
+            &read.cards,
+        );
         let private_marks = read.private.as_slice();
         let last = old
             .as_ref()
