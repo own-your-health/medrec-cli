@@ -416,8 +416,9 @@ pub fn read_spending(
 }
 
 /// `hh`'s failure as the family's (`piekstra-cli/1`). hh exits 1 with
-/// `{ok: false, error}` on stdout, 2 for a command or flag it does not know;
-/// only its `error` code is read, never its words.
+/// `{ok: false, error}` on stdout (huishouden/cli#147's codes), and 2 only
+/// for a command it does not know or a flag given without its value; only
+/// the `error` code of an exit 1 is read, never its words.
 fn hh_exit(code: Option<i32>, stdout: &[u8]) -> CliError {
     let what = "hh data spending transactions";
     let error = serde_json::from_slice::<Value>(stdout)
@@ -435,6 +436,12 @@ fn hh_exit(code: Option<i32>, stdout: &[u8]) -> CliError {
         )),
         (Some(1), Some("no_household")) => CliError::NotFound(format!(
             "{what}: this sign-in is in no household"
+        )),
+        (Some(1), Some("not_found")) => CliError::NotFound(format!(
+            "{what}: nothing by that id or name"
+        )),
+        (Some(1), Some("ambiguous")) => CliError::Usage(format!(
+            "{what}: more than one matches; give an id"
         )),
         (Some(1), Some("same_name")) => CliError::Usage(format!(
             "{what}: two households have that name; give --household its id"

@@ -5283,6 +5283,13 @@ esac"#,
     assert_eq!(via_hh(&[]).status.code(), Some(4));
     script(r#"echo '{"ok":false,"error":"same_name"}'; exit 1"#);
     assert_eq!(via_hh(&[]).status.code(), Some(2));
+    script(r#"echo '{"ok":false,"error":"not_found"}'; exit 1"#);
+    assert_eq!(via_hh(&[]).status.code(), Some(4));
+    // Exit 2's error is words, not a code: it is an hh without the command.
+    script(r#"echo '{"ok":false,"error":"private words"}'; exit 2"#);
+    let out = via_hh(&[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
     script(r#"echo '{"ok":false,"text":"private"}'; exit 1"#);
     let out = via_hh(&[]);
     assert_eq!(out.status.code(), Some(5));
