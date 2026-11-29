@@ -225,3 +225,9 @@ fn repoint(index: &mut PersonIndex, from: &str, to: &str) -> usize {
     }
     moved
 }
+
+/// Whether a document is JSON: its words are kept to read and search, and no
+/// statement, field or record is read from them.
+pub fn is_json(d: &crate::model::Document) -> bool {
+    d.media_type == "application/json"
+}

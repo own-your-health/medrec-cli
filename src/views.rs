@@ -83,6 +83,7 @@ pub const TIMELINE_KINDS: &[&str] = &[
     "procedure",
     "coverage",
     "claim",
+    "message",
 ];
 
 /// Refuse a kind `timeline` does not know, so a typo is a usage error and
@@ -309,6 +310,28 @@ pub(crate) fn record_detail(r: &Record) -> Option<String> {
                 .or_else(|| r.status.clone())
         }
         "medication" => text("dosage").or_else(|| r.status.clone()),
+        "message" => {
+            let said = f
+                .get("text")
+                .and_then(Value::as_array)
+                .and_then(|t| t.first());
+            let said = said.and_then(Value::as_str).map(|t| {
+                let line = t
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim();
+                match line.char_indices().nth(80) {
+                    Some((i, _)) => format!("{}…", &line[..i]),
+                    None => line.to_string(),
+                }
+            });
+            match (text("from"), said) {
+                (Some(from), Some(said)) => Some(format!("from {from}: {said}")),
+                (Some(from), None) => Some(format!("from {from}")),
+                (None, said) => said,
+            }
+        }
         "immunization" if f.get("from_claim") == Some(&Value::Bool(true)) => {
             Some("from a claim".into())
         }

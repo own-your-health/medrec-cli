@@ -82,6 +82,56 @@ pub fn stream_with_summary(rendering: &str, finding: &str, version: &str) -> Str
     out
 }
 
+/// An invented C-CDA R2.1 health record with an entry in each section medrec
+/// reads.
+pub const CCDA_XML: &str = include_str!("../tests/fixtures/ccda/record.xml");
+
+/// [`STREAM`] with `doc-0001`'s Binary served as [`CCDA_XML`], and its
+/// Condition the C-CDA's first problem as a FHIR source gives it: the same
+/// code and onset.
+pub fn stream_with_ccda() -> String {
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(CCDA_XML);
+    let mut out = String::new();
+    for line in STREAM.lines() {
+        let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+        match (v["resourceType"].as_str(), v["id"].as_str()) {
+            (Some("Binary"), Some("bin-0001")) => {
+                v["contentType"] = "application/hl7-cda+xml".into();
+                v["data"] = data.clone().into();
+            }
+            (Some("DocumentReference"), Some("doc-0001")) => {
+                v["content"][0]["attachment"]["contentType"] = "application/hl7-cda+xml".into();
+            }
+            (Some("Condition"), Some("cond-0001")) => {
+                v["code"] = serde_json::json!({"coding": [{
+                    "system": "http://snomed.info/sct",
+                    "code": "38341003",
+                    "display": "Example condition"
+                }]});
+                v["onsetDateTime"] = "2024-03-01".into();
+            }
+            _ => {}
+        }
+        out.push_str(&serde_json::to_string(&v).unwrap());
+        out.push('\n');
+    }
+    out
+}
+
+/// Two portal messages for [`STREAM`]'s patient, one naming its visit.
+pub const MESSAGES: &str = include_str!("../tests/fixtures/stream/messages.ndjson");
+
+/// [`STREAM`] with [`MESSAGES`] before its trailer, which counts them.
+pub fn stream_with_messages() -> String {
+    let mut lines: Vec<String> = STREAM.lines().map(str::to_string).collect();
+    let mut trailer: serde_json::Value = serde_json::from_str(&lines.pop().unwrap()).unwrap();
+    trailer["counts"]["Communication"] = MESSAGES.lines().count().into();
+    lines.extend(MESSAGES.lines().map(str::to_string));
+    lines.push(trailer.to_string());
+    lines.join("\n") + "\n"
+}
+
 /// Sources alike in CLI, organization and FHIR base, as `(patient, person,
 /// name, stream)`: each of two people as each of two patients.
 pub fn shared_key_streams() -> Vec<(&'static str, &'static str, &'static str, String)> {

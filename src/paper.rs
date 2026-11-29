@@ -129,7 +129,8 @@ pub fn annotate(doc: &mut Document, text: &str) {
 
 /// What a paper's text says, where its type is read.
 pub(crate) fn of(doc: &Document, text: Option<&str>) -> Option<Fields> {
-    let text = text.filter(|_| reads(doc.doc_type.as_deref()))?;
+    let text =
+        text.filter(|_| reads(doc.doc_type.as_deref()) && !crate::documents::is_json(doc))?;
     Some(read(text, doc.date.as_deref())).filter(|f| !f.is_empty())
 }
 

@@ -1,0 +1,150 @@
+{
+ "schema": "medrec-index/v1",
+ "person": "p_visitsaaaaaaaaaaaaaa",
+ "rev": 1,
+ "documents": [],
+ "records": [
+  {
+   "id": "r_morningaaaaaaaaaaaaa",
+   "kind": "encounter",
+   "key": "encounter|morning|2024-06-10",
+   "date": "2024-06-10T09:00:00-04:00",
+   "display": "Office Visit",
+   "fields": {
+    "when": "2024-06-10T09:00:00-04:00",
+    "class": "AMB",
+    "location": "Sample Birchwood Pediatrics",
+    "period": {
+     "start": "2024-06-10T09:00:00-04:00"
+    }
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "fakeprov",
+      "organization_id": "example-joint",
+      "fhir_base": "https://portal.example.test/fhir"
+     },
+     "method": "fhir-api",
+     "filed_at": "2026-11-20T10:00:00Z",
+     "filed_by": "medrec 0.9.13"
+    }
+   ]
+  },
+  {
+   "id": "r_morningotheraaaaaaaa",
+   "kind": "encounter",
+   "key": "encounter|morningother|2024-06-10",
+   "date": "2024-06-10T09:40:00-04:00",
+   "display": "Office Visit",
+   "fields": {
+    "when": "2024-06-10T09:40:00-04:00",
+    "class": "AMB",
+    "service_provider": "SAMPLE BIRCHWOOD PEDIATRICS, LLC",
+    "period": {
+     "start": "2024-06-10T09:40:00-04:00"
+    }
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "otherprov",
+      "organization_id": "example-other",
+      "fhir_base": "https://other.example.test/fhir"
+     },
+     "method": "fhir-api",
+     "filed_at": "2026-11-20T10:00:00Z",
+     "filed_by": "medrec 0.9.13"
+    }
+   ]
+  },
+  {
+   "id": "r_afternoonaaaaaaaaaaa",
+   "kind": "encounter",
+   "key": "encounter|afternoon|2024-06-10",
+   "date": "2024-06-10T14:00:00-04:00",
+   "display": "Office Visit",
+   "fields": {
+    "when": "2024-06-10T14:00:00-04:00",
+    "class": "AMB",
+    "location": "Sample Birchwood Pediatrics",
+    "period": {
+     "start": "2024-06-10T14:00:00-04:00"
+    }
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "fakeprov",
+      "organization_id": "example-joint",
+      "fhir_base": "https://portal.example.test/fhir"
+     },
+     "method": "fhir-api",
+     "filed_at": "2026-11-20T10:00:00Z",
+     "filed_by": "medrec 0.9.13"
+    }
+   ]
+  },
+  {
+   "id": "r_skinaaaaaaaaaaaaaaaa",
+   "kind": "encounter",
+   "key": "encounter|skin|2024-06-12",
+   "date": "2024-06-12T10:00:00-04:00",
+   "display": "Office Visit",
+   "fields": {
+    "when": "2024-06-12T10:00:00-04:00",
+    "class": "AMB",
+    "location": "Sample Hollyfield Skin Clinic",
+    "period": {
+     "start": "2024-06-12T10:00:00-04:00"
+    }
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "fakeprov",
+      "organization_id": "example-joint",
+      "fhir_base": "https://portal.example.test/fhir"
+     },
+     "method": "fhir-api",
+     "filed_at": "2026-11-20T10:00:00Z",
+     "filed_by": "medrec 0.9.13"
+    }
+   ]
+  },
+  {
+   "id": "r_skinotheraaaaaaaaaaa",
+   "kind": "encounter",
+   "key": "encounter|skinother|2024-06-12",
+   "date": "2024-06-12",
+   "display": "Office Visit",
+   "fields": {
+    "when": "2024-06-12",
+    "class": "AMB",
+    "location": "Sample Hollyfield Skin Clinic",
+    "period": {
+     "start": "2024-06-12"
+    }
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "otherprov",
+      "organization_id": "example-other",
+      "fhir_base": "https://other.example.test/fhir"
+     },
+     "method": "fhir-api",
+     "filed_at": "2026-11-20T10:00:00Z",
+     "filed_by": "medrec 0.9.13"
+    }
+   ]
+  }
+ ],
+ "studies": [],
+ "imports": []
+}

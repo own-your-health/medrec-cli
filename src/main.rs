@@ -133,6 +133,9 @@ enum Command {
     Allergies(RecordArgs),
     /// Immunizations.
     Immunizations(RecordArgs),
+    /// Messages from portals: who sent each, and the start of what it says
+    /// (`records show <id>` gives all of it).
+    Messages(RecordArgs),
     /// The doses of vaccines CDC's schedules recommend by age, on the dates
     /// those ages fall on for each person, beside the doses on file. It says
     /// nothing of what is due. Needs `medrec tables fetch cdsi`.
@@ -662,7 +665,7 @@ struct TimelineArgs {
     range: RangeArgs,
     /// Only these kinds (document, study, note, encounter, result, report,
     /// condition, medication, allergy, immunization, procedure, coverage,
-    /// claim); repeatable.
+    /// claim, message); repeatable.
     #[arg(long = "kind", value_parser = clap::builder::PossibleValuesParser::new(views::TIMELINE_KINDS))]
     kinds: Vec<String>,
     #[command(flatten)]
@@ -1418,6 +1421,10 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Conditions(a) => records_cmd(cli, &store, a, &["condition"], "condition"),
         Command::Allergies(a) => records_cmd(cli, &store, a, &["allergy"], "allergy"),
         Command::Immunizations(a) => records_cmd(cli, &store, a, &["immunization"], "immunization"),
+        Command::Messages(a) if a.active => Err(CliError::Usage(
+            "--active does not apply to messages: a message is not current or ended".into(),
+        )),
+        Command::Messages(a) => records_cmd(cli, &store, a, &["message"], "message"),
         Command::Schedule(a) => schedule_cmd(cli, &store, a),
         Command::Records(cmd) => one_record_cmd(cli, cmd, &store),
         Command::Documents(cmd) => documents_cmd(cli, cmd, &store),
@@ -1809,7 +1816,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                     ) {
                         notes.push(whose(format!(
                             "bill {id}: what was paid equals the share of claim {claim}, of event \
-                             {event}, not of its own event's; `medrec events together {claim} {id}` \
+                             {event}, so it may not be for its own event; `medrec events together {claim} {id}` \
                              attaches it there"
                         )));
                     }

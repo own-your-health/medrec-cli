@@ -185,6 +185,7 @@ fn title_word(word: &str, first: bool) -> String {
 /// place a person goes.
 const PLATFORMS: &[&str] = &[
     "allscripts",
+    "artemis",
     "athena",
     "athenahealth",
     "athenapatient",

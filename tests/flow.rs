@@ -2344,6 +2344,344 @@ fn a_fill_names_the_prescriber_of_the_prescription_it_points_at() {
 }
 
 #[test]
+fn a_ccdas_sections_are_records_of_their_document_merged_with_fhirs() {
+    let base = Env::new("ccda");
+    setup(&base);
+    let e = provider_env(&base, &medrec::testdata::stream_with_ccda());
+    let import = || {
+        e.ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            "pat-0001",
+            "--person",
+            "Robin",
+        ])
+    };
+    let first = import();
+    assert_eq!(first["documents_added"], 2, "{first}");
+    let index = || -> Value {
+        for entry in std::fs::read_dir(e.records()).unwrap() {
+            let index = entry.unwrap().path().join("index.json");
+            if let Ok(t) = std::fs::read_to_string(&index) {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if !v["records"].as_array().unwrap().is_empty() {
+                    return v;
+                }
+            }
+        }
+        panic!("no records filed");
+    };
+    let v = index();
+    let records = v["records"].as_array().unwrap();
+    let of_kind = |k: &str| records.iter().filter(|r| r["kind"] == k).count();
+    // The stream's own and the C-CDA's: its first problem is the stream's
+    // Condition, of the same code and onset.
+    assert_eq!(of_kind("condition"), 2);
+    assert_eq!(of_kind("encounter"), 2);
+    assert_eq!(of_kind("procedure"), 1);
+    assert_eq!(of_kind("allergy"), 2);
+    assert_eq!(of_kind("immunization"), 3);
+    let doc = v["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["media_type"] == "application/xml")
+        .expect("the C-CDA is filed as a document");
+    let doc = doc["id"].as_str().unwrap();
+    let merged = records
+        .iter()
+        .find(|r| r["kind"] == "condition" && r["provenance"].as_array().unwrap().len() == 2)
+        .expect("one record of both sources");
+    let derived: Vec<&Value> = merged["provenance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p.get("derived_from").is_some())
+        .collect();
+    assert_eq!(derived.len(), 1, "{merged}");
+    assert_eq!(derived[0]["derived_from"]["document_id"], doc);
+    assert_eq!(derived[0]["derived_from"]["rule_id"], "ccda:11450-4");
+    assert!(merged["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d == doc));
+    // Every record the C-CDA gave names its document.
+    let from_ccda = records
+        .iter()
+        .filter(|r| {
+            r["documents"]
+                .as_array()
+                .is_some_and(|d| d.iter().any(|d| d == doc))
+        })
+        .count();
+    // Its twelve entries; the stream's Condition is one of them.
+    assert_eq!(from_ccda, 12);
+    // The same stream again changes nothing.
+    let again = import();
+    assert_eq!(again["records_added"], 0, "{again}");
+    assert_eq!(again["records_updated"], 0, "{again}");
+    // The same document laid out again and served under another Binary is
+    // a second paper of the same entries: no raw file is new or replaced,
+    // and each entry names both papers.
+    fn files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                files(&p, out);
+            } else if p.to_string_lossy().contains("/ccda-") {
+                out.push(p);
+            }
+        }
+    }
+    let raw = || {
+        let mut out = Vec::new();
+        files(&e.records(), &mut out);
+        out.sort();
+        let read = |p: &PathBuf| std::fs::read_to_string(p).unwrap();
+        out.iter().map(|p| (p.clone(), read(p))).collect::<Vec<_>>()
+    };
+    let before = raw();
+    assert_eq!(before.len(), 12);
+    use base64::Engine;
+    let laid_out = medrec::testdata::CCDA_XML
+        .replace("><", ">\n<")
+        .replace(" ID=\"", " ID=\"n-")
+        .replace("value=\"#", "value=\"#n-");
+    let mut lines: Vec<String> = medrec::testdata::stream_with_ccda()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let mut trailer: Value = serde_json::from_str(&lines.pop().unwrap()).unwrap();
+    for line in lines.clone() {
+        let mut v: Value = serde_json::from_str(&line).unwrap();
+        match (v["resourceType"].as_str(), v["id"].as_str()) {
+            (Some("Binary"), Some("bin-0001")) => {
+                v["id"] = "bin-0009".into();
+                v["data"] = base64::engine::general_purpose::STANDARD
+                    .encode(&laid_out)
+                    .into();
+            }
+            (Some("DocumentReference"), Some("doc-0001")) => {
+                v["id"] = "doc-0009".into();
+                v["content"][0]["attachment"]["url"] = "Binary/bin-0009".into();
+            }
+            _ => continue,
+        }
+        let t = v["resourceType"].as_str().unwrap().to_string();
+        let n = trailer["counts"][&t].as_u64().unwrap_or(0);
+        trailer["counts"][&t] = (n + 1).into();
+        lines.push(v.to_string());
+    }
+    lines.push(trailer.to_string());
+    let e = provider_env(&base, &(lines.join("\n") + "\n"));
+    let second = import();
+    assert_eq!(second["documents_added"], 1, "{second}");
+    assert_eq!(second["records_added"], 0, "{second}");
+    assert_eq!(raw(), before);
+    let v = index();
+    let both = v["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["documents"].as_array().is_some_and(|d| d.len() >= 2))
+        .count();
+    assert_eq!(both, 12, "every entry names both papers");
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+#[test]
+fn a_text_or_json_binary_is_kept_as_itself_and_json_gives_only_words() {
+    use base64::Engine;
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+    let mut stream = String::new();
+    for line in medrec::testdata::STREAM.lines() {
+        let mut v: Value = serde_json::from_str(line).unwrap();
+        match (v["resourceType"].as_str(), v["id"].as_str()) {
+            (Some("Binary"), Some("bin-0001")) => {
+                v["contentType"] = "text/plain".into();
+                v["data"] = b64("Example message from the clinic.\nSee you next week.").into();
+            }
+            (Some("Binary"), Some("bin-0002")) => {
+                v["contentType"] = "application/json".into();
+                v["data"] =
+                    b64(r#"{"title": "Example instructions", "note": "Amount due: $10.00"}"#)
+                        .into();
+            }
+            (Some("DocumentReference"), Some("doc-0001")) => {
+                v["content"][0]["attachment"]["contentType"] = "text/plain".into();
+            }
+            (Some("DocumentReference"), Some("doc-0002")) => {
+                v["content"][0]["attachment"]["contentType"] = "application/json".into();
+            }
+            _ => {}
+        }
+        stream.push_str(&serde_json::to_string(&v).unwrap());
+        stream.push('\n');
+    }
+    let base = Env::new("text-kind");
+    setup(&base);
+    let e = provider_env(&base, &stream);
+    let v = e.ok(&[
+        "import",
+        "--from",
+        "fakeprov",
+        "--from-profile",
+        "adult1",
+        "--patient",
+        "pat-0001",
+        "--person",
+        "Robin",
+    ]);
+    assert_eq!(v["documents_added"], 2, "{v}");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(e.records()).unwrap() {
+        let dir = entry.unwrap().path();
+        let Ok(t) = std::fs::read_to_string(dir.join("index.json")) else {
+            continue;
+        };
+        let index: Value = serde_json::from_str(&t).unwrap();
+        let Ok(t) = std::fs::read_to_string(dir.join("text.json")) else {
+            continue;
+        };
+        let texts: Value = serde_json::from_str(&t).unwrap();
+        for d in index["documents"].as_array().unwrap() {
+            let id = d["id"].as_str().unwrap();
+            let words = texts["texts"][id].as_str().unwrap_or("");
+            match d["media_type"].as_str().unwrap() {
+                "text/plain" => {
+                    assert!(d["path"].as_str().unwrap().ends_with(".txt"), "{d}");
+                    assert!(words.contains("See you next week."), "{words}");
+                    seen += 1;
+                }
+                "application/json" => {
+                    assert!(d["path"].as_str().unwrap().ends_with(".json"), "{d}");
+                    assert_eq!(
+                        words,
+                        "title: Example instructions\nnote: Amount due: $10.00\n"
+                    );
+                    assert!(d.get("statement").is_none_or(Value::is_null), "{d}");
+                    assert!(d.get("fields").is_none_or(Value::is_null), "{d}");
+                    seen += 1;
+                }
+                other => panic!("filed as {other}"),
+            }
+        }
+    }
+    assert_eq!(seen, 2);
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+#[test]
+fn a_portal_message_is_a_record_of_its_visit_and_found_by_its_words() {
+    let base = Env::new("messages");
+    setup(&base);
+    let e = provider_env(&base, &medrec::testdata::stream_with_messages());
+    let import = || {
+        e.ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            "pat-0001",
+            "--person",
+            "Robin",
+        ])
+    };
+    import();
+    let list = e.ok(&["messages"]);
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{list}");
+    assert!(
+        items
+            .iter()
+            .any(|i| i["detail"] == "from Example Clinician: Example reply about the visit."),
+        "{list}"
+    );
+    // A message is not current or ended.
+    assert_eq!(e.run(&["messages", "--active"]).status.code(), Some(2));
+    let mut index = None;
+    for entry in std::fs::read_dir(e.records()).unwrap() {
+        if let Ok(t) = std::fs::read_to_string(entry.unwrap().path().join("index.json")) {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if !v["records"].as_array().unwrap().is_empty() {
+                index = Some(v);
+            }
+        }
+    }
+    let index = index.unwrap();
+    let records = index["records"].as_array().unwrap();
+    let visit = records.iter().find(|r| r["kind"] == "encounter").unwrap();
+    let named = records
+        .iter()
+        .find(|r| r["kind"] == "message" && r["display"] == "Example follow-up question")
+        .unwrap();
+    assert_eq!(named["fields"]["visit"], visit["id"]);
+    assert_eq!(named["fields"]["from"], "Example Clinician");
+    assert_eq!(
+        named["fields"]["text"],
+        serde_json::json!(["Example reply about the visit."])
+    );
+    assert_eq!(
+        named["fields"]["attachments"],
+        serde_json::json!(["Example handout"])
+    );
+    assert!(named.get("code").is_none_or(Value::is_null), "{named}");
+    let alone = records
+        .iter()
+        .find(|r| r["kind"] == "message" && r["display"] == "Message")
+        .unwrap();
+    assert!(alone["fields"].get("visit").is_none(), "{alone}");
+    // The visit's event holds the message that names it, and only that one.
+    let events = e.ok(&["events", "list"]);
+    let members: Vec<&Value> = events["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|ev| ev["members"].as_array().unwrap())
+        .filter(|m| m["role"] == "message")
+        .collect();
+    assert_eq!(members.len(), 1, "{events}");
+    assert_eq!(members[0]["record"], named["id"]);
+    assert_eq!(members[0]["rule"], "E6");
+    // Found by what it says.
+    let found = e.ok(&["search", "reminder"]);
+    assert!(
+        found["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == alone["id"]),
+        "{found}"
+    );
+    // A message adds no other record.
+    let kinds: Vec<&str> = records.iter().filter_map(|r| r["kind"].as_str()).collect();
+    assert_eq!(kinds.iter().filter(|k| **k == "message").count(), 2);
+    let again = import();
+    assert_eq!(again["records_added"], 0, "{again}");
+    assert_eq!(again["records_updated"], 0, "{again}");
+    // A message about a private visit is private; the other is not.
+    let private = || -> Vec<String> {
+        let v = e.ok(&["private", "list"]);
+        let rows = v["items"].as_array().unwrap().iter();
+        rows.filter_map(|r| r["id"].as_str().map(str::to_string))
+            .collect()
+    };
+    assert!(!private().iter().any(|id| *id == named["id"]));
+    e.ok(&["private", "mark", visit["id"].as_str().unwrap()]);
+    let now = private();
+    assert!(now.iter().any(|id| *id == named["id"]), "{now:?}");
+    assert!(!now.iter().any(|id| *id == alone["id"]), "{now:?}");
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+#[test]
 fn a_document_rendered_again_on_a_later_export_is_not_filed_twice() {
     let base = Env::new("rendered-again");
     setup(&base);

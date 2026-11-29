@@ -76,6 +76,9 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "embryooptions",
     "ecw",
     "mycareplan",
+    "cerner",
+    "artemis",
+    "cordblood",
 ];
 const INFO_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -705,10 +708,12 @@ fn file_streamed(
     let Streamed {
         header,
         trailer,
-        resources,
+        mut resources,
         binaries,
         skipped: skipped_large,
     } = streamed;
+    // A C-CDA's sections, as the resources a FHIR source gives for them.
+    let ccda = from_ccda(&mut resources, &binaries, &header.patient.id);
 
     // The folder lock is taken only now, so intakes and other writers carry
     // on while the provider exports, and the household is read again under
@@ -808,6 +813,7 @@ fn file_streamed(
         left: HashSet::new(),
     };
     let mut prescribers = stream_prescribers(&resources);
+    let mut derived = Vec::new();
     let mut held = Held {
         folder,
         source_dir: &source_dir,
@@ -829,6 +835,15 @@ fn file_streamed(
         if let Some(mut o) = owner(&r.resource_type, &v) {
             o.older = filing == Some(Filing::Older);
             owners.push(o);
+        }
+        if let Some(section) = crate::ccda::read_from(&v) {
+            let key = (
+                v["resourceType"].as_str().unwrap_or_default().to_string(),
+                v["id"].as_str().unwrap_or_default().to_string(),
+            );
+            if let (Some(path), Some(shas)) = (&prov.raw_path, ccda.get(&key)) {
+                derived.push((path.clone(), shas.clone(), section.to_string()));
+            }
         }
         if let Some(mut rec) = normalize::record(&v, prov) {
             for w in &mut rec.words {
@@ -897,6 +912,7 @@ fn file_streamed(
         &eob_docs,
         &written.paths,
     )?;
+    of_documents(&mut index, &derived);
     let mut papers = paper_words(folder, &mut index, &owners, &base_prov, &source_dir)?;
     // Before its raw files are read again, as one of the person's.
     record_source(&mut household, &person.id, &req.from, &header);
@@ -1254,6 +1270,88 @@ fn read_stream<R: std::io::BufRead>(
 enum ReadFailure {
     Stream(stream::StreamError),
     Other(String),
+}
+
+/// The resources the C-CDA documents among `binaries` give, added to
+/// `resources`, each with the documents that give it by their bytes'
+/// SHA-256, the newest first: by the document's own time, else the later in
+/// the stream. One entry in two documents, or twice in one, is one
+/// resource, as the newest gives it.
+fn from_ccda(
+    resources: &mut Vec<RawResource>,
+    binaries: &[Binary],
+    patient: &str,
+) -> HashMap<(String, String), Vec<String>> {
+    // The stream's patient's birth date, to know a document of somebody else.
+    let born: Option<String> = resources
+        .iter()
+        .filter(|r| r.resource_type == "Patient" && r.id == patient)
+        .find_map(|r| {
+            let v: Value = serde_json::from_str(&r.raw).ok()?;
+            v.get("birthDate")?.as_str().map(str::to_string)
+        });
+    let mut read = Vec::new();
+    for (at, b) in binaries.iter().enumerate() {
+        let (time, given) = crate::ccda::read(patient, born.as_deref(), &b.bytes);
+        if !given.is_empty() {
+            read.push((time, at, hash::sha256_hex(&b.bytes), given));
+        }
+    }
+    // Newest first. Times compare as written, which orders their days.
+    read.sort_by(|a, b| (&b.0, b.1).cmp(&(&a.0, a.1)));
+    let mut of: HashMap<(String, String), Vec<String>> = HashMap::new();
+    for (_, _, sha, given) in read {
+        for v in given {
+            let Ok(r) = RawResource::from_value(&v) else {
+                continue;
+            };
+            let shas = of
+                .entry((r.resource_type.clone(), r.id.clone()))
+                .or_default();
+            if shas.is_empty() {
+                resources.push(r);
+            }
+            if !shas.contains(&sha) {
+                shas.push(sha.clone());
+            }
+        }
+    }
+    of
+}
+
+/// A record read from a C-CDA names its document and section, and lists the
+/// document among its own.
+fn of_documents(index: &mut PersonIndex, derived: &[(String, Vec<String>, String)]) {
+    for (raw, shas, section) in derived {
+        // Every document that gives it, the newest first.
+        let docs: Vec<String> = shas
+            .iter()
+            .filter_map(|sha| index.documents.iter().find(|d| has_bytes(d, sha)))
+            .map(|d| d.id.clone())
+            .collect();
+        let Some(newest) = docs.first() else {
+            continue;
+        };
+        for r in &mut index.records {
+            let mut of = false;
+            for p in &mut r.provenance {
+                if p.raw_path.as_deref() == Some(raw.as_str()) {
+                    p.derived_from = Some(crate::model::DerivedFrom {
+                        document_id: newest.clone(),
+                        rule_id: format!("ccda:{section}"),
+                    });
+                    of = true;
+                }
+            }
+            if of {
+                for doc in &docs {
+                    if !r.documents.contains(doc) {
+                        r.documents.push(doc.clone());
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// `mychart-nyu-langone`: the CLI and the organization, as a folder name.
@@ -2674,7 +2772,7 @@ fn replace(existing: &mut Record, i: usize, incoming: Provenance) {
 /// A claim's links (`claims::link`) and a panel's (`panels::link`) follow from
 /// other records and are left out.
 fn same_content(a: &Record, b: &Record) -> bool {
-    let fields = if a.kind == "claim" {
+    let fields = if a.kind == "claim" || a.kind == "message" {
         crate::claims::without_links(&a.fields) == crate::claims::without_links(&b.fields)
     } else {
         panels::without_links(&a.fields) == panels::without_links(&b.fields)
@@ -2976,6 +3074,7 @@ fn file_binaries(
             b.content_type
                 .as_deref()
                 .and_then(filetype::Kind::from_media_type)
+                .and_then(|k| k.of_bytes(&b.bytes))
         });
         let media_type = kind
             .map(|k| k.media_type().to_string())
@@ -3756,6 +3855,56 @@ mod spool_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One entry in two documents is the newest document's, whichever comes
+    /// first in the stream, and names both.
+    #[test]
+    fn a_ccda_entry_in_two_documents_is_as_the_newest_gives_it() {
+        let older = crate::testdata::CCDA_XML;
+        let newer = older
+            .replacen(
+                r#"<effectiveTime value="20240601120000-0500"/>"#,
+                r#"<effectiveTime value="20240901120000-0500"/>"#,
+                1,
+            )
+            .replacen(
+                r#"<statusCode code="active"/>
+              <effectiveTime xsi:type="IVL_TS"><low value="20240301"/>"#,
+                r#"<statusCode code="completed"/>
+              <effectiveTime xsi:type="IVL_TS"><low value="20240301"/>"#,
+                1,
+            );
+        assert_ne!(newer, older);
+        let bin = |id: &str, s: &str| Binary {
+            id: id.into(),
+            content_type: Some("application/hl7-cda+xml".into()),
+            bytes: s.as_bytes().to_vec(),
+        };
+        let (old_sha, new_sha) = (
+            hash::sha256_hex(older.as_bytes()),
+            hash::sha256_hex(newer.as_bytes()),
+        );
+        for binaries in [
+            vec![bin("bin-0001", older), bin("bin-0002", &newer)],
+            vec![bin("bin-0002", &newer), bin("bin-0001", older)],
+        ] {
+            let mut resources = Vec::new();
+            let of = from_ccda(&mut resources, &binaries, "pat-0001");
+            let meds: Vec<Value> = resources
+                .iter()
+                .filter(|r| r.resource_type == "MedicationStatement")
+                .map(|r| serde_json::from_str(&r.raw).unwrap())
+                .collect();
+            assert_eq!(meds.len(), 1);
+            assert_eq!(meds[0]["status"], "completed");
+            let key = (
+                "MedicationStatement".to_string(),
+                meds[0]["id"].as_str().unwrap().to_string(),
+            );
+            assert_eq!(of[&key], vec![new_sha.clone(), old_sha.clone()]);
+            assert_eq!(resources.len(), 12);
+        }
+    }
 
     /// `merge` as one import of one resource files it: new when no record
     /// holds its resource, unchanged when one holds this provenance, else

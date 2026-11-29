@@ -922,3 +922,78 @@ fn a_linked_persons_paper_in_error_is_in_no_event() {
     let own = events_of(&w, 1, None);
     assert!(own["in_error"].get(paper).is_none() || own["in_error"][paper]["event"].is_string());
 }
+
+#[test]
+fn one_place_in_two_wordings_is_one_event_and_close_visits_are_one_visit() {
+    let idx: PersonIndex = load("visits.index.json");
+    let person: Person = serde_json::from_value(json!({
+        "id": idx.person, "name": "Jamie Example", "folder": "Jamie Example",
+        "created_at": "2024-06-01T00:00:00Z"}))
+    .unwrap();
+    let texts = PersonText::new(&person.id);
+    let v = events::build(&Input {
+        person: &person,
+        index: &idx,
+        texts: &texts,
+        sources: &[],
+        overrides: None,
+        linked: Vec::new(),
+        utc_offset: eastern,
+    });
+    // Its two wordings are one place, kept as the event's evidence.
+    let day = holding(&v, "r_morningaaaaaaaaaaaaa");
+    assert_eq!(
+        ids(day),
+        [
+            "r_morningaaaaaaaaaaaaa",
+            "r_morningotheraaaaaaaa",
+            "r_afternoonaaaaaaaaaaa"
+        ],
+        "{day}"
+    );
+    let place = day["differences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["field"] == "place")
+        .expect("the wordings are kept");
+    assert_eq!(place["rule"], "E2");
+    let worded: Vec<&str> = place["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        worded,
+        [
+            "Sample Birchwood Pediatrics",
+            "SAMPLE BIRCHWOOD PEDIATRICS, LLC"
+        ]
+    );
+    // 9:00 and 9:40 from two sources are one visit; 14:00 is another.
+    assert_eq!(
+        member(day, "r_morningaaaaaaaaaaaaa")["same_visit"],
+        json!(["r_morningotheraaaaaaaa"])
+    );
+    assert_eq!(
+        member(day, "r_morningotheraaaaaaaa")["same_visit"],
+        json!(["r_morningaaaaaaaaaaaaa"])
+    );
+    assert!(member(day, "r_afternoonaaaaaaaaaaa")
+        .get("same_visit")
+        .is_none());
+    // A visit with no time is the one of its day from another source when
+    // each is its source's only visit there.
+    let skin = holding(&v, "r_skinaaaaaaaaaaaaaaaa");
+    // The day alone sorts before a time on it.
+    assert_eq!(
+        ids(skin),
+        ["r_skinotheraaaaaaaaaaa", "r_skinaaaaaaaaaaaaaaaa"]
+    );
+    assert_eq!(
+        member(skin, "r_skinotheraaaaaaaaaaa")["same_visit"],
+        json!(["r_skinaaaaaaaaaaaaaaaa"])
+    );
+    assert!(skin.get("differences").is_none(), "{skin}");
+}

@@ -49,8 +49,10 @@ const BUILD: &str = env!("BUILD_COMMIT");
 /// `private.json` `heading`; 0.9.11 `from_claim`, of a fill in `standing.json`
 /// and of a vaccine in `records-immunization-<n>.json` and `summary.json`;
 /// 0.9.13 `amount_due_from`, of a bill's statement in `documents.json`,
-/// `bills.json` and `summary.json`, and `conflict` in `bills.json`.
-pub const READER: &str = "0.9.13";
+/// `bills.json` and `summary.json`, and `conflict` in `bills.json`; 0.9.14
+/// `same_visit` and `place` differences in `events.json`, which name other
+/// members, and `message` records.
+pub const READER: &str = "0.9.14";
 
 /// The views every person has. A person whose `views.json` entry lacks
 /// one was written by an earlier build of the same version, before that
