@@ -172,6 +172,9 @@ const BILLED: [&str; 6] = [
     "settled",
 ];
 const ASKED: [&str; 3] = ["asked", "owed", "currency"];
+/// A call's fields by which `changed_by` counts it: those and the figure a
+/// source's bill is compared by, where both views have it (0.9.16).
+const CALLED: [&str; 4] = ["asked", "asked_in_all", "owed", "currency"];
 const SHARE: [&str; 3] = ["you_owe", "currency", "paid_total"];
 
 /// What would change in a person's views, whose index is `was` in the folder
@@ -222,8 +225,8 @@ pub(crate) fn of(
             &mut worth_a_call,
             &was,
             &is,
-            &ASKED,
-            &ASKED,
+            &CALLED,
+            &CALLED,
             gone,
             "worth_a_call",
             &mut amounts,
@@ -327,7 +330,7 @@ fn money_of(v: &Value, fields: &[&str]) -> Value {
 }
 
 /// Which fields hold an amount or say whether it is settled.
-const MONEY_FIELDS: [&str; 10] = [
+const MONEY_FIELDS: [&str; 11] = [
     "amount_due",
     "claim_you_owe",
     "left",
@@ -338,6 +341,7 @@ const MONEY_FIELDS: [&str; 10] = [
     "owed",
     "currency",
     "billed",
+    "asked_in_all",
 ];
 
 fn by_id(v: &Value) -> BTreeMap<String, &Value> {
@@ -375,10 +379,12 @@ fn why(
             }));
             continue;
         };
+        // A field an older medrec did not write has not changed.
         let differ: Vec<&str> = fields
             .iter()
             .copied()
             .filter(|f| then[*f] != now[*f])
+            .filter(|f| !(*f == "asked_in_all" && then.get(*f).is_none()))
             .collect();
         for f in &differ {
             *moved.changed_by.entry(f.to_string()).or_default() += 1;
@@ -436,8 +442,9 @@ fn share_gone(n: &Value, now: &Value, events: &Value) -> String {
     let asks = |b: &Value| {
         claims.contains(&&b["claim"])
             || (b["event"].as_str() == Some(event)
-                && provider.is_some()
-                && b["organization"].as_str() == provider)
+                && provider
+                    .zip(b["organization"].as_str())
+                    .is_some_and(|(p, o)| crate::events::same_org(p, o)))
     };
     let mut bills = now["bills"]
         .as_object()
@@ -1174,7 +1181,7 @@ mod tests {
         after.bills = json!({
             "bills": {"d_one": {"amount_due": "10.00", "settled": true},
                       "d_two": {"amount_due": "20.00", "event": "e_billed",
-                                "organization": "Example Clinic"}},
+                                "organization": "Example Clinic Group"}},
             "worth_a_call": [], "not_billed": []
         });
         after.events = json!({"events": [{"id": "e_billed"}]});
@@ -1230,6 +1237,44 @@ mod tests {
             lines.iter().any(|l| l.ends_with(": otherwise by 1 claim")),
             "{lines:?}"
         );
+    }
+
+    /// What a source's bill's call is compared by counts as changed where
+    /// both views have it, and goes to the amounts.
+    #[test]
+    fn a_calls_figure_in_all_is_counted_where_both_have_it() {
+        let call = |in_all: Option<&str>| {
+            let mut c = json!({"reason": "asks_more", "bill": "r_one", "asked": "10.00",
+                               "owed": "30.00", "currency": "USD"});
+            if let Some(a) = in_all {
+                c["asked_in_all"] = json!(a);
+            }
+            json!({"bills": {}, "worth_a_call": [c]})
+        };
+        let count = |then: Option<&str>, now: Option<&str>| {
+            let mut was = views(json!({}));
+            was.bills = call(then);
+            let mut after = views(json!({}));
+            after.bills = call(now);
+            let before = Before {
+                medrec: Some("0.9.15".into()),
+                stale: false,
+                views: was,
+            };
+            let idx = index(json!([]));
+            of(&person(), &idx, &idx, &before, &after, "2024-06-01")
+        };
+        let c = count(Some("40.00"), Some("50.00"));
+        assert_eq!(
+            c.worth_a_call.changed_by,
+            Counts::from([("asked_in_all".into(), 1)])
+        );
+        assert_eq!(c.amounts[0]["after"]["asked_in_all"], "50.00");
+        // Views of 0.9.15 have no such figure: that is not a change.
+        assert!(count(None, Some("50.00"))
+            .worth_a_call
+            .changed_by
+            .is_empty());
     }
 
     #[test]

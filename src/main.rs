@@ -1908,18 +1908,14 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 );
                 if !calls.is_empty() {
                     println!();
-                    table(
-                        &serde_json::json!({ "items": v["worth_a_call"] }),
-                        &[
-                            "reason",
-                            "person_name",
-                            "asked",
-                            "owed",
-                            "bill",
-                            "payment",
-                            "claim",
-                        ],
-                    );
+                    // A source's bill's call is by what it asks in all.
+                    let in_all = calls.iter().any(|c| c.get("asked_in_all").is_some());
+                    let mut columns = vec!["reason", "person_name", "asked"];
+                    if in_all {
+                        columns.push("asked_in_all");
+                    }
+                    columns.extend(["owed", "bill", "payment", "claim"]);
+                    table(&serde_json::json!({ "items": v["worth_a_call"] }), &columns);
                 }
                 if !self_paid.is_empty() {
                     println!();

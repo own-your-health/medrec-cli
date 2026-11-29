@@ -559,7 +559,8 @@ visit says is owed, with the `medrec
 events together` command that attaches it there, and a bill whose amount
 due is inferred (0.9.13 and later). It also shows the bills and desk
 payments worth a call: a bill
-that asks more or less than its claim says is owed, a bill with no claim
+that asks more or less than its claim says is owed (a source's bill by what
+it asks in all, shown as `asked_in_all`, from 0.9.16), a bill with no claim
 behind it, a copay paid at the desk that the claims say was not owed, and
 (0.9.15 and later) a source's payment of more than its visit's share, or a
 share a claim shows in a period a subscription already paid for. A
