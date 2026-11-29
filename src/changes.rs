@@ -191,9 +191,10 @@ pub(crate) fn of(
     let shown = about::shown(p, now.clone());
     let mut amounts = Vec::new();
     let mut bills = maps(&then.bills["bills"], &after.bills["bills"], &BILLED);
-    let call_key = |c: &Value| match c.get("payment") {
-        Some(_) => text(c, &["reason", "payment", "claim"]),
-        None => text(c, &["reason", "bill"]),
+    let call_key = |c: &Value| match (c.get("payment"), c.get("card")) {
+        (Some(_), _) => text(c, &["reason", "payment", "claim"]),
+        (None, Some(_)) => text(c, &["reason", "card"]),
+        (None, None) => text(c, &["reason", "bill"]),
     };
     let share_key = |n: &Value| text(n, &["event", "provider"]);
     {

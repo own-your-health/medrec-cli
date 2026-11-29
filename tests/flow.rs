@@ -5387,6 +5387,37 @@ esac"#,
     );
     assert_eq!(partial["people"][0]["written"], false, "{partial}");
     assert_eq!(marks(), Some(1));
+    // Two charges of one amount and a refund of the later: the refund is
+    // spent in the read, and a later read holding the refund alone does
+    // not spend it on the earlier charge.
+    let mut twice = page.clone();
+    twice["data"]["transactions"] = serde_json::json!([
+        tx("tx-visit", "2026-03-06", "Example Health", 99.0, "charge"),
+        tx("tx-a", "2026-03-06", "Example Health", 30.0, "charge"),
+        tx("tx-b", "2026-03-07", "Example Health", 30.0, "charge"),
+        tx("tx-b-back", "2026-03-10", "Example Health", -30.0, "refund"),
+    ]);
+    let twice_file = e.root.join("twice.json");
+    std::fs::write(&twice_file, twice.to_string()).unwrap();
+    let run = |since: &str| {
+        e.ok(&[
+            "bills",
+            "cards",
+            "--person",
+            "Robin",
+            "--since",
+            since,
+            "--transactions",
+            twice_file.to_str().unwrap(),
+            "--write",
+        ])
+    };
+    let first = run("2026-03-01");
+    assert_eq!(first["people"][0]["written"], true, "{first}");
+    let kept_a = marks();
+    let later = run("2026-03-08");
+    assert_eq!(later["people"][0]["refunded_kept"], 0, "{later}");
+    assert_eq!(marks(), kept_a, "{later}");
     // A refund read later, of a charge kept from days it does not read,
     // takes the charge away, once.
     let mut back = page.clone();
@@ -5413,7 +5444,7 @@ esac"#,
     let undone = e.ok(&later);
     assert_eq!(undone["people"][0]["refunded_kept"], 1, "{undone}");
     assert_eq!(undone["people"][0]["written"], true, "{undone}");
-    assert_eq!(marks(), Some(0));
+    assert_eq!(marks(), Some(1), "tx-a stays");
     let again = e.ok(&later);
     assert_eq!(again["people"][0]["refunded_kept"], 0, "{again}");
     assert_eq!(again["people"][0]["written"], false, "{again}");

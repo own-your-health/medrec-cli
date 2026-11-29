@@ -1700,6 +1700,8 @@ impl MedrecTools {
                         let applied = c["applied"].as_array().and_then(|a| a.first());
                         let what = if c.get("same_as").is_some() {
                             "the same as the source's payment".to_string()
+                        } else if c["other_person"] == true {
+                            "also fits another person's visits, so it pays none".to_string()
                         } else if c["conflict"] == true {
                             "fits more than one visit or claim, so it pays none".to_string()
                         } else if let Some(a) = applied {

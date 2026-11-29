@@ -698,7 +698,13 @@ pub fn build(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|c| c["events"].as_array().is_none_or(Vec::is_empty) && c.get("same_as").is_none())
+        .filter(|c| {
+            // One another person's visits fit too: what is private of theirs
+            // is not judged here.
+            let alone =
+                c["events"].as_array().is_none_or(Vec::is_empty) && c.get("same_as").is_none();
+            alone || c["other_person"] == true
+        })
         .filter_map(|c| c["card"].as_str().map(str::to_string))
         .collect();
     // What a source's bill follows: the claim it bills and its event.

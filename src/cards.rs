@@ -153,7 +153,33 @@ pub fn parse(v: &Value) -> Result<Read, String> {
                 .map(str::to_string)
         };
         if let (Some(f), Some(t)) = (day("from"), day("to")) {
-            out.spans.push((f, t));
+            // A page's `next` names days of its range it does not list: those
+            // are covered only by another page that lists them.
+            match data.get("next") {
+                None | Some(Value::Null) => out.spans.push((f, t)),
+                Some(n) => {
+                    let at = |k: &str| {
+                        n.get(k)
+                            .and_then(Value::as_str)
+                            .and_then(crate::events::day)
+                    };
+                    let (a, b) = (crate::events::day(&f), crate::events::day(&t));
+                    match (at("from"), at("to"), a, b) {
+                        (Some(nf), Some(nt), Some(a), Some(b)) if nf <= nt => {
+                            // The page's range less the days `next` names.
+                            if a < nf {
+                                out.spans
+                                    .push((f.clone(), crate::events::iso((nf - 1).min(b))));
+                            }
+                            if nt < b {
+                                out.spans
+                                    .push((crate::events::iso((nt + 1).max(a)), t.clone()));
+                            }
+                        }
+                        _ => return Err("a page's next is not a range of days".into()),
+                    }
+                }
+            }
         }
         let txs = data["transactions"]
             .as_array()
@@ -216,8 +242,12 @@ pub struct Cleaned {
 /// cancels (the same shop and amount, on or after its day), and no pending
 /// charge a settled one of the same shop within [`NEAR_DAYS`] stands for.
 /// With them, the refunds of no charge read, which may be of a charge an
-/// earlier write kept ([`refund_kept`]).
-pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned, Vec<Transaction>) {
+/// earlier write kept ([`refund_kept`]), and each refund that cancelled a
+/// charge read, with that charge: a write remembers it, so that a later read
+/// without the charge does not spend it on another.
+pub type Spent = Vec<(String, Charge)>;
+
+pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned, Vec<Transaction>, Spent) {
     let mut counted = Cleaned::default();
     let shop = |t: &Transaction| t.merchant.trim().to_lowercase();
     let at = |t: &Transaction| crate::events::day(&t.date).unwrap_or(i64::MIN);
@@ -249,6 +279,7 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned, Vec<Transaction>) 
     refunds.sort_by(|a, b| a.date.cmp(&b.date).then(a.id.cmp(&b.id)));
     let mut gone: BTreeSet<&str> = BTreeSet::new();
     let mut alone: Vec<Transaction> = Vec::new();
+    let mut spent_on: Vec<(String, &Transaction)> = Vec::new();
     for r in refunds {
         let fits = |c: &&&Transaction| {
             !gone.contains(c.id.as_str())
@@ -267,6 +298,7 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned, Vec<Transaction>) 
         match of {
             Some(c) => {
                 gone.insert(c.id.as_str());
+                spent_on.push((r.id.clone(), c));
                 counted.refunded += 2;
             }
             None => {
@@ -276,24 +308,23 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned, Vec<Transaction>) 
         }
     }
     live.retain(|c| !gone.contains(c.id.as_str()));
-    let out: Vec<Charge> = live
-        .iter()
-        .map(|c| Charge {
-            transaction: c.id.clone(),
-            merchant: c.merchant.clone(),
-            date: c.date.clone(),
-            amount: Amount {
-                amount: decimal(c.amount),
-                currency: c.currency.clone(),
-            },
-            card_last4: c.last4.clone(),
-            pending: c.pending,
-            other_person: false,
-        })
-        .collect();
+    let charge = |c: &Transaction| Charge {
+        transaction: c.id.clone(),
+        merchant: c.merchant.clone(),
+        date: c.date.clone(),
+        amount: Amount {
+            amount: decimal(c.amount),
+            currency: c.currency.clone(),
+        },
+        card_last4: c.last4.clone(),
+        pending: c.pending,
+        other_person: false,
+    };
+    let out: Vec<Charge> = live.iter().map(|c| charge(c)).collect();
+    let spent: Spent = spent_on.into_iter().map(|(r, c)| (r, charge(c))).collect();
     let mut out = out;
     out.sort_by(|a, b| a.date.cmp(&b.date).then(a.transaction.cmp(&b.transaction)));
-    (out, counted, alone)
+    (out, counted, alone, spent)
 }
 
 /// Each refund of no charge read cancels a charge kept before: the latest of
@@ -736,7 +767,7 @@ mod tests {
         .unwrap();
         assert_eq!(read.transactions.len(), 6, "t1 once");
         assert_eq!(read.cut.iter().collect::<Vec<_>>(), ["2024-05-21"]);
-        let (charges, cleaned, _) = charges(&read.transactions);
+        let (charges, cleaned, _, _) = charges(&read.transactions);
         let ids: Vec<&str> = charges.iter().map(|c| c.transaction.as_str()).collect();
         assert_eq!(ids, ["t1", "t6"]);
         assert_eq!(charges[0].amount.amount, "25.00");
@@ -764,7 +795,7 @@ mod tests {
                 .unwrap()
                 .transactions
         };
-        let (kept, _, _) = super::charges(&txs(vec![
+        let (kept, _, _, _) = super::charges(&txs(vec![
             tx(
                 "s1",
                 "2024-06-01",
@@ -869,5 +900,29 @@ mod tests {
         let a = c("Example Valley Clinic", "2024-05-06");
         assert_ne!(a.id("p_one"), a.id("p_two"));
         assert!(crate::ids::is_valid("c", &a.id("p_one")));
+    }
+
+    /// A first page whose `next` names older days covers only the rest of
+    /// its range; a `next` that is not two days fails the read.
+    #[test]
+    fn a_page_with_next_does_not_cover_the_days_next_names() {
+        let page = |next: Value| {
+            json!({"schema": SPENDING_SCHEMA, "from": "2026-03-01", "to": "2026-03-31",
+                   "next": next, "transactions": []})
+        };
+        let read = parse(&page(json!({"from": "2026-03-01", "to": "2026-03-15"}))).unwrap();
+        let un = read.uncovered("2026-03-01", "2026-03-31");
+        assert_eq!(un.len(), 15, "{un:?}");
+        assert!(un.contains("2026-03-15") && !un.contains("2026-03-16"));
+        // The older page given too: every day is covered.
+        let mut older = page(Value::Null);
+        older["to"] = json!("2026-03-15");
+        let both = parse(&json!([
+            page(json!({"from": "2026-03-01", "to": "2026-03-15"})),
+            older
+        ]))
+        .unwrap();
+        assert!(both.uncovered("2026-03-01", "2026-03-31").is_empty());
+        assert!(parse(&page(json!({"from": "soon"}))).is_err());
     }
 }

@@ -1276,7 +1276,10 @@ fields it knows, never drops a mark. It is absent until the first mark.
 - `cards` (0.9.20 and later, absent when empty) is the card charges
   `medrec bills cards --write` last read from Huishouden Spending, each
   `{transaction, merchant, date, amount: {amount, currency}, card_last4,
-  pending}`. `transaction` is Spending's id, `merchant` the shop as Spending
+  pending, other_person}`. `other_person` (0.9.20 and later) is `true` when
+  another person of the household keeps the same charge, or has visits it
+  fits, as of the last write, which judges it again for everyone's kept
+  charges; absent otherwise. `transaction` is Spending's id, `merchant` the shop as Spending
   cleans it, `card_last4` four digits or absent, and `pending` `true` while
   the charge is known only from a card alert (absent otherwise). Only the
   charges of a shop of the person's events (an event's `place` or a claim's
@@ -1291,7 +1294,8 @@ fields it knows, never drops a mark. It is absent until the first mark.
   away a kept one of days before it: the latest of the same shop, amount
   and currency on or before the refund's day, a settled one before an
   alert. `cards_refunds` (absent when empty) is the Spending ids of the
-  refunds a write applied so, for anyone in the household, so that none
+  refunds a write applied so, and of those that cancelled one of the
+  person's charges in a read, for anyone in the household, so that none
   takes away a second charge; the answer counts them per person in
   `refunded_kept`.
   A `--transactions` file replaces only the days its pages cover (each
@@ -2668,9 +2672,10 @@ when they have no bills. It is made from the person's documents, their
   - `card_conflict` (0.9.20 and later): a card charge that fits more than one
     visit, or more than one claim of a visit, with `card` and `events` (each
     visit once); it pays none of them. One whose shop and day fit another
-    person's visits too (0.9.20 and later) has `other_person: true` and no
-    `events`: whose visit it paid is not known, and the other person's are
-    not named.
+    person's visits too (0.9.20 and later) has `other_person: true` and an
+    empty `events`: whose visit it paid is not known, and the other
+    person's are not named. On a `card_conflict` call `asked` is the
+    charge's amount, with `currency`, and there is no `owed`.
 
   `asked` is the bill's `amount_due` or the amount paid at the desk, and
   `owed` the claims' share. A source's bill's call (0.9.16 and later) also has
@@ -2823,7 +2828,12 @@ when they have no bills. It is made from the person's documents, their
   entry naming a private bill, a `paid` or `paid_from` entry naming a
   private payment (with its amount, which then counts as unpaid), a
   `marked_on_source` row whose `bill` or `document` is private, and a
-  `worth_a_call` row naming either, as it does a paper bill's.
+  `worth_a_call` row naming either, as it does a paper bill's; and of a
+  private card charge (0.9.20 and later), its `cards` row, a `paid_from`
+  entry naming it (its amount then counts as unpaid) and a `card_conflict`
+  call naming it. A charge in `private.json` `unjudged_cards`, near no
+  event or fitting another person's visits too, is left out of an answer
+  about the whole household in the same way.
 - **`marks_unreadable`**: `true` when the person's `marks.json` does not
   read (above), so no household payment is counted. Absent otherwise.
 - Amounts are decimal strings with two places. A reader treats a field it
