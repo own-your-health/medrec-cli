@@ -1284,6 +1284,10 @@ fields it knows, never drops a mark. It is absent until the first mark.
   refunds a write applied so, for anyone in the household, so that none
   takes away a second charge; the answer counts them per person in
   `refunded_kept`.
+  A `--transactions` file replaces only the days its pages cover (each
+  page's `from` to `to`, within `--since` to today): what was kept of
+  other days stays, the answer counts those days in `uncovered_days`, and
+  `complete` is `false`.
 - A private mark is the household saying an item (`item`, one of this
   person's record, document or event ids) is private (`true`) or not
   (`false`), whatever the rules say. An item has at most one mark: another

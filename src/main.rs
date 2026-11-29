@@ -1862,8 +1862,18 @@ fn bills_cards(
                 .map_err(|_| CliError::Usage("--transactions is not JSON".into()))?;
             cards::parse(&v).map_err(|m| CliError::Usage(format!("--transactions: {m}")))?
         }
-        None => cards::read_spending(&since, &today, household, cfg.import_timeout())?,
+        None => {
+            let mut r = cards::read_spending(&since, &today, household, cfg.import_timeout())?;
+            // hh is asked for every day from --since to today.
+            r.spans = vec![(since.clone(), today.clone())];
+            r
+        }
     };
+    // A file covers the days its pages say: what was kept of others stays,
+    // as of a day Spending cut short.
+    let uncovered = read.uncovered(&since, &today);
+    let keep_days: std::collections::BTreeSet<String> =
+        read.cut.union(&uncovered).cloned().collect();
     let f = Folder::open(&cfg, if write { Access::Write } else { Access::Read })?;
     let h = f.household()?;
     let selected = medrec::people::selected(&h, person)?;
@@ -1893,7 +1903,7 @@ fn bills_cards(
         };
         // What was kept of days this read did not cover, or of a day
         // Spending cut short, stays.
-        let mut kept = cards::merged(&marks.cards, read_now, &since, &today, &read.cut);
+        let mut kept = cards::merged(&marks.cards, read_now, &since, &today, &keep_days);
         // A refund read now of a charge kept from days not read.
         let refunded = cards::refund_kept(&mut kept, &lone_refunds, &applied);
         applied.extend(refunded.iter().cloned());
@@ -1922,8 +1932,9 @@ fn bills_cards(
         "from": since,
         "to": today,
         "transactions": read.transactions.len(),
-        "complete": read.cut.is_empty(),
+        "complete": read.cut.is_empty() && uncovered.is_empty(),
         "cut": read.cut.iter().collect::<Vec<_>>(),
+        "uncovered_days": uncovered.len(),
         "cleaned": to_value(&cleaned),
         "charges": charges.len(),
         "write": write,
@@ -1936,12 +1947,18 @@ fn bills_cards(
             medrec::printable(v["from"].as_str().unwrap_or("")),
             medrec::printable(v["to"].as_str().unwrap_or("")),
             v["charges"],
-            if v["complete"] == false {
+            if !v["cut"].as_array().is_none_or(Vec::is_empty) {
                 "; a day had more than Spending lists"
             } else {
                 ""
             },
         );
+        if v["uncovered_days"].as_u64().is_some_and(|n| n > 0) {
+            println!(
+                "{} days the file does not cover: what was kept of them stays",
+                v["uncovered_days"]
+            );
+        }
         for p in v["people"].as_array().into_iter().flatten() {
             println!(
                 "{}: {} kept, {} paid a visit, {} paid one claim, {} pending, {} conflicts, {} the same as a source's payment, {} paid none; {} claims met; {} gained, {} lost, {} moved{}",

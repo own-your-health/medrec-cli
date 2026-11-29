@@ -5313,6 +5313,31 @@ esac"#,
         file,
     ]);
     assert_eq!(out.status.code(), Some(2));
+    // A file of fewer days than --since to today replaces only its own:
+    // the charge of a day it does not cover stays.
+    let mut part = page.clone();
+    part["data"]["from"] = "2026-03-10".into();
+    part["data"]["transactions"] = serde_json::json!([]);
+    let part_file = e.root.join("part.json");
+    std::fs::write(&part_file, part.to_string()).unwrap();
+    let partial = e.ok(&[
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-03-01",
+        "--transactions",
+        part_file.to_str().unwrap(),
+        "--write",
+    ]);
+    assert_eq!(partial["complete"], false, "{partial}");
+    assert!(
+        partial["uncovered_days"].as_u64().unwrap() >= 9,
+        "{partial}"
+    );
+    assert_eq!(partial["people"][0]["written"], false, "{partial}");
+    assert_eq!(marks(), Some(1));
     // A refund read later, of a charge kept from days it does not read,
     // takes the charge away, once.
     let mut back = page.clone();

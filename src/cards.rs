@@ -93,6 +93,27 @@ pub struct Read {
     /// The days a page said had more transactions than it lists
     /// (`day_cut`): what was kept of them before stays.
     pub cut: BTreeSet<String>,
+    /// The days each page says it covers (`from` to `to`): a day of none
+    /// was not read, so what was kept of it stays.
+    pub spans: Vec<(String, String)>,
+}
+
+impl Read {
+    /// The days from `since` to `until` no page covers.
+    pub fn uncovered(&self, since: &str, until: &str) -> BTreeSet<String> {
+        let (Some(a), Some(b)) = (crate::events::day(since), crate::events::day(until)) else {
+            return BTreeSet::new();
+        };
+        (a..=b)
+            .map(crate::events::iso)
+            .filter(|d| {
+                !self
+                    .spans
+                    .iter()
+                    .any(|(f, t)| f.as_str() <= d.as_str() && d.as_str() <= t.as_str())
+            })
+            .collect()
+    }
 }
 
 /// Spending's answer, a page of it (`data`, or the whole `{ok, data}`), or
@@ -120,6 +141,15 @@ pub fn parse(v: &Value) -> Result<Read, String> {
                 let d = d.ok_or("a page's day_cut is not a day")?;
                 out.cut.insert(d.to_string());
             }
+        }
+        let day = |k: &str| {
+            data.get(k)
+                .and_then(Value::as_str)
+                .filter(|d| crate::events::day(d).is_some())
+                .map(str::to_string)
+        };
+        if let (Some(f), Some(t)) = (day("from"), day("to")) {
+            out.spans.push((f, t));
         }
         let txs = data["transactions"]
             .as_array()
