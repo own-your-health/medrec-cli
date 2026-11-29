@@ -1532,7 +1532,7 @@ impl MedrecTools {
                         }
                         if let Some(event) = conflicts.get(&d.id) {
                             detail.push_str(&format!(
-                                ", what was paid equals a claim of another visit ({event}), not this one's"
+                                ", what was paid equals the share of another visit's claim ({event}), so it may not be for this one"
                             ));
                         }
                         if past_due {

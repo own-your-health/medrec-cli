@@ -1809,7 +1809,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                     ) {
                         notes.push(whose(format!(
                             "bill {id}: what was paid equals the share of claim {claim}, of event \
-                             {event}, not of its own event's; `medrec events together {claim} {id}` \
+                             {event}, so it may not be for its own event; `medrec events together {claim} {id}` \
                              attaches it there"
                         )));
                     }
