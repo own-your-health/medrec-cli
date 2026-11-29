@@ -3298,6 +3298,48 @@ profile. Its standard output is NDJSON:
    markup a text reading leaves out (its timestamp and ids). Any other
    difference, one digit included, files a new document, as does a
    document with no text.
+
+   A Binary whose `contentType` is `text/plain` or `application/json` (0.9.14
+   and later) is filed with its own bytes as a `.txt` or `.json` document
+   (`media_type` `text/plain` or `application/json`; before 0.9.14 such a
+   Binary was an `application/octet-stream` `.bin` with no text). Its
+   text in `text.json` is the text as it is, or for JSON its string values
+   in the document's order, one a line, each after its key (`key: value`;
+   a string in a list after the list's key). Text that is not UTF-8 stays
+   a `.bin`, and JSON that does not parse is filed as text. Nothing is read
+   from a JSON document's words but the words: no statement, no field and
+   no record. Intake does not take either kind: a file dropped in the
+   inbox is still judged by its content.
+
+   A Binary that is a C-CDA document (0.9.14 and later: XML whose root is
+   HL7's `ClinicalDocument`, whatever its `contentType`) is filed as a
+   document and is also read into records. Eight sections are read, each
+   known by its C-CDA R2.1 template id (`2.16.840.1.113883.10.20.22.2.<n>`,
+   with or without `.1`) or, without one, its LOINC code: problems
+   (`11450-4`) as Condition, medications (`10160-0`) as
+   MedicationStatement, allergies (`48765-2`) as AllergyIntolerance,
+   results (`30954-2`) and vital signs (`8716-3`) as Observation (category
+   `laboratory` or `vital-signs`, with the value, unit, reference ranges and
+   interpretation), immunizations (`11369-6`) as Immunization, encounters
+   (`46240-8`) as Encounter (the clinician, place and diagnoses) and
+   procedures (`47519-4`) as Procedure. Each entry becomes the FHIR R4
+   resource a FHIR source would give for it, filed under the source's
+   `Records/` folder like the stream's own as `<Type>/ccda-<id>.json`. Its
+   id is the same on every import of the same Binary, and its
+   `extension` names `Binary/<id>#<section code>`. It is merged like the
+   stream's resources, so a record of the same kind, code and date from
+   another source is one record. Its provenance's `derived_from` is
+   `{document_id: <the document's d_ id>, rule_id: "ccda:<section code>"}`,
+   and the record's `documents` lists that document. A code's name is the
+   one the document gives, else the narrative words its `originalText`
+   points at. Codes keep their systems (SNOMED CT, RxNorm, LOINC,
+   ICD-10-CM, CVX, CPT, NDC; others as `urn:oid:<oid>`). A time with no zone
+   is read as its day, since a FHIR time needs one. An entry that says what
+   is not so (`negationInd="true"`: no known problem, no known allergy)
+   gives no record of a problem or an allergy. A medication, immunization
+   or procedure not given is read with that status. Other sections, and
+   the narrative itself, give no records. No entity a document declares
+   is read.
    `medrec documents merge <copy> --into <id>` folds a copy filed before
    that rule (0.2.3) into the document it renders, by the same rule.
 

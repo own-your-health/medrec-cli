@@ -422,6 +422,10 @@ fn statement_for(doc_type: Option<&str>, text: &str) -> Option<Statement> {
 /// A document's statement ([`statement_for`]), and for an invoice no label
 /// gives an amount due, its only amount ([`only_amount`]).
 fn statement_of(d: &Document, text: &str) -> Option<Statement> {
+    // A JSON document's words are kept to read and search, and nothing more.
+    if crate::documents::is_json(d) {
+        return None;
+    }
     let mut st = statement_for(d.doc_type.as_deref(), text).unwrap_or_default();
     if d.doc_type.as_deref() == Some("bill") && st.amount_due.is_none() && is_invoice(d, text) {
         if let Some(a) = only_amount(text) {

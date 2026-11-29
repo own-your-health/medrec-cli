@@ -100,11 +100,20 @@ fn separated_runs(s: &str) -> Vec<String> {
 }
 
 /// A synthetic number: one repeated digit, zeros then a few digits, a 555
-/// number, or a compact date (`20260304`, the shape scanner file names take).
+/// number, or a compact date (`20260304`, the shape scanner file names take),
+/// alone or with its time as HL7 writes one (`20260304093000`).
 fn is_dummy_number(n: &str) -> bool {
     let first = n.chars().next().unwrap();
     let zeros = n.chars().take_while(|c| *c == '0').count();
-    let compact_date = n.len() == 8
+    let within = |a: usize, b: usize, most: u32| n[a..b].parse::<u32>().is_ok_and(|v| v <= most);
+    let time = match n.len() {
+        8 => true,
+        10 => within(8, 10, 23),
+        12 => within(8, 10, 23) && within(10, 12, 59),
+        14 => within(8, 10, 23) && within(10, 12, 59) && within(12, 14, 59),
+        _ => false,
+    };
+    let compact_date = time
         && (n.starts_with("19") || n.starts_with("20"))
         && n[4..6].parse::<u32>().is_ok_and(|m| (1..=12).contains(&m))
         && n[6..8].parse::<u32>().is_ok_and(|d| (1..=31).contains(&d));
@@ -116,9 +125,17 @@ fn is_dummy_number(n: &str) -> bool {
 }
 
 /// A clinical code: the whole value of a FHIR `"code"` key, such as a SNOMED
-/// CT concept (`"code":"91935009"`). Public vocabularies identify no one.
+/// CT concept (`"code":"91935009"`), of a CDA `code` attribute
+/// (`code="91935009"`), a test's reading of a FHIR code (`["code"],
+/// "91935009"`), or a quoted value on a line that names SNOMED CT. Public
+/// vocabularies identify no one.
 fn is_code_value(line: &str, n: &str) -> bool {
-    line.contains(&format!("\"code\":\"{n}\""))
+    let quoted = format!("\"{n}\"");
+    line.contains(&format!("\"code\":{quoted}"))
+        || line.contains(&format!("\"code\": {quoted}"))
+        || line.contains(&format!("code={quoted}"))
+        || line.contains(&format!("[\"code\"], {quoted}"))
+        || (line.contains(&quoted) && line.to_ascii_lowercase().contains("snomed"))
 }
 
 fn scan_line(line: &str) -> Vec<String> {
@@ -166,13 +183,15 @@ fn scan_line(line: &str) -> Vec<String> {
         }
     }
     // A DICOM UID is a dotted digit string; ours sit under the synthetic
-    // root 2.25.0 (`2.25` is the UUID-derived arc).
+    // root 2.25.0 (`2.25` is the UUID-derived arc). DICOM's own arc and
+    // HL7's (template ids and code systems) are published standards.
     for word in line.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
         let dots = word.matches('.').count();
         if dots >= 4
             && word.len() >= 16
             && !word.starts_with("2.25.0.")
             && !word.starts_with("1.2.840.10008.")
+            && !word.starts_with("2.16.840.1.113883.")
         {
             findings.push(format!("dicom-uid-like {word}"));
         }
@@ -233,5 +252,20 @@ fn the_scanner_finds_what_it_exists_to_find() {
     assert!(
         !scan_line(r#"{"value":"91935009"}"#).is_empty(),
         "only a code key is a code"
+    );
+    // A C-CDA's codes, time stamps and HL7's own OIDs.
+    assert!(
+        scan_line(r#"<value code="91935009" codeSystem="2.16.840.1.113883.6.96"/>"#).is_empty()
+    );
+    assert!(scan_line(r#"<effectiveTime value="20260304093000-0500"/>"#).is_empty());
+    assert!(scan_line(r#"(Some("91935009"), _) => "active", // SNOMED CT"#).is_empty());
+    assert!(
+        !scan_line(r#"<effectiveTime value="20261304093000"/>"#).is_empty(),
+        "no 13th month"
+    );
+    assert!(!scan_line(r#"<id root="2.16.840.2.113883.19.5"/>"#).is_empty());
+    assert!(
+        !scan_line(r#"<id extension="9817263544"/>"#).is_empty(),
+        "an id is no code"
     );
 }

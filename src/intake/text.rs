@@ -111,6 +111,8 @@ pub fn extract(tools: &Tools, kind: Kind, path: &Path, opts: &Options) -> Extrac
         Kind::Png | Kind::Jpeg | Kind::Tiff => image(tools, path, opts),
         Kind::Heic => heic(tools, path, opts),
         Kind::Xml => xml(path),
+        Kind::Text => plain(path),
+        Kind::Json => json_text(path),
     };
     truncate(&mut out.text, MAX_TEXT);
     out
@@ -313,6 +315,57 @@ fn ocr(tesseract: &Path, image: &Path, opts: &Options) -> Result<String, String>
     Ok(String::from_utf8_lossy(&r.stdout).into_owned())
 }
 
+fn plain(path: &Path) -> Extracted {
+    let mut ex = Extracted::default();
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            ex.text = String::from_utf8_lossy(&bytes).into_owned();
+            ex.engines.push("text".into());
+        }
+        Err(e) => ex.note = Some(format!("reading text: {e}")),
+    }
+    ex
+}
+
+fn json_text(path: &Path) -> Extracted {
+    let mut ex = Extracted::default();
+    let read = std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).map_err(|e| e.to_string()));
+    match read {
+        Ok(v) => {
+            ex.text = json_words(&v);
+            ex.engines.push("json".into());
+        }
+        Err(e) => ex.note = Some(format!("reading JSON: {e}")),
+    }
+    ex
+}
+
+/// A JSON document's string values in its order, one a line, each after the
+/// key it is under (`key: value`); a string in a list is under the list's
+/// key.
+pub fn json_words(v: &serde_json::Value) -> String {
+    fn walk(v: &serde_json::Value, key: Option<&str>, out: &mut String) {
+        match v {
+            serde_json::Value::String(s) if !s.trim().is_empty() => {
+                if let Some(k) = key {
+                    out.push_str(k);
+                    out.push_str(": ");
+                }
+                out.push_str(s.trim());
+                out.push('\n');
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, key, out)),
+            serde_json::Value::Object(m) => m.iter().for_each(|(k, x)| walk(x, Some(k), out)),
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    walk(v, None, &mut out);
+    out
+}
+
 fn xml(path: &Path) -> Extracted {
     let mut ex = Extracted::default();
     match std::fs::read(path) {
@@ -389,6 +442,18 @@ fn truncate(s: &mut String, max: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_text_is_its_strings_under_their_keys() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"title": "Example instructions", "steps": ["Rest", " "], "dose": {"amount": 2, "when": "Each morning"}, "empty": ""}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            json_words(&v),
+            "title: Example instructions\nsteps: Rest\nwhen: Each morning\n"
+        );
+    }
 
     #[test]
     fn xml_text_is_element_text() {

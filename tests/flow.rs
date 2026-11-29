@@ -2344,6 +2344,173 @@ fn a_fill_names_the_prescriber_of_the_prescription_it_points_at() {
 }
 
 #[test]
+fn a_ccdas_sections_are_records_of_their_document_merged_with_fhirs() {
+    let base = Env::new("ccda");
+    setup(&base);
+    let e = provider_env(&base, &medrec::testdata::stream_with_ccda());
+    let import = || {
+        e.ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            "pat-0001",
+            "--person",
+            "Robin",
+        ])
+    };
+    let first = import();
+    assert_eq!(first["documents_added"], 2, "{first}");
+    let index = || -> Value {
+        for entry in std::fs::read_dir(e.records()).unwrap() {
+            let index = entry.unwrap().path().join("index.json");
+            if let Ok(t) = std::fs::read_to_string(&index) {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if !v["records"].as_array().unwrap().is_empty() {
+                    return v;
+                }
+            }
+        }
+        panic!("no records filed");
+    };
+    let v = index();
+    let records = v["records"].as_array().unwrap();
+    let of_kind = |k: &str| records.iter().filter(|r| r["kind"] == k).count();
+    // The stream's own and the C-CDA's: its first problem is the stream's
+    // Condition, of the same code and onset.
+    assert_eq!(of_kind("condition"), 2);
+    assert_eq!(of_kind("encounter"), 2);
+    assert_eq!(of_kind("procedure"), 1);
+    assert_eq!(of_kind("allergy"), 2);
+    assert_eq!(of_kind("immunization"), 3);
+    let doc = v["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["media_type"] == "application/xml")
+        .expect("the C-CDA is filed as a document");
+    let doc = doc["id"].as_str().unwrap();
+    let merged = records
+        .iter()
+        .find(|r| r["kind"] == "condition" && r["provenance"].as_array().unwrap().len() == 2)
+        .expect("one record of both sources");
+    let derived: Vec<&Value> = merged["provenance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p.get("derived_from").is_some())
+        .collect();
+    assert_eq!(derived.len(), 1, "{merged}");
+    assert_eq!(derived[0]["derived_from"]["document_id"], doc);
+    assert_eq!(derived[0]["derived_from"]["rule_id"], "ccda:11450-4");
+    assert!(merged["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d == doc));
+    // Every record the C-CDA gave names its document.
+    let from_ccda = records
+        .iter()
+        .filter(|r| {
+            r["documents"]
+                .as_array()
+                .is_some_and(|d| d.iter().any(|d| d == doc))
+        })
+        .count();
+    // Its twelve entries; the stream's Condition is one of them.
+    assert_eq!(from_ccda, 12);
+    // The same stream again changes nothing.
+    let again = import();
+    assert_eq!(again["records_added"], 0, "{again}");
+    assert_eq!(again["records_updated"], 0, "{again}");
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+#[test]
+fn a_text_or_json_binary_is_kept_as_itself_and_json_gives_only_words() {
+    use base64::Engine;
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+    let mut stream = String::new();
+    for line in medrec::testdata::STREAM.lines() {
+        let mut v: Value = serde_json::from_str(line).unwrap();
+        match (v["resourceType"].as_str(), v["id"].as_str()) {
+            (Some("Binary"), Some("bin-0001")) => {
+                v["contentType"] = "text/plain".into();
+                v["data"] = b64("Example message from the clinic.\nSee you next week.").into();
+            }
+            (Some("Binary"), Some("bin-0002")) => {
+                v["contentType"] = "application/json".into();
+                v["data"] =
+                    b64(r#"{"title": "Example instructions", "note": "Amount due: $10.00"}"#)
+                        .into();
+            }
+            (Some("DocumentReference"), Some("doc-0001")) => {
+                v["content"][0]["attachment"]["contentType"] = "text/plain".into();
+            }
+            (Some("DocumentReference"), Some("doc-0002")) => {
+                v["content"][0]["attachment"]["contentType"] = "application/json".into();
+            }
+            _ => {}
+        }
+        stream.push_str(&serde_json::to_string(&v).unwrap());
+        stream.push('\n');
+    }
+    let base = Env::new("text-kind");
+    setup(&base);
+    let e = provider_env(&base, &stream);
+    let v = e.ok(&[
+        "import",
+        "--from",
+        "fakeprov",
+        "--from-profile",
+        "adult1",
+        "--patient",
+        "pat-0001",
+        "--person",
+        "Robin",
+    ]);
+    assert_eq!(v["documents_added"], 2, "{v}");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(e.records()).unwrap() {
+        let dir = entry.unwrap().path();
+        let Ok(t) = std::fs::read_to_string(dir.join("index.json")) else {
+            continue;
+        };
+        let index: Value = serde_json::from_str(&t).unwrap();
+        let Ok(t) = std::fs::read_to_string(dir.join("text.json")) else {
+            continue;
+        };
+        let texts: Value = serde_json::from_str(&t).unwrap();
+        for d in index["documents"].as_array().unwrap() {
+            let id = d["id"].as_str().unwrap();
+            let words = texts["texts"][id].as_str().unwrap_or("");
+            match d["media_type"].as_str().unwrap() {
+                "text/plain" => {
+                    assert!(d["path"].as_str().unwrap().ends_with(".txt"), "{d}");
+                    assert!(words.contains("See you next week."), "{words}");
+                    seen += 1;
+                }
+                "application/json" => {
+                    assert!(d["path"].as_str().unwrap().ends_with(".json"), "{d}");
+                    assert_eq!(
+                        words,
+                        "title: Example instructions\nnote: Amount due: $10.00\n"
+                    );
+                    assert!(d.get("statement").is_none_or(Value::is_null), "{d}");
+                    assert!(d.get("fields").is_none_or(Value::is_null), "{d}");
+                    seen += 1;
+                }
+                other => panic!("filed as {other}"),
+            }
+        }
+    }
+    assert_eq!(seen, 2);
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+#[test]
 fn a_document_rendered_again_on_a_later_export_is_not_filed_twice() {
     let base = Env::new("rendered-again");
     setup(&base);

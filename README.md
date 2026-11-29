@@ -271,7 +271,7 @@ any other CLI on that profile is added with `medrec config set providers
 | [`peryourhealth`](https://github.com/own-your-health/peryourhealth-cli) | PerYourHealth (Optum) | Medical bills | None: a member site ([README](https://github.com/own-your-health/peryourhealth-cli#readme)) |
 | [`flywire`](https://github.com/own-your-health/flywire-cli) | Flywire patient portals | Medical bills | None: a member site ([README](https://github.com/own-your-health/flywire-cli#readme)) |
 | [`embryooptions`](https://github.com/own-your-health/embryooptions-cli) | Embryo Options | Embryo and egg storage bills | None: a member site ([README](https://github.com/own-your-health/embryooptions-cli#readme)) |
-| [`ecw`](https://github.com/own-your-health/ecw-cli) | eClinicalWorks practices' patient portals | The health record (a C-CDA, kept as a document) and published documents | None: a member site ([README](https://github.com/own-your-health/ecw-cli#readme)) |
+| [`ecw`](https://github.com/own-your-health/ecw-cli) | eClinicalWorks practices' patient portals | The health record (a C-CDA, kept as a document and read into records) and published documents | None: a member site ([README](https://github.com/own-your-health/ecw-cli#readme)) |
 | [`mycareplan`](https://github.com/own-your-health/mycareplan-cli) | Qure4u MyCarePlan patient app | Documents, forms, consents and messages | None: a member site ([README](https://github.com/own-your-health/mycareplan-cli#readme)) |
 | [`cerner`](https://github.com/own-your-health/cerner-cli) | Oracle Health (Cerner) health systems | Health records and documents | A patient app registered with Oracle Health ([README](https://github.com/own-your-health/cerner-cli#readme)) |
 

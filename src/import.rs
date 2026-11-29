@@ -706,10 +706,12 @@ fn file_streamed(
     let Streamed {
         header,
         trailer,
-        resources,
+        mut resources,
         binaries,
         skipped: skipped_large,
     } = streamed;
+    // A C-CDA's sections, as the resources a FHIR source gives for them.
+    let ccda = from_ccda(&mut resources, &binaries, &header.patient.id);
 
     // The folder lock is taken only now, so intakes and other writers carry
     // on while the provider exports, and the household is read again under
@@ -809,6 +811,7 @@ fn file_streamed(
         left: HashSet::new(),
     };
     let mut prescribers = stream_prescribers(&resources);
+    let mut derived = Vec::new();
     let mut held = Held {
         folder,
         source_dir: &source_dir,
@@ -830,6 +833,11 @@ fn file_streamed(
         if let Some(mut o) = owner(&r.resource_type, &v) {
             o.older = filing == Some(Filing::Older);
             owners.push(o);
+        }
+        if let Some((binary, section)) = crate::ccda::read_from(&v) {
+            if let Some(path) = &prov.raw_path {
+                derived.push((path.clone(), binary.to_string(), section.to_string()));
+            }
         }
         if let Some(mut rec) = normalize::record(&v, prov) {
             for w in &mut rec.words {
@@ -898,6 +906,7 @@ fn file_streamed(
         &eob_docs,
         &written.paths,
     )?;
+    of_documents(&mut index, &ccda, &derived);
     let mut papers = paper_words(folder, &mut index, &owners, &base_prov, &source_dir)?;
     // Before its raw files are read again, as one of the person's.
     record_source(&mut household, &person.id, &req.from, &header);
@@ -1255,6 +1264,66 @@ fn read_stream<R: std::io::BufRead>(
 enum ReadFailure {
     Stream(stream::StreamError),
     Other(String),
+}
+
+/// The resources the C-CDA documents among `binaries` give, added to
+/// `resources`, and each such Binary's SHA-256 by its id.
+fn from_ccda(
+    resources: &mut Vec<RawResource>,
+    binaries: &[Binary],
+    patient: &str,
+) -> HashMap<String, String> {
+    let mut read = HashMap::new();
+    for b in binaries {
+        let given = crate::ccda::resources(&b.id, patient, &b.bytes);
+        if given.is_empty() {
+            continue;
+        }
+        read.insert(b.id.clone(), hash::sha256_hex(&b.bytes));
+        let mut ids = HashSet::new();
+        for v in given {
+            if let Ok(r) = RawResource::from_value(&v) {
+                // One entry twice in a document is one resource.
+                if ids.insert((r.resource_type.clone(), r.id.clone())) {
+                    resources.push(r);
+                }
+            }
+        }
+    }
+    read
+}
+
+/// A record read from a C-CDA names its document and section, and lists the
+/// document among its own.
+fn of_documents(
+    index: &mut PersonIndex,
+    ccda: &HashMap<String, String>,
+    derived: &[(String, String, String)],
+) {
+    for (raw, binary, section) in derived {
+        let Some(sha) = ccda.get(binary) else {
+            continue;
+        };
+        let Some(doc) = index.documents.iter().find(|d| has_bytes(d, sha)) else {
+            continue;
+        };
+        let doc = doc.id.clone();
+        for r in &mut index.records {
+            let mut of = false;
+            for p in &mut r.provenance {
+                if p.raw_path.as_deref() == Some(raw.as_str()) {
+                    p.derived_from = Some(crate::model::DerivedFrom {
+                        document_id: doc.clone(),
+                        rule_id: format!("ccda:{section}"),
+                    });
+                    of = true;
+                }
+            }
+            if of && !r.documents.contains(&doc) {
+                r.documents.push(doc.clone());
+            }
+        }
+    }
 }
 
 /// `mychart-nyu-langone`: the CLI and the organization, as a folder name.
@@ -2977,6 +3046,7 @@ fn file_binaries(
             b.content_type
                 .as_deref()
                 .and_then(filetype::Kind::from_media_type)
+                .and_then(|k| k.of_bytes(&b.bytes))
         });
         let media_type = kind
             .map(|k| k.media_type().to_string())

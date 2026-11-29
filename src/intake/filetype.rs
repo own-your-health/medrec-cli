@@ -12,6 +12,12 @@ pub enum Kind {
     Heic,
     /// XML: a C-CDA document, or other XML a portal exports.
     Xml,
+    /// Plain text a source serves as `text/plain` (a portal's message
+    /// thread): never sniffed, so intake refuses it.
+    Text,
+    /// JSON a source serves as `application/json`: never sniffed, so intake
+    /// refuses it, and no record or field is read from its text.
+    Json,
 }
 
 impl Kind {
@@ -23,6 +29,8 @@ impl Kind {
             Kind::Tiff => "image/tiff",
             Kind::Heic => "image/heic",
             Kind::Xml => "application/xml",
+            Kind::Text => "text/plain",
+            Kind::Json => "application/json",
         }
     }
 
@@ -34,6 +42,8 @@ impl Kind {
             Kind::Tiff => "tiff",
             Kind::Heic => "heic",
             Kind::Xml => "xml",
+            Kind::Text => "txt",
+            Kind::Json => "json",
         }
     }
 
@@ -46,9 +56,23 @@ impl Kind {
                 "image/tiff" => Kind::Tiff,
                 "image/heic" | "image/heif" => Kind::Heic,
                 "application/xml" | "text/xml" | "application/hl7-cda+xml" => Kind::Xml,
+                "text/plain" => Kind::Text,
+                "application/json" | "application/fhir+json" => Kind::Json,
                 _ => return None,
             },
         )
+    }
+
+    /// What `bytes` served as this kind are: text that is not UTF-8 is
+    /// none, and JSON that does not parse is text.
+    pub fn of_bytes(self, bytes: &[u8]) -> Option<Kind> {
+        match self {
+            Kind::Text | Kind::Json if std::str::from_utf8(bytes).is_err() => None,
+            Kind::Json if serde_json::from_slice::<serde_json::Value>(bytes).is_err() => {
+                Some(Kind::Text)
+            }
+            k => Some(k),
+        }
     }
 
     pub fn is_image(self) -> bool {
@@ -126,6 +150,21 @@ mod tests {
             identify(b"\xEF\xBB\xBF  <?xml version=\"1.0\"?><ClinicalDocument/>").unwrap(),
             Kind::Xml
         );
+    }
+
+    #[test]
+    fn text_and_json_are_kinds_by_their_media_type_alone() {
+        assert_eq!(
+            Kind::from_media_type("text/plain; charset=utf-8"),
+            Some(Kind::Text)
+        );
+        assert_eq!(Kind::from_media_type("application/json"), Some(Kind::Json));
+        assert_eq!(Kind::Json.of_bytes(b"{\"a\": \"b\"}"), Some(Kind::Json));
+        assert_eq!(Kind::Json.of_bytes(b"not json"), Some(Kind::Text));
+        assert_eq!(Kind::Text.of_bytes(b"\xff\xfe"), None);
+        assert_eq!(sniff(b"plain words"), None);
+        assert_eq!(Kind::Text.extension(), "txt");
+        assert_eq!(Kind::Json.extension(), "json");
     }
 
     #[test]
