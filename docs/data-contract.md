@@ -1288,7 +1288,9 @@ fields it knows, never drops a mark. It is absent until the first mark.
   `--since` to today), so a charge refunded since the last read goes, and
   keeps those of other days, and of a day Spending said it cut short
   (`day_cut`) that the read does not give again. `cards_read` is `{at, from,
-  to}`: the time and days of the read that last changed `cards`. A later
+  to}`: the time and days of the last read for this person that changed
+  what is kept; a change of `other_person` made while writing for others
+  leaves it. A later
   `--write` that finds the same charges leaves both as they are.
   A refund the read gives of no charge it read (0.9.20 and later) takes
   away a kept one of days before it: the latest of the same shop, amount
@@ -1296,10 +1298,16 @@ fields it knows, never drops a mark. It is absent until the first mark.
   alert. `cards_refunds` (absent when empty) is the Spending ids of the
   refunds a write applied so, and of those that cancelled one of the
   person's charges in a read, for anyone in the household, so that none
-  takes away a second charge; the answer counts them per person in
-  `refunded_kept`.
+  takes away a second charge. A refund takes the charge away from every
+  person who keeps it. The answer counts, per person, the kept charges a
+  refund took away in `refunded_kept`. A `--write` judges `other_person`
+  again for every person's kept charges, selected or not, and the answer
+  lists in `others` each person not asked for whose kept charges it
+  changes, with `changed` and `written`; a dry run lists them too.
   A `--transactions` file replaces only the days its pages cover (each
-  page's `from` to `to`, within `--since` to today): what was kept of
+  page's `from` to `to`, less the days its `next` names unless another
+  page covers them, within `--since` to today; a `next` that is not a
+  range of days is refused): what was kept of
   other days stays, the answer counts those days in `uncovered_days`, and
   `complete` is `false`.
 - A private mark is the household saying an item (`item`, one of this
@@ -3478,7 +3486,8 @@ nothing is private.
   as it does any item. Absent when there are none. **`unjudged_cards`**
   (0.9.20 and later) is the same for card charges: the `c_` ids of those
   `bills.json` `cards` lists with no near `events` and no `same_as`, which
-  no visit's privacy reaches. A reader holds them back from answers about
+  no visit's privacy reaches, and of every charge with `other_person:
+  true`, whose other person's privacy is not judged in these views. A reader holds them back from answers about
   the whole household in the same way. Views from 0.9.4 and
   earlier have neither map: a reader judges a study from its `report`, or
   treats it as unreported.
@@ -3616,8 +3625,9 @@ readers ship with medrec:
     --write` kept (0.9.20 and later) is an item of kind `payment` with its
     `c_` id, titled `Card charge <amount> <currency>`, `source` the shop,
     `date` its day, and `detail` what it paid: `card charge, paid a visit
-    (e_…)`, `paid one claim of a visit`, `payment pending at a visit`, `fits
-    more than one visit or claim, so it pays none`, `the same as the
+    (e_…)`, `paid one claim of a visit`, `payment pending at a visit`, `also
+    fits another person's visits, so it pays none`, `fits more than one
+    visit or claim, so it pays none`, `the same as the
     source's payment`, or `paid no visit`. It never carries the card's
     digits. An answer about the whole household leaves out a private
     charge, and the id of a private event. Each is worked

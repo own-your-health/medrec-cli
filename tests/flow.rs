@@ -5134,6 +5134,77 @@ fn a_charge_two_people_fit_pays_neither() {
         (&1.into(), &1.into(), &1.into()),
         "{out}"
     );
+    let pid = robin["person"].as_str().unwrap().to_string();
+    let marks = || -> Value {
+        for entry in std::fs::read_dir(e.records()).unwrap() {
+            let p = entry.unwrap().path().join("marks.json");
+            if let Ok(t) = std::fs::read_to_string(&p) {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["person"] == pid.as_str() {
+                    return v;
+                }
+            }
+        }
+        Value::Null
+    };
+    let write = |since: &str, path: &std::path::Path, person: bool| {
+        let mut a = vec!["bills", "cards", "--since", since, "--transactions"];
+        a.push(path.to_str().unwrap());
+        a.push("--write");
+        if person {
+            a.extend(["--person", "Robin"]);
+        }
+        e.ok(&a)
+    };
+    write("2026-01-01", &file, true);
+    assert_eq!(marks()["cards"][0]["other_person"], true, "{}", marks());
+    // Held back from answers about the whole household: the other person's
+    // privacy is not judged in Robin's views.
+    let views = e.records().join("views").join(&pid);
+    let private = std::fs::read_dir(&views)
+        .unwrap()
+        .map(|x| x.unwrap().path())
+        .find(|x| {
+            let n = x.file_name().unwrap().to_str().unwrap();
+            n.starts_with("private.") && n.ends_with(".json")
+        })
+        .unwrap();
+    let private: Value = serde_json::from_slice(&std::fs::read(private).unwrap()).unwrap();
+    assert_eq!(
+        private["unjudged_cards"].as_array().map(Vec::len),
+        Some(1),
+        "{private}"
+    );
+    // A later read of other days keeps it shared: Alex's visit still fits.
+    let mut empty = page.clone();
+    empty["data"]["from"] = "2026-03-21".into();
+    empty["data"]["transactions"] = serde_json::json!([]);
+    let empty_file = e.root.join("empty.json");
+    std::fs::write(&empty_file, empty.to_string()).unwrap();
+    write("2026-03-21", &empty_file, true);
+    assert_eq!(marks()["cards"][0]["other_person"], true, "{}", marks());
+    // Kept by both, then refunded: both copies go.
+    write("2026-01-01", &file, false);
+    let mut back = empty.clone();
+    back["data"]["transactions"] = serde_json::json!([{"id": "tx-visit-back",
+        "date": "2026-03-25", "description": "Example Health", "merchant": "Example Health",
+        "amount": -99.0, "currency": "USD", "kind": "refund", "card": "Example card",
+        "last4": "0000", "source": "statement", "pending": false, "category": "Medical",
+        "counted": true, "url": "https://example.invalid"}]);
+    std::fs::write(&empty_file, back.to_string()).unwrap();
+    let undone = write("2026-03-21", &empty_file, false);
+    let total: u64 = undone["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["refunded_kept"].as_u64().unwrap())
+        .sum();
+    assert_eq!(total, 2, "{undone}");
+    assert!(
+        marks()["cards"].as_array().is_none_or(Vec::is_empty),
+        "{}",
+        marks()
+    );
     let _ = std::fs::remove_dir_all(&e.root);
 }
 

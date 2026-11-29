@@ -330,12 +330,13 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned, Vec<Transaction>, 
 /// Each refund of no charge read cancels a charge kept before: the latest of
 /// the same shop, amount and currency on or before its day, a settled one
 /// before an alert. A refund in `applied` (one a write applied already,
-/// for any person) cancels nothing again. Returns those it applied.
+/// for any person) cancels nothing again. Returns each refund it applied,
+/// with the transaction of the charge it took away.
 pub fn refund_kept(
     kept: &mut Vec<Charge>,
     refunds: &[Transaction],
     applied: &BTreeSet<String>,
-) -> Vec<String> {
+) -> Vec<(String, String)> {
     let shop = |m: &str| m.trim().to_lowercase();
     let mut done = Vec::new();
     for r in refunds.iter().filter(|r| !applied.contains(&r.id)) {
@@ -354,8 +355,8 @@ pub fn refund_kept(
             .or_else(|| kept.iter().enumerate().rev().find(|(_, c)| fits(c)))
             .map(|(i, _)| i);
         if let Some(i) = of {
-            kept.remove(i);
-            done.push(r.id.clone());
+            let gone = kept.remove(i);
+            done.push((r.id.clone(), gone.transaction));
         }
     }
     done

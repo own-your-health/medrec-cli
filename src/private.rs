@@ -1320,8 +1320,9 @@ pub struct Private {
     pub items: BTreeMap<String, String>,
     /// Studies no report judges: held back from household-wide answers.
     pub unreported_studies: Vec<String>,
-    /// Card charges near no event and the same as no payment: held back
-    /// from household-wide answers too (0.9.20 and later).
+    /// Card charges near no event and the same as no payment, and those
+    /// another person's visits fit too: held back from household-wide
+    /// answers (0.9.20 and later).
     pub unjudged_cards: Vec<String>,
 }
 

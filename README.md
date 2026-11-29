@@ -600,7 +600,10 @@ pays nothing until a statement confirms it, and a refund cancels the charge
 it refunds. A source's own payment of the same amount comes first. It is a
 dry run of counts unless `--write`, which keeps each person's charges in
 their `marks.json`: those of the days it read are replaced, and those of
-other days stay. `hh`'s output is never shown. When it fails, medrec reads only
+other days stay. A charge two people's visits fit, or two people keep, pays
+neither; each write judges that again for everyone's kept charges, so
+with `--person` it may also update another person's, which the answer
+lists under `others`. `hh`'s output is never shown. When it fails, medrec reads only
 its `error` code and says it as its own exit: 3 for no sign-in (`hh login`)
 or a role Spending refuses, 4 for no such household (or none at all) or
 nothing by that name, 2 for an `hh` without the command, a household name

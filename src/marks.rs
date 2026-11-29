@@ -47,8 +47,9 @@ pub struct Marks {
     /// ([`crate::cards::merged`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cards: Vec<crate::cards::Charge>,
-    /// The Spending ids of refunds a write applied to a charge kept before
-    /// the days it read (0.9.20 and later), so that none cancels twice.
+    /// The Spending ids of refunds a write applied to a kept charge, or that
+    /// cancelled a charge of a shop of the person's visits in a read (0.9.20
+    /// and later), so that none cancels twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cards_refunds: Vec<String>,
     /// When the last write read Spending, and the first and last days it
