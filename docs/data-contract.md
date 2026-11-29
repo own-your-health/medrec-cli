@@ -1778,6 +1778,7 @@ views/<person id>/standing.json          0.9.9 and later
 views/<person id>/code-names.json        0.9.4 and later, when there are any
 views/<person id>/providers.json         0.9.7 and later, when there are any
 views/<person id>/schedule.json          0.9.12 and later, when a schedule table is kept
+views/<person id>/medicines.json         0.9.18 and later
 ```
 
 A person's directory is named by their id in `household.json`, not their
@@ -2969,6 +2970,134 @@ schedule, and no word says one is due, overdue or missed.
   answer's private items do. Without a schedule table it has no item and a
   `no-schedule` warning; for a person with no birth date, a `no-birth-date`
   warning.
+
+### Medicines (`medicines.json`, `medrec-medicines/v1`, 0.9.18 and later)
+
+Each of the person's medicines with its prescriptions and fills, and what
+they work out to. Every person has one, with an empty `medicines` when they
+have none. It is made from the person's `index.json`: its medication
+records and the pharmacy claims a fill is joined from ("Standing",
+`filled`). No source's word on what is current is in it; that is
+`standing.json`.
+
+```json
+{"schema": "medrec-medicines/v1", "person": "p_…",
+ "medicines": [{
+   "line": "http://www.nlm.nih.gov/research/umls/rxnorm|000001",
+   "name": "Examplomycin 10 mg tablet",
+   "records": ["r_1…"],
+   "prescriptions": [{
+     "record": "r_1…", "date": "2024-01-05", "prescriber": "Example Prescriber",
+     "dosage": "1 tablet daily", "refills_allowed": 3,
+     "valid": {"start": "2024-01-05", "end": "2025-01-05"},
+     "fills": ["r_2…", "r_3…"], "refills_used": 1, "refills_left": 2,
+     "used_by": "request"}],
+   "fills": [{
+     "record": "r_2…", "date": "2024-01-06", "pharmacy": "Example Pharmacy",
+     "product": "Examplomycin 10 mg tablet", "ndc": "00000000001",
+     "quantity": {"value": 30, "unit": "TAB"}, "days_supply": 30,
+     "refill": false, "refill_of": "type",
+     "brand": "generic", "brand_of": "claim",
+     "paid": {"amount": "5.00", "currency": "USD"}, "paid_of": "dispense",
+     "plan_paid": {"amount": "20.00", "currency": "USD"},
+     "prescription": "r_1…"},
+    {"record": "r_3…", "date": "2024-02-14", "from_claim": true,
+     "claim": "r_4…", "product": "Examplomycin 20 mg tablet",
+     "days_supply": 30, "refill": true, "refill_of": "claim",
+     "paid": {"amount": "5.00", "currency": "USD"}, "paid_of": "claim",
+     "prescription": "r_1…"}],
+   "derived": {
+     "runs_out": "2024-03-15", "next_refill": "2024-03-08",
+     "next_refill_rule": "runs_out_less_7",
+     "paid_by_year": {"2024": [{"amount": "10.00", "currency": "USD", "fills": 2}]},
+     "gaps": [{"after": "r_2…", "before": "r_3…", "runs_out": "2024-02-05",
+               "next": "2024-02-14", "days": 9}],
+     "open": {"runs_out": "2024-03-15", "next_refill": "2024-03-08",
+              "paid_by_year": {"2024": [{"amount": "10.00", "currency": "USD", "fills": 2}]}}},
+   "changes": [{"after": "r_2…", "before": "r_3…", "date": "2024-02-14",
+                "what": "dose", "from": "10 mg", "to": "20 mg"}]}]}
+```
+
+- **`medicines`**: one per medicine line, the person's medication records
+  of one `series_key` (their code, else their folded name), in `standing.json`
+  `order`'s order of their newest record. `name` is the newest record's
+  `display`. `records` are the line's records that are no fill. A brand and
+  its generic of different RxNorm codes are two lines: medrec keeps no
+  RxNorm table to join them. A line with only fills is listed too.
+- **`prescriptions`**, newest first: each MedicationRequest of the line, and
+  each MedicationRequest a fill contains (`authorizingPrescription` naming a
+  `#…`) as one with the fill's `record`. `prescriber` and `dosage` as the
+  record has them; `refills_allowed` is `dispenseRequest.numberOfRepeatsAllowed`
+  and `valid` is `dispenseRequest.validityPeriod`, each absent when not given.
+  - `fills`: the fills it counts, oldest first. A fill is a prescription's by
+    its own word (`used_by: "request"`: its `authorizingPrescription` names
+    the request, or a contained one of the same `identifier`), else by
+    `used_by: "drug_prescriber_period"`: the same line, the same prescriber
+    by the name rule, dated within `valid` (or within a year of the
+    request's date when it has none), the newest such request on or before
+    the fill. Each fill counts toward one prescription at most.
+  - `refills_used`: its fills less the first, never below 0.
+    `refills_left`: `refills_allowed` less `refills_used`, never below 0;
+    absent without `refills_allowed`. Whether a prescription can still be
+    filled is `valid.end` against the day the reader shows it: the view says
+    no day's word.
+- **`fills`**, oldest first: each dispense of the line (`source: dispense`),
+  and each fill a pharmacy claim tells of that no dispense of the same day
+  stands for (`from_claim: true`, `record` and `claim` the claim's id). A
+  cancelled, declined or entered-in-error dispense is no fill, nor is a
+  claim reversed, or denied with none of it paid ("Standing", `filled`).
+  - `date`: `whenHandedOver`, else `whenPrepared`; a claim's service day.
+  - `pharmacy` (the first `performer` that is no person, else `location`),
+    `product` (the dispensed `medicationCodeableConcept.text`, else the
+    record's `display`), `ndc`, `quantity`, `days_supply`: as given, each
+    absent when not.
+  - `refill`: `true` or `false` from the dispense's `type` (v3
+    ActPharmacySupplyType: `RF` and the refill codes `true`, `FF` and the
+    first-fill codes `false`), else from a claim's CARIN `refillnum` (0 is a
+    first fill); `refill_of` is `type` or `claim`. Absent when neither says.
+  - `brand`: `brand` or `generic` only from a claim's CARIN
+    `brandgenericindicator` (its code or display, by the words brand and
+    generic), `brand_of: "claim"`. medrec never tells it by a name.
+  - `paid`: what the patient paid. A dispense's extension
+    `https://own-your-health.github.io/medrec-cli/fhir/patient-paid`
+    (`valueMoney`), `paid_of: "dispense"`; else, for a fill joined from a
+    claim or that a claim of the same day and drug also tells of, the
+    claim's member share (`paid_of: "claim"`), so the fill and the claim
+    never say two amounts. Absent when neither says: never 0 for unknown.
+    `plan_paid` is the extension `.../fhir/plan-paid`, else the claim's paid
+    amount, and `plan` the extension `.../fhir/plan` (`valueString`).
+  - `prescription`: the prescription it counts toward, when one.
+- **`derived`** is worked out by medrec, not said by a source. A reader says
+  so, and says no due or overdue word of it (as for vaccines).
+  - `runs_out`: the newest fill's `date` plus its `days_supply`. Absent when
+    it has none.
+  - `next_refill`: `runs_out` less the pharmacy-usual allowance: 7 days
+    (`next_refill_rule: "runs_out_less_7"`), or 3 for a supply under 30 days
+    (`"runs_out_less_3"`). Absent with `runs_out`, and when the newest
+    prescription with a fill has `refills_left: 0` (a new prescription is
+    needed).
+  - `paid_by_year`: by the calendar year of a fill's `date`, one entry per
+    currency: the sum of `paid` and the `fills` it sums. A fill without
+    `paid` is not counted. Absent when no fill has `paid`.
+  - `gaps`: between two fills in order, the days from the first's runs-out
+    (its `date` plus `days_supply`) to the second's `date`, listed when over 7.
+  - `open`: `runs_out`, `next_refill` and `paid_by_year` worked out without
+    the fills that are private (`private.json`). A reader uses it in an
+    answer about the whole household; it equals the rest when no fill is.
+- **`changes`**: between two fills in order, `what: "product"` when the
+  `product` text, or the NDC's first nine digits (labeler and product),
+  changes, with `from` and `to` the two products; and `what: "dose"` when the
+  strength the products print (a number with mg, mcg, g, mL, unit or %)
+  changes, with `from` and `to` the two strengths. Each names its two fills.
+  A product change between two fills with `brand` carries `brand: {from,
+  to}`.
+- **Private** (`private.json`): a fill or a prescription is a record, judged
+  as any is. A reader leaves a private one out of `fills`, `prescriptions`
+  and a prescription's `fills`, a gap or a change that names one, and uses
+  `derived.open` in an answer about the whole household. A medicine whose
+  `records` has a private one is private whole, and left out of such an
+  answer. A reader of medrec 0.9.18's contract must do this; the views'
+  `reader` is 0.9.18.
 
 ### Private (`private.json`, `medrec-private/v1`, 0.9.1 and later)
 
