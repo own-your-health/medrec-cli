@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::about;
 use crate::model::{Document, Person, PersonIndex, Record};
 use crate::questionnaires;
-use crate::standing::{self, Standings};
+use crate::standing::{self, Is, Standings};
 use crate::views;
 
 pub type Counts = BTreeMap<String, usize>;
@@ -24,6 +24,16 @@ pub struct Moved {
     pub removed: usize,
     /// In both, with other words or amounts. A list of ids alone has none.
     pub changed: usize,
+    /// Of those removed, how many by each reason (0.9.16 and later): of a
+    /// current list `<source>: <reason>`, `<source>` the CLI that gave the
+    /// record and `<reason>` what its words say; of the bills' lists what
+    /// became of it.
+    #[serde(skip_serializing_if = "Counts::is_empty")]
+    pub removed_by: Counts,
+    /// Of those in both, how many differ in each field (0.9.16 and later):
+    /// the fields that count as changed and those a rule sets.
+    #[serde(skip_serializing_if = "Counts::is_empty")]
+    pub changed_by: Counts,
 }
 
 /// What of a person's views the counts are of; none of those there are not.
@@ -92,6 +102,11 @@ pub struct Changes {
     pub not_billed: Moved,
     pub about_another: about::Counted,
     pub papers: Papers,
+    /// The amounts before and after of what changed or went in the bills'
+    /// lists, for `reindex --dry-run --amounts-to` alone: never in the
+    /// counts.
+    #[serde(skip)]
+    pub amounts: Vec<Value>,
 }
 
 /// The kinds rule A judges by the performer they print, which medrec before
@@ -171,6 +186,67 @@ pub(crate) fn of(
 ) -> Changes {
     let then = &before.views;
     let shown = about::shown(p, now.clone());
+    let mut amounts = Vec::new();
+    let mut bills = maps(&then.bills["bills"], &after.bills["bills"], &BILLED);
+    let call_key = |c: &Value| match c.get("payment") {
+        Some(_) => text(c, &["reason", "payment", "claim"]),
+        None => text(c, &["reason", "bill"]),
+    };
+    let share_key = |n: &Value| text(n, &["event", "provider"]);
+    {
+        let (was, is) = (by_id(&then.bills["bills"]), by_id(&after.bills["bills"]));
+        let gone = |id: &str, _: &Value| bill_gone(id, &after.bills);
+        why(
+            &mut bills,
+            &was,
+            &is,
+            &BILL_RULES,
+            &BILLED,
+            gone,
+            "bills",
+            &mut amounts,
+        );
+    }
+    let mut worth_a_call = lists(
+        &then.bills["worth_a_call"],
+        &after.bills["worth_a_call"],
+        // A bill's call is of its bill; a payment's, of its payment and
+        // claim, since one payment can be worth several calls.
+        |c| (call_key(c), amounts_of(c, &ASKED)),
+    );
+    {
+        let was = by_key(&then.bills["worth_a_call"], call_key);
+        let is = by_key(&after.bills["worth_a_call"], call_key);
+        let gone = |_: &str, c: &Value| call_gone(c, &after.bills);
+        why(
+            &mut worth_a_call,
+            &was,
+            &is,
+            &ASKED,
+            &ASKED,
+            gone,
+            "worth_a_call",
+            &mut amounts,
+        );
+    }
+    let mut not_billed = lists(&then.bills["not_billed"], &after.bills["not_billed"], |n| {
+        (share_key(n), amounts_of(n, &SHARE))
+    });
+    {
+        let was = by_key(&then.bills["not_billed"], share_key);
+        let is = by_key(&after.bills["not_billed"], share_key);
+        let gone = |_: &str, n: &Value| share_gone(n, &after.bills, &after.events);
+        why(
+            &mut not_billed,
+            &was,
+            &is,
+            &SHARE,
+            &SHARE,
+            gone,
+            "not_billed",
+            &mut amounts,
+        );
+    }
     Changes {
         against: before.medrec.clone(),
         stale: before.stale,
@@ -178,27 +254,14 @@ pub(crate) fn of(
         in_error: in_error(after),
         current: current(was, then, after, today),
         events: lists(&then.events["events"], &after.events["events"], |e| {
-            (text(e, &["id"]), amounts(&e["money"], &MONEY))
+            (text(e, &["id"]), amounts_of(&e["money"], &MONEY))
         }),
-        bills: maps(&then.bills["bills"], &after.bills["bills"], &BILLED),
-        worth_a_call: lists(
-            &then.bills["worth_a_call"],
-            &after.bills["worth_a_call"],
-            // A bill's call is of its bill; a payment's, of its payment and
-            // claim, since one payment can be worth several calls.
-            |c| {
-                let key = match c.get("payment") {
-                    Some(_) => text(c, &["reason", "payment", "claim"]),
-                    None => text(c, &["reason", "bill"]),
-                };
-                (key, amounts(c, &ASKED))
-            },
-        ),
-        not_billed: lists(&then.bills["not_billed"], &after.bills["not_billed"], |n| {
-            (text(n, &["event", "provider"]), amounts(n, &SHARE))
-        }),
+        bills,
+        worth_a_call,
+        not_billed,
         about_another: about::counted(p, now),
         papers: papers(was, now, &after.private),
+        amounts,
     }
 }
 
@@ -207,7 +270,7 @@ fn text(v: &Value, keys: &[&str]) -> String {
     of.collect::<Vec<_>>().join("|")
 }
 
-fn amounts(v: &Value, keys: &[&str]) -> Vec<Value> {
+fn amounts_of(v: &Value, keys: &[&str]) -> Vec<Value> {
     keys.iter().map(|k| v[*k].clone()).collect()
 }
 
@@ -222,7 +285,8 @@ fn lists(then: &Value, now: &Value, of: impl Fn(&Value) -> (String, Vec<Value>))
 fn maps(then: &Value, now: &Value, keys: &[&str]) -> Moved {
     let each = |v: &Value| -> BTreeMap<String, Vec<Value>> {
         let of = v.as_object().into_iter().flatten();
-        of.map(|(id, x)| (id.clone(), amounts(x, keys))).collect()
+        of.map(|(id, x)| (id.clone(), amounts_of(x, keys)))
+            .collect()
     };
     moved(&each(then), &each(now))
 }
@@ -236,6 +300,144 @@ fn moved(then: &BTreeMap<String, Vec<Value>>, now: &BTreeMap<String, Vec<Value>>
         added: without(now, then),
         removed: without(then, now),
         changed: now.iter().filter(changed).count(),
+        ..Moved::default()
+    }
+}
+
+/// The fields of a bill a rule sets, beside those that count as changed:
+/// the claim and event a payment or a bill is matched to (0.9.13, events
+/// together), an amount due inferred (0.9.13) and a conflict (0.9.13).
+const BILL_RULES: [&str; 10] = [
+    "amount_due",
+    "claim_you_owe",
+    "currency",
+    "left",
+    "paid_total",
+    "settled",
+    "claim",
+    "event",
+    "amount_due_from",
+    "conflict",
+];
+
+/// The money fields of a row, of those `fields`.
+fn money_of(v: &Value, fields: &[&str]) -> Value {
+    let of = fields.iter().filter(|f| MONEY_FIELDS.contains(f));
+    Value::Object(of.map(|f| (f.to_string(), v[*f].clone())).collect())
+}
+
+/// Which fields hold an amount or say whether it is settled.
+const MONEY_FIELDS: [&str; 10] = [
+    "amount_due",
+    "claim_you_owe",
+    "left",
+    "paid_total",
+    "settled",
+    "you_owe",
+    "asked",
+    "owed",
+    "currency",
+    "billed",
+];
+
+fn by_id(v: &Value) -> BTreeMap<String, &Value> {
+    let of = v.as_object().into_iter().flatten();
+    of.map(|(id, x)| (id.clone(), x)).collect()
+}
+
+fn by_key(v: &Value, key: impl Fn(&Value) -> String) -> BTreeMap<String, &Value> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|x| (key(x), x))
+        .collect()
+}
+
+/// Fill a list's `changed_by` and `removed_by`, and keep the amounts of
+/// what changed or went in `amounts` (with no id or name).
+#[allow(clippy::too_many_arguments)]
+fn why(
+    moved: &mut Moved,
+    was: &BTreeMap<String, &Value>,
+    is: &BTreeMap<String, &Value>,
+    fields: &[&str],
+    money: &[&str],
+    gone: impl Fn(&str, &Value) -> String,
+    list: &str,
+    amounts: &mut Vec<Value>,
+) {
+    for (k, then) in was {
+        let Some(now) = is.get(k) else {
+            let reason = gone(k, then);
+            *moved.removed_by.entry(reason.clone()).or_default() += 1;
+            amounts.push(serde_json::json!({
+                "list": list, "removed_by": reason, "before": money_of(then, money),
+            }));
+            continue;
+        };
+        let differ: Vec<&str> = fields
+            .iter()
+            .copied()
+            .filter(|f| then[*f] != now[*f])
+            .collect();
+        for f in &differ {
+            *moved.changed_by.entry(f.to_string()).or_default() += 1;
+        }
+        if !differ.is_empty() {
+            amounts.push(serde_json::json!({
+                "list": list, "changed_by": differ,
+                "before": money_of(then, money), "after": money_of(now, money),
+            }));
+        }
+    }
+}
+
+/// What became of a bill no longer listed: a paper now a statement of a
+/// source's bill, or gone.
+fn bill_gone(id: &str, now: &Value) -> String {
+    let of = now["bills"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values());
+    let mut papers = of.flat_map(|b| b["papers"].as_array().into_iter().flatten());
+    match papers.any(|p| p.as_str() == Some(id)) {
+        true => "statement_of_a_source_bill".into(),
+        false => "gone".into(),
+    }
+}
+
+/// What became of a call no longer worth making: its reason, and whether
+/// its bill is now settled or gone.
+fn call_gone(c: &Value, now: &Value) -> String {
+    let reason = c["reason"].as_str().unwrap_or("call");
+    let state = match c["bill"].as_str() {
+        None => "",
+        Some(b) => match &now["bills"][b] {
+            Value::Null => ": bill gone",
+            v if v["settled"] == true => ": bill settled",
+            _ => ": bill otherwise",
+        },
+    };
+    format!("{reason}{state}")
+}
+
+/// What became of a share no longer counted as not billed: a bill now asks
+/// for it, its event is gone, or it is paid or met.
+fn share_gone(n: &Value, now: &Value, events: &Value) -> String {
+    let Some(event) = n["event"].as_str() else {
+        return "met".into();
+    };
+    let mut bills = now["bills"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values());
+    if bills.any(|b| b["event"].as_str() == Some(event)) {
+        return "billed".into();
+    }
+    let mut there = events["events"].as_array().into_iter().flatten();
+    match there.any(|e| e["id"].as_str() == Some(event)) {
+        true => "paid_or_met".into(),
+        false => "event_gone".into(),
     }
 }
 
@@ -377,19 +579,82 @@ fn current(
         let open = of.filter(|r| !views::is_ended(r.status.as_deref()));
         open.map(|r| r.id.clone()).collect()
     };
+    let records: BTreeMap<&str, &Record> = was.records.iter().map(|r| (r.id.as_str(), r)).collect();
     standing::KINDS
         .iter()
         .map(|kind| {
-            let then = listed(then, kind).unwrap_or_else(|| by_status(kind));
-            let now = listed(now, kind).unwrap_or_default();
-            let moved = Moved {
-                added: now.difference(&then).count(),
-                removed: then.difference(&now).count(),
-                changed: 0,
+            let was_listed = listed(then, kind).unwrap_or_else(|| by_status(kind));
+            let is_listed = listed(now, kind).unwrap_or_default();
+            let mut moved = Moved {
+                added: is_listed.difference(&was_listed).count(),
+                removed: was_listed.difference(&is_listed).count(),
+                ..Moved::default()
             };
+            for id in was_listed.difference(&is_listed) {
+                let source = records.get(id.as_str()).map_or("unknown", |r| source_of(r));
+                let why = left_current(now.standing.as_ref(), id, today);
+                *moved
+                    .removed_by
+                    .entry(format!("{source}: {why}"))
+                    .or_default() += 1;
+            }
             (*kind, moved)
         })
         .collect()
+}
+
+/// The CLI that gave a record first, else the kind of its source: never a
+/// practice's name.
+fn source_of(r: &Record) -> &str {
+    let first = r.provenance.first().map(|p| &p.source);
+    first.map_or("unknown", |s| s.cli.as_deref().unwrap_or(&s.kind))
+}
+
+/// Why a record that was current is not now, by what its words say: a status
+/// that ends it (`status_<word>`), refuted, an abatement, a visit's
+/// diagnosis, entered in error, on hold, a draft, or ended by its date.
+fn left_current(now: Option<&Standings>, id: &str, today: &str) -> String {
+    let Some(s) = now else {
+        return "no_standing".into();
+    };
+    if s.in_error.values().any(|ids| ids.iter().any(|i| i == id)) {
+        return "in_error".into();
+    }
+    let Some(r) = s.records.get(id) else {
+        return "gone".into();
+    };
+    // A status as a word alone: a source's own text is never counted by.
+    let word = |w: &str| -> String {
+        let w = w.to_ascii_lowercase();
+        match w.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && !w.is_empty() {
+            true => w,
+            false => "other".into(),
+        }
+    };
+    let said = |is: &Is| r.words.iter().find(|w| &w.is == is);
+    match r.is {
+        Is::Current => match r.until.as_deref() {
+            Some(u) if u < today => "ended_by_date".into(),
+            _ => "current_not_listed".into(),
+        },
+        Is::OnHold => "on_hold".into(),
+        Is::Draft => "draft".into(),
+        Is::Visit => "visit_diagnosis".into(),
+        Is::Error => "in_error".into(),
+        Is::Refuted => match said(&Is::Refuted).and_then(|w| w.verification.as_deref()) {
+            Some(v) if word(v) == "refuted" => "verification_refuted".into(),
+            _ => "status_refuted".into(),
+        },
+        Is::Ended => match said(&Is::Ended) {
+            Some(w) => match (&w.status, &w.abatement, &w.end) {
+                (Some(st), _, _) => format!("status_{}", word(st)),
+                (None, Some(_), _) => "abatement".into(),
+                (None, None, Some(_)) => "ended_by_date".into(),
+                _ => "ended".into(),
+            },
+            None => "ended".into(),
+        },
+    }
 }
 
 fn papers(was: &PersonIndex, now: &PersonIndex, private: &Value) -> Papers {
@@ -464,7 +729,14 @@ impl Changes {
             ];
             let each = each.iter().filter(|(n, _)| *n > 0);
             let each: Vec<String> = each.map(|(n, how)| format!("{n} {how}")).collect();
-            (!each.is_empty()).then(|| each.join(", "))
+            let mut line = vec![each.join(", ")];
+            for (of, by) in [("fewer", &m.removed_by), ("otherwise", &m.changed_by)] {
+                let why: Vec<String> = by.iter().map(|(k, n)| format!("{n} {k}")).collect();
+                if !why.is_empty() {
+                    line.push(format!("{of} by {}", why.join(", ")));
+                }
+            }
+            (!each.is_empty()).then(|| line.join("; "))
         };
         let p = &self.private;
         let (about, papers) = (&self.about_another, &self.papers);
@@ -698,8 +970,25 @@ mod tests {
             added: 1,
             removed: 1,
             changed: 1,
+            removed_by: Counts::from([("gone".into(), 1)]),
+            changed_by: Counts::from([("left".into(), 1)]),
         };
         assert_eq!(c.bills, one);
+        // Their amounts, apart from the counts, with no id.
+        assert_eq!(
+            c.amounts,
+            vec![
+                json!({"list": "bills", "changed_by": ["left"],
+                       "before": {"amount_due": "10.00", "left": "10.00", "claim_you_owe": null,
+                                  "paid_total": null, "settled": null, "currency": null},
+                       "after": {"amount_due": "10.00", "left": "4.00", "claim_you_owe": null,
+                                 "paid_total": null, "settled": null, "currency": null}}),
+                json!({"list": "bills", "removed_by": "gone",
+                       "before": {"amount_due": "5.00", "claim_you_owe": null, "left": null,
+                                  "paid_total": null, "settled": null, "currency": null}}),
+            ]
+        );
+        assert!(serde_json::to_value(&c).unwrap().get("amounts").is_none());
         assert_eq!((c.against.as_deref(), c.stale), (Some("0.9.5"), true));
         assert_eq!(c.events, Moved::default());
     }
@@ -743,6 +1032,153 @@ mod tests {
         };
         assert_eq!(on("2024-05-31"), (1, Some(2)));
         assert_eq!(on("2024-06-02"), (0, Some(2)));
+    }
+
+    /// A record no longer current is counted by its source and by what its
+    /// words say.
+    #[test]
+    fn what_leaves_a_current_list_is_counted_by_why() {
+        let condition = |id: &str| {
+            json!({"id": id, "kind": "condition", "key": id, "display": "Example",
+                   "status": "active", "fields": {},
+                   "provenance": [{"source": {"kind": "provider", "cli": "examplecli"},
+                                   "method": "fhir", "filed_at": "2024-01-02T00:00:00Z", "filed_by": "medrec 0.9.5"}]})
+        };
+        let was = index(json!([
+            condition("r_visit"),
+            condition("r_resolved"),
+            condition("r_refuted"),
+            condition("r_abated"),
+            condition("r_error"),
+            condition("r_gone")
+        ]));
+        let said = |is: Is, status: Option<&str>, verification: Option<&str>, abatement: bool| {
+            crate::standing::Said {
+                source: 0,
+                read: None,
+                is,
+                status: status.map(str::to_string),
+                verification: verification.map(str::to_string),
+                abatement: abatement.then(|| "2024-03-01".to_string()),
+                end: None,
+                end_of: None,
+            }
+        };
+        let standing = |is: Is, word: crate::standing::Said| Standing {
+            kind: "condition".into(),
+            is,
+            line: "~example".into(),
+            until: None,
+            until_of: None,
+            differs: false,
+            differs_after: None,
+            filled: Vec::new(),
+            words: vec![word],
+            unheard: Vec::new(),
+        };
+        let records = BTreeMap::from([
+            (
+                "r_visit".into(),
+                standing(Is::Visit, said(Is::Visit, Some("active"), None, false)),
+            ),
+            (
+                "r_resolved".into(),
+                standing(Is::Ended, said(Is::Ended, Some("resolved"), None, false)),
+            ),
+            (
+                "r_refuted".into(),
+                standing(
+                    Is::Refuted,
+                    said(Is::Refuted, Some("active"), Some("refuted"), false),
+                ),
+            ),
+            (
+                "r_abated".into(),
+                standing(Is::Ended, said(Is::Ended, None, None, true)),
+            ),
+        ]);
+        let after = Views {
+            standing: Some(Standings {
+                schema: "medrec-standing/v1".into(),
+                person: PID.into(),
+                sources: vec![Some("Example Clinic".into())],
+                order: BTreeMap::new(),
+                records,
+                in_error: BTreeMap::from([("condition".into(), vec!["r_error".to_string()])]),
+                no_problem_list: Vec::new(),
+            }),
+            ..Views::default()
+        };
+        let c = of(
+            &person(),
+            &was,
+            &was,
+            &Before::default(),
+            &after,
+            "2024-06-01",
+        );
+        let why = &c.current["condition"].removed_by;
+        assert_eq!(
+            why,
+            &Counts::from([
+                ("examplecli: abatement".into(), 1),
+                ("examplecli: gone".into(), 1),
+                ("examplecli: in_error".into(), 1),
+                ("examplecli: status_resolved".into(), 1),
+                ("examplecli: verification_refuted".into(), 1),
+                ("examplecli: visit_diagnosis".into(), 1),
+            ])
+        );
+        // A source's name is never among them.
+        assert!(!serde_json::to_string(&c)
+            .unwrap()
+            .contains("Example Clinic"));
+        assert!(c
+            .lines()
+            .iter()
+            .any(|l| l.contains("fewer by 1 examplecli: abatement")));
+    }
+
+    /// A call or a share no longer listed is counted by what became of it.
+    #[test]
+    fn a_call_or_share_that_goes_is_counted_by_what_became_of_it() {
+        let mut then = views(json!({}));
+        then.bills = json!({
+            "bills": {"d_one": {"amount_due": "10.00", "settled": false}},
+            "worth_a_call": [{"reason": "paid_more", "bill": "d_one", "asked": "10.00"}],
+            "not_billed": [
+                {"event": "e_billed", "provider": "Example Clinic", "you_owe": "20.00"},
+                {"event": "e_gone", "provider": "Example Clinic", "you_owe": "5.00"},
+            ]
+        });
+        let mut after = views(json!({}));
+        after.bills = json!({
+            "bills": {"d_one": {"amount_due": "10.00", "settled": true},
+                      "d_two": {"amount_due": "20.00", "event": "e_billed"}},
+            "worth_a_call": [], "not_billed": []
+        });
+        after.events = json!({"events": [{"id": "e_billed"}]});
+        let before = Before {
+            medrec: Some("0.9.5".into()),
+            stale: false,
+            views: then,
+        };
+        let idx = index(json!([]));
+        let c = of(&person(), &idx, &idx, &before, &after, "2024-06-01");
+        assert_eq!(
+            c.worth_a_call.removed_by,
+            Counts::from([("paid_more: bill settled".into(), 1)])
+        );
+        assert_eq!(
+            c.not_billed.removed_by,
+            Counts::from([("billed".into(), 1), ("event_gone".into(), 1)])
+        );
+        assert_eq!(c.bills.changed_by, Counts::from([("settled".into(), 1)]));
+        let text = serde_json::to_string(&c).unwrap();
+        assert!(
+            !text.contains("Example Clinic") && !text.contains("20.00"),
+            "{text}"
+        );
     }
 
     #[test]

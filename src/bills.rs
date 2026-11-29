@@ -902,6 +902,8 @@ struct SourceBill<'a> {
     org: &'a str,
     owed: Option<(i128, String)>,
     patient_paid: Option<(i128, String)>,
+    /// The patient's share it gives, before any payment.
+    patient_responsibility: Option<(i128, String)>,
     start: Option<i64>,
     cancelled: bool,
     settled: bool,
@@ -1020,6 +1022,7 @@ fn from_records(
                     .and_then(Value::as_str)
                     .unwrap_or(""),
                 patient_paid: amount_field(r.fields.get("patient_paid")),
+                patient_responsibility: amount_field(r.fields.get("patient_responsibility")),
                 start,
                 cancelled: gone(r),
                 settled: r.status.as_deref() == Some("balanced")
@@ -1348,7 +1351,15 @@ fn from_records(
             .filter(|(_, c)| *c == currency)
             .map(|(u, _)| *u);
         let claim_owed = claim.and_then(owed);
-        let reason = match (due, claim_owed) {
+        // What it asks in all, beside the claim's share: `owed` is net of the
+        // payments the source knows, so they are added back, unless it gives
+        // the patient's share itself.
+        let in_currency = |a: &Option<(i128, String)>| {
+            a.as_ref().filter(|(_, c)| *c == currency).map(|(u, _)| *u)
+        };
+        let asked = in_currency(&b.patient_responsibility)
+            .or_else(|| due.map(|d| d + in_currency(&b.patient_paid).unwrap_or(paid_u)));
+        let reason = match (asked, claim_owed) {
             (Some(d), Some(o)) if d > o => Some("asks_more"),
             (Some(d), Some(o)) if 0 < d && d < o => Some("asks_less"),
             _ => None,
@@ -1359,7 +1370,7 @@ fn from_records(
                 "bill": r.id,
                 "claim": claim.and_then(|c| s(c, "record")),
                 "event": event.and_then(|i| s(evs[i], "id")),
-                "asked": due.map(money),
+                "asked": asked.map(money),
                 "owed": claim_owed.map(money),
                 "currency": currency,
             }));
@@ -1772,6 +1783,24 @@ mod tests {
         }
         let talk = row(&v, "payments", "record", "r_talkpayaaaaaaaaaaaaa");
         assert_eq!(talk["applied"].as_array().unwrap().len(), 2);
+
+        // A bill part paid owes the rest of its share: what it asks in all is
+        // what it owes and what was paid on it, so it asks no less.
+        let eye = bill(&v, "r_eyebillaaaaaaaaaaaaa");
+        assert_eq!(
+            (
+                &eye["amount_due"],
+                &eye["paid_total"],
+                &eye["claim_you_owe"]
+            ),
+            (&json!("10.00"), &json!("20.00"), &json!("30.00")),
+            "{eye}"
+        );
+        let calls = v["worth_a_call"].as_array().unwrap();
+        assert!(
+            !calls.iter().any(|c| c["bill"] == "r_eyebillaaaaaaaaaaaaa"),
+            "{v}"
+        );
     }
 
     /// A part payment of a visit with a claim of no share still counts

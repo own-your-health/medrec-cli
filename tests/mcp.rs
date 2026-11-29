@@ -5143,12 +5143,14 @@ fn a_dry_run_counts_what_would_be_current_and_about_another() {
     }
     view_before(&e, &alex, "standing.json", |_| false);
     let v = changes_of(&e, &alex);
-    let moved =
-        |added: u64, removed: u64| json!({"added": added, "removed": removed, "changed": 0});
+    let moved = |added: u64, removed: u64, by: Value| json!({"added": added, "removed": removed, "changed": 0, "removed_by": by});
+    // Each by its source and what its words say (0.9.16).
     let want = json!({
-        "allergy": moved(2, 2),
-        "condition": moved(1, 6),
-        "medication": moved(1, 6),
+        "allergy": moved(2, 2, json!({"fakeprov: in_error": 1, "fakeprov: verification_refuted": 1})),
+        "condition": moved(1, 6, json!({"fakeprov: abatement": 1, "fakeprov: in_error": 1,
+            "fakeprov: verification_refuted": 1, "fakeprov: visit_diagnosis": 3})),
+        "medication": moved(1, 6, json!({"fakeprov: draft": 1, "fakeprov: ended_by_date": 3,
+            "fakeprov: on_hold": 1, "fakeprov: status_not-taken": 1})),
     });
     assert_eq!(v["current"], want);
     let want = json!({"allergy": 1, "condition": 1, "event": 1, "medication": 2, "result": 1});
@@ -5211,10 +5213,63 @@ fn a_dry_run_counts_the_money_that_would_move() {
     });
     let v = changes_of(&e, &alex);
     let moved = |added: u64, removed: u64, changed: u64| json!({"added": added, "removed": removed, "changed": changed});
-    assert_eq!(v["bills"], moved(0, 1, 1), "{v}");
-    assert_eq!(v["worth_a_call"], moved(1, 1, 0), "{v}");
-    assert_eq!(v["not_billed"], moved(0, 0, 1), "{v}");
+    let counts = |m: &Value| {
+        moved(
+            m["added"].as_u64().unwrap(),
+            m["removed"].as_u64().unwrap(),
+            m["changed"].as_u64().unwrap(),
+        )
+    };
+    assert_eq!(counts(&v["bills"]), moved(0, 1, 1), "{v}");
+    assert_eq!(counts(&v["worth_a_call"]), moved(1, 1, 0), "{v}");
+    assert_eq!(counts(&v["not_billed"]), moved(0, 0, 1), "{v}");
     assert_eq!(v["events"], moved(0, 1, 1), "{v}");
+    // What became of each, and which fields moved (0.9.16).
+    assert_eq!(v["bills"]["removed_by"], json!({"gone": 1}));
+    assert_eq!(v["bills"]["changed_by"], json!({"left": 1}));
+    assert_eq!(
+        v["worth_a_call"]["removed_by"],
+        json!({"asks_more: bill otherwise": 1})
+    );
+    assert_eq!(v["not_billed"]["changed_by"], json!({"you_owe": 1}));
+
+    // The amounts go only to a new file of the owner's alone.
+    use std::os::unix::fs::PermissionsExt;
+    let to = e.root.join("amounts.json");
+    let to_s = to.to_str().unwrap();
+    e.ok(&["reindex", "--dry-run", "--amounts-to", to_s]);
+    assert_eq!(
+        std::fs::metadata(&to).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let a: Value = serde_json::from_slice(&std::fs::read(&to).unwrap()).unwrap();
+    assert_eq!(a["schema"], "medrec-dry-run-amounts/v1");
+    let rows: Vec<&Value> = a["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|p| p["amounts"].as_array().unwrap())
+        .collect();
+    assert!(
+        rows.iter().any(|r| r["list"] == "bills"
+            && r["changed_by"] == json!(["left"])
+            && r["before"]["left"] == "10.00"),
+        "{a}"
+    );
+    let text = String::from_utf8(std::fs::read(&to).unwrap()).unwrap();
+    assert!(
+        !text.contains("\"d_") && !text.contains("\"e_") && !text.contains("Alex"),
+        "{text}"
+    );
+    // Never over a file that is there, and never without --dry-run.
+    let out = e.run(&["reindex", "--dry-run", "--amounts-to", to_s]);
+    assert_eq!(out.status.code(), Some(2));
+    let out = e.run(&[
+        "reindex",
+        "--amounts-to",
+        e.root.join("other.json").to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&e.root);
 }
 

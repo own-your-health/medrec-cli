@@ -902,9 +902,19 @@ or id of an item, and names no kind of questionnaire that there is one of.
   | `private.given` | by kind, items that are private only by what a source gave |
   | `private.parts` | by kind, open items with a private part |
   | `in_error` | by kind, what is entered in error |
-  | `current` | of conditions, allergies and medicines, the records that a list of current ones has: `added` and `removed`. Those of a medrec before 0.9.9 are by `status` |
+  | `current` | of conditions, allergies and medicines, the records that a list of current ones has: `added` and `removed`. Those of a medrec before 0.9.9 are by `status`. `removed_by` (0.9.16 and later) counts the removed by `<source>: <reason>`: `<source>` is the CLI that gave the record first, else its source's kind (never a practice's name), and `<reason>` what its words say now: `status_<word>` (the status word that ends it, `status_other` for one that is not a plain word), `verification_refuted`, `status_refuted`, `abatement` (no status and an end date), `visit_diagnosis` (a visit's diagnosis no problem list has), `in_error`, `on_hold`, `draft`, `ended_by_date`, `ended`, `gone` (no longer a record) or `current_not_listed` |
   | `events` | `added`, `removed`, and `changed`, those with other money |
-  | `bills`, `worth_a_call`, `not_billed` | of the lists of `bills.json`, `added`, `removed`, and `changed`, those with other amounts |
+  | `bills`, `worth_a_call`, `not_billed` | of the lists of `bills.json`, `added`, `removed`, and `changed`, those with other amounts. `changed_by` (0.9.16 and later) counts, by field, the rows of both whose field differs: of `bills` its amounts and `settled`, and the fields a rule sets, `claim` and `event` (what a payment or the bill is matched to: 0.9.13's payment that picks a claim, `events together`), `amount_due_from` (an invoice's only amount) and `conflict`; of `worth_a_call` `asked`, `owed` and `currency`; of `not_billed` `you_owe`, `currency` and `paid_total`. `removed_by` counts what became of the removed: a bill `statement_of_a_source_bill` or `gone`; a call `<reason>`, with `: bill settled`, `: bill gone` or `: bill otherwise` when it named a bill; a share `billed` (a bill now has its event), `event_gone` or `paid_or_met` |
+
+With `--amounts-to <FILE>` (0.9.16 and later; `--dry-run` alone) a dry run also
+writes, to a new file readable by its owner alone (0600), the amounts of what would
+change or go in each person's `bills`, `worth_a_call` and `not_billed`:
+`{"schema": "medrec-dry-run-amounts/v1", "people": [{"person", "amounts"}]}`,
+`person` being their place in `household.json` (1 for the first), and each of
+`amounts` `{list, changed_by, before, after}` or `{list, removed_by, before}`, with
+the row's amounts and `settled` and no name, date or id. A file that is there, or a
+directory that is not, is refused (exit 2) before the folder is opened. The counts
+never hold an amount.
   | `about_another` | what is about somebody else: results and reports by what their source says (`said`), by the person's age (`by_age`) and by what they list alone (`listing`, 0.9.10 and later), and `documents` |
   | `papers` | `filed_before`, papers filed by a medrec that did not keep every source of one, and `source_found`, those of them another source of which the raw files tell; and (0.9.12 and later) `fields`, the follow-ups and drugs papers' texts give, by field (`follow_up`, `drugs`), `fields_private_by_paper`, those of a private paper, and `fields_private_by_content`, those of an open paper private by what they say (Private parts) |
 
@@ -2631,8 +2641,11 @@ when they have no bills. It is made from the person's documents, their
   owes nothing. The
   household marks no payment on a source's bill or a statement it lists
   (`bills paid` refuses them), since the source would net it again; a
-  payment shows when the source gives it. `asks_more` and `asks_less` are as
-  for a paper bill.
+  payment shows when the source gives it. `asks_more` and `asks_less` compare
+  the claim's share with what the bill asks in all (0.9.16 and later): its
+  `patient_responsibility` when it gives one, else `amount_due` and what the
+  patient paid on it, its own `patient_paid` or else `paid_total`. In 0.9.15
+  they compared `amount_due` alone, so a bill part paid was `asks_less`.
 - **`marked_on_source`** (0.9.15 and later): each payment the household
   marked on a paper before it became a statement a source's bill lists, as
   the `paid` row it was, with `document` (the paper) and `bill` (the source's

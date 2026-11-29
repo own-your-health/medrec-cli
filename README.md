@@ -606,7 +606,10 @@ no source's word wins:
   record: its line says `not every source heard`. After upgrading to 0.9.9 run
   `medrec reindex`, which reads them from the raw files. `medrec reindex
   --dry-run` counts first what it and the new rules would change, for each person,
-  and writes nothing.
+  and writes nothing. From 0.9.16 it also counts why each record left a list of
+  current ones, by its source and what its words say, and which fields of a bill
+  changed; `--amounts-to <FILE>` writes the amounts of what moved to a new file
+  of the owner's alone.
 - A prescription whose end date has passed is not current: it follows the
   current ones with that date and any fill after it, as one on hold does. A
   fill is a fact and changes nothing. An allergy is never ended by a date.

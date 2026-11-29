@@ -352,6 +352,93 @@
     }
    ],
    "status": "active"
+  },
+  {
+   "id": "r_eyeclaimaaaaaaaaaaaa",
+   "kind": "claim",
+   "key": "claim|r_eyeclaimaaaaaaaaaaaa",
+   "date": "2024-07-09",
+   "display": "Claim",
+   "fields": {},
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ]
+  },
+  {
+   "id": "r_eyebillaaaaaaaaaaaaa",
+   "kind": "bill",
+   "key": "bill|eye|2024-07-09",
+   "date": "2024-07-09",
+   "display": "Example Bone Clinic",
+   "fields": {
+    "when": "2024-07-09",
+    "provider": "Example Eye Office",
+    "service_period": {
+     "start": "2024-07-09",
+     "end": "2024-07-09"
+    },
+    "owed": {
+     "amount": "10.00",
+     "currency": "USD"
+    }
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ],
+   "status": "issued",
+   "documents": []
+  },
+  {
+   "id": "r_eyepayaaaaaaaaaaaaaa",
+   "kind": "payment",
+   "key": "payment|eye|2024-07-20",
+   "date": "2024-07-20",
+   "display": "Example Bone Clinic",
+   "fields": {
+    "amount": {
+     "amount": "20.00",
+     "currency": "USD"
+    },
+    "provider": "Example Eye Office",
+    "detail": [
+     {
+      "request": "Invoice/eye-1",
+      "bill": "r_eyebillaaaaaaaaaaaaa",
+      "amount": {
+       "amount": "20.00",
+       "currency": "USD"
+      }
+     }
+    ]
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ],
+   "status": "active"
   }
  ],
  "events": {
@@ -478,6 +565,27 @@
       "rule": "C1",
       "provider": "Sample Chat Care",
       "you_owe": "15.00"
+     }
+    ]
+   },
+   {
+    "id": "e_eyeaaaaaaaaaaaaaaaaa",
+    "kind": "outpatient",
+    "start": "2024-07-09",
+    "end": "2024-07-09",
+    "place": "Example Eye Office",
+    "money": {
+     "currency": "USD",
+     "you_owe": "25.00"
+    },
+    "members": [
+     {
+      "record": "r_eyeclaimaaaaaaaaaaaa",
+      "kind": "claim",
+      "role": "facility",
+      "rule": "C1",
+      "provider": "Example Eye Office",
+      "you_owe": "30.00"
      }
     ]
    }

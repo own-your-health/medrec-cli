@@ -157,7 +157,9 @@ real record, document, study or provider response.
   records, claims, events and one paper, for the rules of a source's own
   bills: a bill whose statement is its paper, paid by the one payment it
   equals; a payment of two visits, one of them in part; a desk payment; a
-  subscription for a month and a claim within it; a charge and its refund.
+  subscription for a month and a claim within it; a charge and its refund;
+  and a bill part paid by a payment that names it, owing the rest of its
+  claim's share.
 - `events/` holds invented people's indexes and texts for the event rules:
   `parent` and `child` (claims, portal records and papers, with each of the
   contract's kinds and rules), with `make.py`, `portal` (portal records with
