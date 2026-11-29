@@ -433,6 +433,18 @@ fn hh_exit(code: Option<i32>, stdout: &[u8]) -> CliError {
         (Some(1), Some("no_such_household" | "not_joined")) => CliError::NotFound(format!(
             "{what}: no such household for this sign-in; check --household"
         )),
+        (Some(1), Some("no_household")) => CliError::NotFound(format!(
+            "{what}: this sign-in is in no household"
+        )),
+        (Some(1), Some("same_name")) => CliError::Usage(format!(
+            "{what}: two households have that name; give --household its id"
+        )),
+        (Some(1), Some("invalid_arguments")) => CliError::Usage(format!(
+            "{what} refused the days or household it was asked for"
+        )),
+        (Some(1), Some("unavailable")) => CliError::Upstream(format!(
+            "{what}: Spending is not answering; try again later"
+        )),
         (Some(1), Some("tool_missing")) | (Some(2), _) => CliError::Usage(format!(
             "{what}: this hh does not have the command; update hh"
         )),

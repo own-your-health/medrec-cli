@@ -601,8 +601,9 @@ dry run of counts unless `--write`, which keeps each person's charges in
 their `marks.json`: those of the days it read are replaced, and those of
 other days stay. `hh`'s output is never shown. When it fails, medrec reads only
 its `error` code and says it as its own exit: 3 for no sign-in (`hh login`)
-or a role Spending refuses, 4 for no such household, 2 for an `hh` without
-the command, and 5 for any other refusal or failure; each call has the
+or a role Spending refuses, 4 for no such household (or none at all), 2 for
+an `hh` without the command, a household name two share, or days hh refuses,
+and 5 for Spending not answering or any other refusal or failure; each call has the
 import timeout (`import_timeout_secs`). `--transactions FILE` reads a saved
 answer of Spending's in place of `hh`. `bills list` shows each charge and
 what it paid.

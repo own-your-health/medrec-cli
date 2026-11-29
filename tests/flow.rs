@@ -5279,6 +5279,10 @@ esac"#,
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     assert!(text.contains("hh login"), "{text}");
     assert!(!text.contains("private"), "{text}");
+    script(r#"echo '{"ok":false,"error":"no_household","text":"private"}'; exit 1"#);
+    assert_eq!(via_hh(&[]).status.code(), Some(4));
+    script(r#"echo '{"ok":false,"error":"same_name"}'; exit 1"#);
+    assert_eq!(via_hh(&[]).status.code(), Some(2));
     script(r#"echo '{"ok":false,"text":"private"}'; exit 1"#);
     let out = via_hh(&[]);
     assert_eq!(out.status.code(), Some(5));
