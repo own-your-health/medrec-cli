@@ -1721,11 +1721,38 @@ pub fn into_events(
             .flatten()
             .filter_map(Value::as_str)
         {
-            if decided.contains(d) {
+            // The member that is the paper or holds it as a copy: one a
+            // household decision placed, or that names any of its papers,
+            // stays where the decisions put it.
+            let holder = evs
+                .iter()
+                .flat_map(|ev| ev["members"].as_array().into_iter().flatten())
+                .find(|m| is(m, "document", d));
+            let held = holder.is_some_and(|m| {
+                s(m, "rule") == Some("household")
+                    || s(m, "document").is_some_and(|x| decided.contains(x))
+                    || m["copies"].as_array().is_some_and(|c| {
+                        c.iter()
+                            .filter_map(Value::as_str)
+                            .any(|x| decided.contains(x))
+                    })
+            });
+            if decided.contains(d) || held {
                 continue;
             }
             listed.push(d.to_string());
-            if i.is_some_and(|i| has(&evs[i], "document", d)) {
+            if let Some(i) = i.filter(|&i| has(&evs[i], "document", d)) {
+                // Already in the bill's event, by its date: it is the bill's
+                // paper, cancelled when the bill is.
+                if cancelled {
+                    if let Some(m) = evs[i]["members"]
+                        .as_array_mut()
+                        .and_then(|ms| ms.iter_mut().find(|m| is(m, "document", d)))
+                    {
+                        mark(m);
+                    }
+                }
+                touched.insert(i);
                 continue;
             }
             let mut paper = None;
@@ -1751,6 +1778,20 @@ pub fn into_events(
             touched.insert(i);
         }
         if let Some(i) = i {
+            // A decision from before 0.9.17 that put the bill elsewhere: it
+            // is where its row places it, and in no other event.
+            for (j, ev) in evs.iter_mut().enumerate() {
+                if j == i {
+                    continue;
+                }
+                if let Some(ms) = ev.get_mut("members").and_then(Value::as_array_mut) {
+                    let before = ms.len();
+                    ms.retain(|m| s(m, "record") != Some(id));
+                    if ms.len() != before {
+                        touched.insert(j);
+                    }
+                }
+            }
             if !has(&evs[i], "record", id) {
                 let mut m = labelled(
                     json!({"record": id, "kind": "bill", "role": "bill", "rule": "B1", "confidence": conf}),
@@ -1778,6 +1819,21 @@ pub fn into_events(
                 None
             };
             these.extend(i);
+        }
+        // As a bill: a decision elsewhere gives way to where it paid.
+        if !these.is_empty() {
+            for (j, ev) in evs.iter_mut().enumerate() {
+                if these.contains(&j) {
+                    continue;
+                }
+                if let Some(ms) = ev.get_mut("members").and_then(Value::as_array_mut) {
+                    let before = ms.len();
+                    ms.retain(|m| s(m, "record") != Some(id));
+                    if ms.len() != before {
+                        touched.insert(j);
+                    }
+                }
+            }
         }
         for i in these {
             if has(&evs[i], "record", id) {
@@ -2018,6 +2074,54 @@ mod tests {
             wanted("2024-10-01"),
             "a cancelled bill is no bill"
         );
+
+        // A cancelled bill's paper its date put in the bill's event already
+        // is cancelled too; a scan a decision placed keeps the source's copy
+        // folded into it; a bill an older decision put elsewhere leaves.
+        let mut events = json!({"events": [
+            ev("e_firstaaaaaaaaaaaaaaa", "2024-09-03",
+               json!([claim("r_firstclaimaaaaaaaaaa"),
+                      {"document": "d_statementaaaaaaaaaaa", "kind": "bill", "role": "paper", "rule": "D2", "confidence": "sure"}]),
+               json!([])),
+            ev("e_secondaaaaaaaaaaaaaa", "2024-09-17",
+               json!([claim("r_secondclaimaaaaaaaaa"),
+                      {"document": "d_scanaaaaaaaaaaaaaaaa", "kind": "bill", "role": "paper", "rule": "household", "confidence": "sure",
+                       "copies": ["d_sourcecopyaaaaaaaaaa"]},
+                      {"record": "r_livebillaaaaaaaaaaaa", "kind": "bill", "role": "bill", "rule": "household", "confidence": "sure"}]),
+               json!([])),
+            ev("e_thirdaaaaaaaaaaaaaaa", "2024-10-01", json!([claim("r_thirdclaimaaaaaaaaaa")]), wanted("2024-10-01")),
+        ]});
+        let bills = json!({
+            "bills": {
+                "r_cancelledaaaaaaaaaaa": {"event": "e_firstaaaaaaaaaaaaaaa", "status": "cancelled",
+                    "papers": ["d_statementaaaaaaaaaaa"]},
+                "r_livebillaaaaaaaaaaaa": {"event": "e_thirdaaaaaaaaaaaaaaa", "papers": ["d_sourcecopyaaaaaaaaaa"]},
+            },
+            "payments": [],
+        });
+        let decided: BTreeSet<String> = [
+            "d_scanaaaaaaaaaaaaaaaa".to_string(),
+            "r_secondclaimaaaaaaaaa".to_string(),
+        ]
+        .into();
+        into_events(&mut events, &bills, &index(), &decided);
+        let first = &events["events"][0];
+        assert_eq!(first["members"][1]["cancelled"], true, "{first}");
+        assert_eq!(first["expected"], wanted("2024-09-03"), "{first}");
+        let second = &events["events"][1];
+        assert_eq!(
+            ids(second),
+            ["r_secondclaimaaaaaaaaa", "d_scanaaaaaaaaaaaaaaaa"],
+            "{second}"
+        );
+        assert_eq!(second["members"][1]["rule"], "household");
+        let third = &events["events"][2];
+        assert_eq!(
+            ids(third),
+            ["r_thirdclaimaaaaaaaaaa", "r_livebillaaaaaaaaaaaa"],
+            "{third}"
+        );
+        assert!(third.get("expected").is_none(), "{third}");
     }
 
     use super::*;

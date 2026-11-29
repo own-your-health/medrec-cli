@@ -3600,11 +3600,11 @@ pub fn decide(
             .iter()
             .find(|r| r.id == id && matches!(r.kind.as_str(), "bill" | "payment"))
         {
-            return Err(Failed::Refused(CliError::Usage(format!(
+            return Err(Failed::FromSource(format!(
                 "{} is a source's {}: its event follows its bill (rules B1 and B3), not a decision; decide on its claim or paper instead",
                 crate::printable(id),
                 r.kind
-            ))));
+            )));
         }
         if !known {
             return Err(Failed::Refused(CliError::NotFound(format!(

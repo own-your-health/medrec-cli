@@ -551,7 +551,9 @@ medrec events undo <decision id>                        # the rules decide again
 
 `show` takes an event id (`e_…`), and `undo` a decision id (`o_…`), which
 `events decisions` lists. `apart` and `together` take two of a person's
-record (`r_…`) or document (`d_…`) ids, never an event id. An event's id
+record (`r_…`) or document (`d_…`) ids, never an event id. A source's bill or
+payment record is refused (exit 2): it is where its bill is, so decide on its
+claim or paper instead. An event's id
 comes from the claim or record that opened it, so it changes when that
 member leaves the event; a decision names members so that it survives
 every rebuild. They go to the person's
