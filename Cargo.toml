@@ -48,7 +48,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 regex = "1"
 # C-CDA documents: their XML, attributes and all.
-quick-xml = "0.37"
+quick-xml = "0.42"
 
 [dev-dependencies]
 # The fake Google Drive server the store tests run against; no network.

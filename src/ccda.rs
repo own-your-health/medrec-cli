@@ -13,8 +13,9 @@
 
 use std::collections::HashMap;
 
-use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::{BytesRef, BytesStart, Event};
+use quick_xml::{Reader, XmlVersion};
 use serde_json::{json, Map, Value};
 
 use crate::hash;
@@ -111,9 +112,8 @@ impl Node {
     }
 }
 
-fn local(name: &[u8]) -> String {
-    let s = String::from_utf8_lossy(name);
-    s.rsplit(':').next().unwrap_or_default().to_string()
+fn local(name: &str) -> String {
+    name.rsplit(':').next().unwrap_or_default().to_string()
 }
 
 fn element(e: &BytesStart) -> Node {
@@ -122,9 +122,12 @@ fn element(e: &BytesStart) -> Node {
         .flatten()
         .map(|a| {
             let v = a
-                .unescape_value()
+                // A declared entity stands for nothing, as in text.
+                .normalized_value_with(XmlVersion::Implicit1_0, 1, |e| {
+                    resolve_predefined_entity(e).or(Some(""))
+                })
                 .map(|v| v.into_owned())
-                .unwrap_or_else(|_| String::from_utf8_lossy(&a.value).into_owned());
+                .unwrap_or_else(|_| a.value.to_string());
             (local(a.key.as_ref()), v)
         })
         .collect();
@@ -133,6 +136,19 @@ fn element(e: &BytesStart) -> Node {
         attrs,
         ..Node::default()
     }
+}
+
+/// What a reference in text stands for: a character, or one of XML's own
+/// five entities. Any other entity, one a document declares, stands for
+/// nothing.
+fn reference(r: &BytesRef) -> String {
+    if let Ok(Some(c)) = r.resolve_char_ref() {
+        return c.to_string();
+    }
+    let name = r.xml10_content();
+    resolve_predefined_entity(&name)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The root element of `bytes`, when they are well formed XML. No entity a
@@ -172,16 +188,17 @@ pub fn parse(bytes: &[u8]) -> Option<Node> {
             }
             Event::Text(t) => {
                 if let Some(p) = stack.last_mut() {
-                    let s = t
-                        .unescape()
-                        .map(|s| s.into_owned())
-                        .unwrap_or_else(|_| String::from_utf8_lossy(&t).into_owned());
-                    p.push_text(&s);
+                    p.push_text(&t.xml10_content());
+                }
+            }
+            Event::GeneralRef(r) => {
+                if let Some(p) = stack.last_mut() {
+                    p.push_text(&reference(&r));
                 }
             }
             Event::CData(t) => {
                 if let Some(p) = stack.last_mut() {
-                    p.push_text(&String::from_utf8_lossy(&t));
+                    p.push_text(&t.xml10_content());
                 }
             }
             Event::Eof => return None,
@@ -1280,6 +1297,19 @@ mod tests {
             ids(resources("pat-0001", None, &rendered_again(ALIKE))),
             all
         );
+    }
+
+    /// XML's own entities and character references are read; an entity a
+    /// document declares is not, in text or in an attribute.
+    #[test]
+    fn only_xmls_own_entities_are_read() {
+        let doc = br#"<?xml version="1.0"?>
+<!DOCTYPE a [<!ENTITY big "EXPANDED">]>
+<a title="x &amp; y &#x41; &big;">one &lt;two&gt; &amp; &#65;&#x42; &quot;&apos; &big; end</a>"#;
+        let n = parse(doc).expect("well formed");
+        assert_eq!(n.words(), "one <two> & AB \"' end");
+        assert!(!n.attr("title").unwrap_or_default().contains("EXPANDED"));
+        assert!(n.attr("title").unwrap_or_default().starts_with("x & y A"));
     }
 
     #[test]
