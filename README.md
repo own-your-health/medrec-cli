@@ -264,6 +264,7 @@ any other CLI on that profile is added with `medrec config set providers
 | [`icanotes`](https://github.com/own-your-health/icanotes-cli) | ICANotes practices | Health records | An API key the practice's patient portal generates ([setup](https://github.com/own-your-health/icanotes-cli/blob/main/docs/registration.md)) |
 | [`uhc`](https://github.com/own-your-health/uhc-cli) | UnitedHealthcare | Coverage, claims, EOBs | None: a member site ([README](https://github.com/own-your-health/uhc-cli#readme)) |
 | [`caremark`](https://github.com/own-your-health/caremark-cli) | CVS Caremark | Prescription fills, pharmacy claims | None: a member site ([README](https://github.com/own-your-health/caremark-cli#readme)) |
+| [`walgreens`](https://github.com/own-your-health/walgreens-cli) | Walgreens pharmacy | Prescription fills and immunizations | None: a member site ([README](https://github.com/own-your-health/walgreens-cli#readme)) |
 | [`labcorp`](https://github.com/own-your-health/labcorp-cli) | Labcorp Patient | Lab results and report PDFs | None: a member site ([README](https://github.com/own-your-health/labcorp-cli#readme)) |
 | [`oneblood`](https://github.com/own-your-health/oneblood-cli) | OneBlood | A donor's blood type and readings | None: a member site ([README](https://github.com/own-your-health/oneblood-cli#readme)) |
 | [`fertemr`](https://github.com/own-your-health/fertemr-cli) | Fertility clinics on the FERT EMR | Results, visits, documents, messages | None: a member site ([README](https://github.com/own-your-health/fertemr-cli#readme)) |
@@ -425,7 +426,7 @@ due, it stops there.
 | Provider | Least time between imports | Default schedule |
 |---|---|---|
 | A developer app (`mychart`, `athena`, `kp`, `modmed`) or a portal key (`icanotes`) | 6 hours | daily |
-| A member site (`uhc`, `caremark`, `labcorp`, `oneblood`, `fertemr`, `salve`) or any other CLI | 24 hours | daily |
+| A member site (`uhc`, `caremark`, `labcorp`, `oneblood`, `fertemr`, `salve`, `walgreens`) or any other CLI | 24 hours | daily |
 
 `refresh add --every <DURATION>` sets the schedule, never below the least
 time; `--manual` imports only when asked. The interval is counted from the
@@ -441,7 +442,7 @@ passed. The skip says when the next load is allowed.
 
 A pass signs in and exports every source it runs before it files any of
 them, so the members on one short website session (`uhc`, `fertemr`,
-`caremark`, `oneblood`, `flywire`, `peryourhealth`: those whose
+`caremark`, `oneblood`, `flywire`, `peryourhealth`, `walgreens`: those whose
 `sign_in.renews` is false) are exported back to back while it is fresh. Each export waits in an owner-only file on this machine until it
 is filed.
 
