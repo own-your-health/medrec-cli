@@ -76,8 +76,9 @@ pub struct PassReport {
 pub struct KeptRow {
     pub source: String,
     pub cli: String,
-    /// `ok`, the sign-in state it found (`expired`, `signed_out`), `timeout`
-    /// or `failed`.
+    /// `ok`, the sign-in state it found (`expired`, `signed_out`),
+    /// `timeout`, `failed`, or `unsupported` (its CLI lists no
+    /// `auth-status-check`).
     pub outcome: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -467,7 +468,11 @@ fn keep_alive_due(
     {
         return false;
     }
-    if kept.is_some_and(|k| (1..KEEP_ALIVE_RETRIES).contains(&k.failures)) {
+    // A failed keepalive is tried again on the next pass, unless the
+    // provider has run since, which used the session itself.
+    if kept.is_some_and(|k| {
+        (1..KEEP_ALIVE_RETRIES).contains(&k.failures) && ran.is_none_or(|r| r < k.tried)
+    }) {
         return true;
     }
     let checked = e.sign_in.checked_at.as_deref().and_then(time::parse);
@@ -550,7 +555,7 @@ fn keep_alive(
         // Asked again a day later.
         row.outcome = "unsupported".into();
         row.error = Some(format!(
-            "`{}` {} lists no `{}`; its session is not kept",
+            "`{}` {} lists no `{}`, so its session is not kept; update it to a version that does",
             b.cli,
             provider.version.as_deref().unwrap_or("of unknown version"),
             import::AUTH_STATUS_CHECK
@@ -591,6 +596,18 @@ fn keep_alive(
                         e.sign_in.state = "unknown".into();
                         row.command = Some(command.clone());
                         wait_on_person(e, "keychain", &command);
+                        e.next_run_at = None;
+                        changed = true;
+                        None
+                    }
+                    signin::Read::Read {
+                        state, expires_at, ..
+                    } if !signin::usable(state) => {
+                        e.sign_in.state = state.into();
+                        e.sign_in.expires_at = expires_at;
+                        row.outcome = state.into();
+                        row.command = Some(command.clone());
+                        wait_on_person(e, "sign_in", &command);
                         e.next_run_at = None;
                         changed = true;
                         None
@@ -1623,12 +1640,19 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
         let in_household = source_of(id)
             .is_some_and(|s| s.cli.as_deref() == Some(b.cli.as_str()) && plain_cli(&b.cli));
         let ran = local.ran_at.get(id).copied();
+        // Due by now, after this pass's exports; its time is the pass's
+        // start, the earlier, so the next one comes no later.
+        let now = time::now();
         if mode == Mode::Scheduled
-            && !settling
-            && in_household
-            && keep_alive_due(e, local.kept_alive.get(id), ran, b, started, every)
+            && keep_alive_due(e, local.kept_alive.get(id), ran, b, now, every)
         {
-            kept_changed |= keep_alive(id, b, e, &mut local, &mut report, started);
+            if in_household && !settling {
+                kept_changed |= keep_alive(id, b, e, &mut local, &mut report, started);
+            } else {
+                // Not kept, nor read: counted as tried, so the next pass
+                // can be idle instead of coming back for it.
+                local.kept_alive.entry(id.clone()).or_default().tried = started;
+            }
         }
         if let Some(k) = local.kept_alive.get(id) {
             let later = |shown: &Option<String>, at: Option<i64>| {

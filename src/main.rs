@@ -3257,6 +3257,14 @@ fn refresh_cmd(cli: &Cli, a: &RefreshArgs, store: &ConfigStore) -> Result<(), Cl
                             "needs_person",
                         ],
                     );
+                    for e in &s.sources {
+                        if let Some(why) = &e.sign_in.keep_alive_error {
+                            println!(
+                                "{}: its session is not being kept signed in: {why}",
+                                e.source
+                            );
+                        }
+                    }
                 }
             }
             Ok(())

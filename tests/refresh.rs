@@ -1076,6 +1076,11 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
         st["sources"][0]["sign_in"]["keep_alive_error"].is_string(),
         "{st}"
     );
+    let (_, said) = e.code(&["refresh", "status"]);
+    assert!(
+        said.contains("its session is not being kept signed in"),
+        "{said}"
+    );
     assert!(
         st["sources"][0]["sign_in"]["needs_person"].is_null(),
         "{st}"
@@ -1135,8 +1140,33 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     idle(900);
     let v = e.ok_env(&["refresh", "--scheduled"], &keep);
     assert!(v.get("kept_alive").is_none(), "{v}");
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep);
+    assert_eq!(
+        v["status"], "idle",
+        "a source not kept keeps no pass from idling: {v}"
+    );
     assert_eq!(checks(), 8);
     std::fs::write(&hpath, &before).unwrap();
+
+    // The site gives no answer, and the local read says the session is
+    // gone: a sign-in is needed, not another try.
+    idle(900);
+    std::fs::write(e.root.join("provider/auth-state"), "expired").unwrap();
+    let slow_gone = [
+        ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
+        ("FAKEPROV_CHECK_CAP", "1"),
+        ("FAKEPROV_CHECK", "hang"),
+    ];
+    let v = e.ok_env(&["refresh", "--scheduled"], &slow_gone);
+    assert_eq!(v["kept_alive"][0]["outcome"], "expired", "{v}");
+    let st = e.json_at("_status/status.json");
+    assert_eq!(
+        st["sources"][0]["sign_in"]["needs_person"]["reason"], "sign_in",
+        "{st}"
+    );
+    let (code, v) = e.doc(&["refresh", "sign-in", &src], &[]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(checks(), 9);
 
     // The site refuses the session: the source waits on a person, the
     // status says so at once, and its site is read no more.
@@ -1163,7 +1193,7 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     let out = e.run_env(&["refresh", "--scheduled"], &refused);
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(!text.contains("keepalive"), "{text}");
-    assert_eq!(checks(), 9);
+    assert_eq!(checks(), 10);
 
     // Signed in again, a read whose local half waits on an approval too is
     // a Keychain wait, tried once.
@@ -1187,7 +1217,7 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     idle(900);
     let v = e.ok_env(&["refresh", "--scheduled"], &slow);
     assert!(v.get("kept_alive").is_none(), "{v}");
-    assert_eq!(checks(), 10);
+    assert_eq!(checks(), 11);
     let _ = std::fs::remove_dir_all(&e.root);
 }
 
