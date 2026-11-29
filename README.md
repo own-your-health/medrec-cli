@@ -594,7 +594,7 @@ today, and never writes there. It keeps the charges of the shops of each
 person's visits and counts what the bills would make of them: a charge pays
 the one visit of its shop whose share it equals, from the visit's day to 30
 days after, else the one claim it equals. A charge that fits more than one
-visit or claim is a conflict and pays none of them. A charge known only from a card alert is pending and
+visit or claim, or the visits of two people, is a conflict and pays none of them. A charge known only from a card alert is pending and
 pays nothing until a statement confirms it, and a refund cancels the charge
 it refunds. A source's own payment of the same amount comes first. It is a
 dry run of counts unless `--write`, which keeps each person's charges in

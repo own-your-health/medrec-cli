@@ -51,6 +51,10 @@ pub struct Charge {
     /// Known only from the card's alert email: never marks a visit paid.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
+    /// Of a shop and day another person's events fit too (0.9.20 and
+    /// later): whose visit it paid is not known, so it pays none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_person: bool,
 }
 
 impl Charge {
@@ -284,6 +288,7 @@ pub fn charges(txs: &[Transaction]) -> (Vec<Charge>, Cleaned, Vec<Transaction>) 
             },
             card_last4: c.last4.clone(),
             pending: c.pending,
+            other_person: false,
         })
         .collect();
     let mut out = out;
@@ -549,6 +554,8 @@ pub struct Matched {
     pub pending: usize,
     /// Fit more than one visit or claim, and pay none of them.
     pub conflict: usize,
+    /// Of those, the ones another person's events fit too.
+    pub other_person: usize,
     /// The same payment as one the source gives.
     pub same_as_payment: usize,
     /// Kept, and paid no visit.
@@ -571,6 +578,9 @@ pub fn matched(bills: &Value) -> Matched {
             m.same_as_payment += 1;
         } else if r["conflict"] == true {
             m.conflict += 1;
+            if r["other_person"] == true {
+                m.other_person += 1;
+            }
         } else if let Some(a) = applied {
             if a["pending"] == true {
                 m.pending += 1;
@@ -800,6 +810,7 @@ mod tests {
             },
             card_last4: None,
             pending: false,
+            other_person: false,
         };
         let before = [
             c("kept-cut", "2024-05-10"),
@@ -840,6 +851,7 @@ mod tests {
             },
             card_last4: None,
             pending: false,
+            other_person: false,
         };
         let kept = of_person(
             &[

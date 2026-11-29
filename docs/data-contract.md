@@ -2649,7 +2649,10 @@ when they have no bills. It is made from the person's documents, their
     period a subscription paid for, with `payment` and `claim`.
   - `card_conflict` (0.9.18 and later): a card charge that fits more than one
     visit, or more than one claim of a visit, with `card` and `events` (each
-    visit once); it pays none of them.
+    visit once); it pays none of them. One whose shop and day fit another
+    person's visits too (0.9.20 and later) has `other_person: true` and no
+    `events`: whose visit it paid is not known, and the other person's are
+    not named.
 
   `asked` is the bill's `amount_due` or the amount paid at the desk, and
   `owed` the claims' share. A source's bill's call (0.9.16 and later) also has
@@ -2765,6 +2768,11 @@ when they have no bills. It is made from the person's documents, their
     pays none: `conflict` is `true` and a
     `card_conflict` call is worth making;
   - with none, has no `applied`.
+
+  A charge the events of another person in the household fit too (0.9.20
+  and later; marks.json keeps it `other_person: true`) pays none either: its
+  row has `conflict` and `other_person` `true`. `medrec bills cards` counts
+  them per person in `other_person`, among `conflict`.
 
   One charge pays at most one visit. A charge `pending: true` that fits a
   visit has its `applied` entry `pending: true` too, and meets no claim until

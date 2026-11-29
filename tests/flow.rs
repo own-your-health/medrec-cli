@@ -5089,6 +5089,55 @@ fn init_refuses_to_adopt_a_folder_holding_a_views_folder() {
 /// shops of a person's visits, and writes them only with `--write`; a
 /// second write of the same read changes nothing. `hh` is a stand-in.
 #[test]
+fn a_charge_two_people_fit_pays_neither() {
+    let base = Env::new("cards-two");
+    setup(&base);
+    let e = provider_env(&base, &medrec::testdata::stream_with_payments());
+    for (who, patient) in [("Robin", "pat-0001"), ("Alex", "pat-0002")] {
+        // One synthetic stream for both: its birth date is Robin's.
+        e.ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            patient,
+            "--person",
+            who,
+            "--allow-birth-date-mismatch",
+        ]);
+    }
+    let page = serde_json::json!({"ok": true, "data": {
+    "schema": "huishouden.spending_transactions/1", "household": "h_example",
+    "from": "2026-03-01", "to": "2026-03-31", "clipped": false, "time_zone": "America/New_York",
+    "currency": "USD", "complete": true, "next": null, "count": 1, "url": "https://example.invalid",
+    "transactions": [{"id": "tx-visit", "date": "2026-03-06", "description": "Example Health",
+        "merchant": "Example Health", "amount": 99.0, "currency": "USD", "kind": "charge",
+        "card": "Example card", "last4": "0000", "source": "statement", "pending": false,
+        "category": "Medical", "counted": true, "url": "https://example.invalid"}]}});
+    let file = e.root.join("transactions.json");
+    std::fs::write(&file, page.to_string()).unwrap();
+    let out = e.ok(&[
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-01-01",
+        "--transactions",
+        file.to_str().unwrap(),
+    ]);
+    let robin = &out["people"][0];
+    assert_eq!(
+        (&robin["kept"], &robin["conflict"], &robin["other_person"]),
+        (&1.into(), &1.into(), &1.into()),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+#[test]
 fn card_charges_are_counted_then_kept_on_write() {
     let base = Env::new("cards");
     setup(&base);

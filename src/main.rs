@@ -1878,6 +1878,20 @@ fn bills_cards(
     let h = f.household()?;
     let selected = medrec::people::selected(&h, person)?;
     let (mut charges, cleaned, lone_refunds) = cards::charges(&read.transactions);
+    // A charge the events of two people fit pays neither: which person's
+    // visit it was is not known. Every person counts, selected or not.
+    {
+        let mut fits: std::collections::BTreeMap<String, usize> = Default::default();
+        for p in &h.people {
+            let events = medrec::events::of_person(&f, &h, p)?;
+            for c in cards::of_person(&charges, &events) {
+                *fits.entry(c.transaction).or_default() += 1;
+            }
+        }
+        for c in &mut charges {
+            c.other_person = fits.get(&c.transaction).is_some_and(|n| *n > 1);
+        }
+    }
     // The refunds a write applied already, for anyone in the household.
     let mut applied: std::collections::BTreeSet<String> = Default::default();
     for p in &h.people {

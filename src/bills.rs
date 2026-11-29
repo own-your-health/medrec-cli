@@ -1387,6 +1387,20 @@ fn from_records(
         // What it equals: a visit's whole share, else one claim's share; two
         // of either and it pays neither.
         let chosen: Chosen = match (by_share.as_slice(), by_claim.as_slice()) {
+            // Another person's visit fits it too: it is said, naming nobody.
+            _ if c.other_person => {
+                calls.push(json!({
+                    "reason": "card_conflict",
+                    "card": cid,
+                    "events": [],
+                    "other_person": true,
+                    "asked": money(paid.0),
+                    "currency": paid.1,
+                }));
+                row["conflict"] = json!(true);
+                row["other_person"] = json!(true);
+                None
+            }
             ([(i, these)], _) => Some((*i, these.clone(), "share")),
             ([], [(i, m)]) => Some((*i, vec![*m], "claim")),
             ([], []) => None,
@@ -2197,6 +2211,57 @@ fn settle_bill(ev: &mut Value) {
 #[cfg(test)]
 mod tests {
 
+    /// A charge another person's visit fits too pays neither: it is a
+    /// conflict that names no event, so nothing of the other is told.
+    #[test]
+    fn a_charge_two_people_fit_pays_neither() {
+        let clinic = "Example Valley Clinic";
+        let events = json!({"events": [{"id": "e_oneaaaaaaaaaaaaaaaaa", "kind": "office",
+            "start": "2024-05-06", "end": "2024-05-06", "place": clinic, "confidence": "sure",
+            "status": "complete", "money": {"currency": "USD"},
+            "members": [{"record": "r_oneclaimaaaaaaaaaaaa", "kind": "claim", "role": "office",
+                "rule": "C1", "confidence": "sure", "provider": clinic, "you_owe": "25.00"}]}]});
+        let card = crate::cards::Charge {
+            transaction: "tx-shared".into(),
+            merchant: clinic.into(),
+            date: "2024-05-08".into(),
+            amount: Amount {
+                amount: "25.00".into(),
+                currency: "USD".into(),
+            },
+            card_last4: None,
+            pending: false,
+            other_person: true,
+        };
+        let v = build_with_cards(
+            &person(),
+            &PersonIndex::new("p_test"),
+            &PersonText::new("p_test"),
+            &events,
+            &[],
+            std::slice::from_ref(&card),
+        );
+        let row = &v["cards"][0];
+        assert_eq!(
+            (&row["conflict"], &row["other_person"]),
+            (&json!(true), &json!(true)),
+            "{v}"
+        );
+        assert!(row.get("applied").is_none(), "{v}");
+        let call = v["worth_a_call"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["reason"] == "card_conflict")
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(
+            (&call["events"], &call["other_person"]),
+            (&json!([]), &json!(true))
+        );
+        let m = crate::cards::matched(&v);
+        assert_eq!((m.conflict, m.other_person), (1, 1));
+    }
+
     /// A card charge pays the visit of its shop whose share it equals, from
     /// the visit's day to 30 days after; else the one claim it equals, the
     /// rest still owed. Two visits it fits are a conflict, a pending one is
@@ -2232,6 +2297,7 @@ mod tests {
                 },
                 card_last4: Some("0000".into()),
                 pending,
+                other_person: false,
             };
         let cards = [
             charge("tx-one", clinic, "2024-05-08", "25.00", false),
@@ -2314,6 +2380,7 @@ mod tests {
                 partial: 1,
                 pending: 1,
                 conflict: 1,
+                other_person: 0,
                 same_as_payment: 0,
                 unmatched: 3,
                 claims_met: 2,
@@ -2848,6 +2915,7 @@ mod tests {
             },
             card_last4: None,
             pending: false,
+            other_person: false,
         };
         let w = build_with_cards(
             &person(),
