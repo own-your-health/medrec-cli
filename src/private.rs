@@ -462,14 +462,21 @@ pub(crate) fn place_area(text: &str) -> Option<&'static str> {
 
 /// The portals whose records are all of one area: a behavioral health
 /// record system, a fertility clinic's.
+/// The area of a source whose records and papers are all of one: a
+/// behavioral health record system, or a fertility clinic's or embryo
+/// bank's. A cord blood bank's are of none (a birth is none).
+fn cli_area(cli: Option<&str>) -> Option<&'static str> {
+    match cli? {
+        "icanotes" => Some(MENTAL_HEALTH),
+        "fertemr" | "artemis" | "salve" | "embryooptions" => Some(REPRODUCTIVE),
+        _ => None,
+    }
+}
+
 fn source_area(r: &Record) -> Option<&'static str> {
     r.provenance
         .iter()
-        .find_map(|p| match p.source.cli.as_deref() {
-            Some("icanotes") => Some(MENTAL_HEALTH),
-            Some("fertemr") => Some(REPRODUCTIVE),
-            _ => None,
-        })
+        .find_map(|p| cli_area(p.source.cli.as_deref()))
 }
 
 fn field<'a>(r: &'a Record, k: &str) -> Option<&'a str> {
@@ -536,7 +543,8 @@ fn record_why(r: &Record) -> Option<Why> {
             .or_else(|| by_names(&["performer", "location"])),
         "encounter" => by_names(&["service_provider", "location", "practitioner"])
             .or_else(|| Some(Why::of(said_area()?, "words"))),
-        // A message is private by who it is between, or by what it says.
+        // A message is private by who it is between, or by what it says,
+        // its category and its attachments' titles too.
         "message" => by_names(&["from"])
             .or_else(|| {
                 let to = r.fields.get("to").and_then(Value::as_array);
@@ -546,11 +554,15 @@ fn record_why(r: &Record) -> Option<Why> {
                     .map(|area| Why::of(area, "provider"))
             })
             .or_else(|| {
-                let text = r.fields.get("text").and_then(Value::as_array);
-                let text = text.into_iter().flatten().filter_map(Value::as_str);
+                let list = |k: &str| {
+                    let l = r.fields.get(k).and_then(Value::as_array);
+                    l.into_iter().flatten().filter_map(Value::as_str)
+                };
                 std::iter::once(r.display.as_str())
-                    .chain(text)
-                    .find_map(words)
+                    .chain(field(r, "category"))
+                    .chain(list("text"))
+                    .chain(list("attachments"))
+                    .find_map(|t| words(t).or_else(|| title(t)))
                     .map(|area| Why::of(area, "words"))
             }),
         "medication" => std::iter::once(r.display.as_str())
@@ -575,6 +587,13 @@ fn record_why(r: &Record) -> Option<Why> {
 /// title or the name its file came with, or what a bill or receipt says on its
 /// first page with any text.
 fn document_why(d: &Document, text: Option<&str>) -> Option<Why> {
+    let from = std::iter::once(&d.provenance).chain(&d.also_from);
+    if let Some(area) = from
+        .into_iter()
+        .find_map(|p| cli_area(p.source.cli.as_deref()))
+    {
+        return Some(Why::of(area, "source"));
+    }
     let place = d
         .organization
         .as_deref()
@@ -984,6 +1003,18 @@ fn follow(
     for r in &idx.records {
         apply(items, &r.id, mark_of.get(r.id.as_str()).copied());
     }
+    // A message about a private visit is private, unless the household
+    // marked it not.
+    let of_visits: Vec<(String, Why)> = idx
+        .records
+        .iter()
+        .filter(|r| !items.contains_key(&r.id) && mark_of.get(r.id.as_str()) != Some(&false))
+        .filter_map(|r| {
+            let w = items.get(crate::messages::visit(r)?)?;
+            Some((r.id.clone(), Why::of(w.area, "record")))
+        })
+        .collect();
+    items.extend(of_visits);
     // A panel or a report one list of which has none but private results, with
     // those entered in error or without them. To any depth.
     let in_error = idx.records.iter().filter(|r| standing::record_in_error(r));
@@ -2068,6 +2099,59 @@ mod tests {
         let part = json!({"components": [{"code": {"display": "Anxiety score"}, "value": 2}]});
         let of_part = why_of("result", "Example panel", Value::Null, part);
         assert_eq!(of_part, words(MENTAL_HEALTH, "test"));
+    }
+
+    /// A fertility clinic's portal, app or embryo bank is private by source,
+    /// its records and its papers alike; a cord blood bank's is not.
+    #[test]
+    fn a_fertility_source_is_private_by_source() {
+        for (cli, private) in [
+            ("artemis", true),
+            ("salve", true),
+            ("embryooptions", true),
+            ("cordblood", false),
+        ] {
+            let mut r = record(
+                "r_sourceaaaaaaaaaaaaaa",
+                "result",
+                "Example value",
+                json!({}),
+            );
+            r["provenance"][0]["source"]["cli"] = json!(cli);
+            let w = record_why(&serde_json::from_value(r).unwrap());
+            assert_eq!(
+                w.map(|w| (w.area, w.from)),
+                private.then_some((REPRODUCTIVE, "source")),
+                "{cli}"
+            );
+            let mut d = document("d_sourceaaaaaaaaaaaaaa");
+            d["provenance"]["source"]["cli"] = json!(cli);
+            let w = document_why(&serde_json::from_value(d).unwrap(), None);
+            assert_eq!(
+                w.map(|w| (w.area, w.from)),
+                private.then_some((REPRODUCTIVE, "source")),
+                "{cli}"
+            );
+        }
+    }
+
+    /// A message is private by its words wherever they are: its title,
+    /// category, text and attachments' titles.
+    #[test]
+    fn a_message_is_private_by_any_of_its_words() {
+        let of = |fields: Value| why_of("message", "Message", Value::Null, fields).map(|w| w.0);
+        assert_eq!(of(json!({"text": ["Example note"]})), None);
+        for fields in [
+            json!({"text": ["Started Lexapro"]}),
+            json!({"attachments": ["Started Lexapro"]}),
+            json!({"category": "Started Lexapro"}),
+        ] {
+            assert_eq!(
+                of(fields.clone()),
+                Some(MENTAL_HEALTH.to_string()),
+                "{fields}"
+            );
+        }
     }
 
     /// A medicine is of its brand too. A brand that is a name is of a medicine

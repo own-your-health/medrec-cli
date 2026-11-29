@@ -133,7 +133,8 @@ enum Command {
     Allergies(RecordArgs),
     /// Immunizations.
     Immunizations(RecordArgs),
-    /// Messages from portals: who sent each and what it says.
+    /// Messages from portals: who sent each, and the start of what it says
+    /// (`records show <id>` gives all of it).
     Messages(RecordArgs),
     /// The doses of vaccines CDC's schedules recommend by age, on the dates
     /// those ages fall on for each person, beside the doses on file. It says
@@ -1420,6 +1421,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Conditions(a) => records_cmd(cli, &store, a, &["condition"], "condition"),
         Command::Allergies(a) => records_cmd(cli, &store, a, &["allergy"], "allergy"),
         Command::Immunizations(a) => records_cmd(cli, &store, a, &["immunization"], "immunization"),
+        Command::Messages(a) if a.active => Err(CliError::Usage(
+            "--active does not apply to messages: a message is not current or ended".into(),
+        )),
         Command::Messages(a) => records_cmd(cli, &store, a, &["message"], "message"),
         Command::Schedule(a) => schedule_cmd(cli, &store, a),
         Command::Records(cmd) => one_record_cmd(cli, cmd, &store),

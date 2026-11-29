@@ -29,13 +29,23 @@ const DEPTH: usize = 128;
 const MOST: usize = 2_000_000;
 
 /// One element: its local name, its attributes by local name, its text (its
-/// own, not its elements'), and the elements in it.
+/// own, not its elements'), the elements in it, and its text and elements in
+/// the document's order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Node {
     pub name: String,
     pub attrs: Vec<(String, String)>,
     pub text: String,
     pub children: Vec<Node>,
+    order: Vec<Piece>,
+}
+
+/// One piece of an element's content: a run of its text, or the element at
+/// an index of its `children`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Piece {
+    Text(String),
+    Child(usize),
 }
 
 impl Node {
@@ -57,6 +67,16 @@ impl Node {
         path.split('/').try_fold(self, |n, name| n.child(name))
     }
 
+    fn push(&mut self, n: Node) {
+        self.order.push(Piece::Child(self.children.len()));
+        self.children.push(n);
+    }
+
+    fn push_text(&mut self, t: &str) {
+        self.text.push_str(t);
+        self.order.push(Piece::Text(t.to_string()));
+    }
+
     fn has_template(&self, root: &str) -> bool {
         self.all("templateId").any(|t| t.attr("root") == Some(root))
     }
@@ -65,13 +85,23 @@ impl Node {
         self.attr("nullFlavor").is_some()
     }
 
-    /// Its text and that of every element in it, its spaces made one.
+    /// Its text and that of every element in it, in the document's order,
+    /// its spaces made one. An element in a line (`content`, `sub`, `sup`)
+    /// joins the words around it; any other (`br`, a cell) parts them.
     pub fn words(&self) -> String {
         fn walk(n: &Node, out: &mut String) {
-            out.push(' ');
-            out.push_str(&n.text);
-            for c in &n.children {
-                walk(c, out);
+            let inline = matches!(n.name.as_str(), "content" | "sub" | "sup" | "linkHtml");
+            if !inline {
+                out.push(' ');
+            }
+            for p in &n.order {
+                match p {
+                    Piece::Text(t) => out.push_str(t),
+                    Piece::Child(i) => walk(&n.children[*i], out),
+                }
+            }
+            if !inline {
+                out.push(' ');
             }
         }
         let mut s = String::new();
@@ -128,14 +158,14 @@ pub fn parse(bytes: &[u8]) -> Option<Node> {
                 }
                 let n = element(&e);
                 match stack.last_mut() {
-                    Some(p) => p.children.push(n),
+                    Some(p) => p.push(n),
                     None => return Some(n),
                 }
             }
             Event::End(_) => {
                 let n = stack.pop()?;
                 match stack.last_mut() {
-                    Some(p) => p.children.push(n),
+                    Some(p) => p.push(n),
                     None => return Some(n),
                 }
             }
@@ -145,12 +175,12 @@ pub fn parse(bytes: &[u8]) -> Option<Node> {
                         .unescape()
                         .map(|s| s.into_owned())
                         .unwrap_or_else(|_| String::from_utf8_lossy(&t).into_owned());
-                    p.text.push_str(&s);
+                    p.push_text(&s);
                 }
             }
             Event::CData(t) => {
                 if let Some(p) = stack.last_mut() {
-                    p.text.push_str(&String::from_utf8_lossy(&t));
+                    p.push_text(&String::from_utf8_lossy(&t));
                 }
             }
             Event::Eof => return None,
@@ -393,15 +423,60 @@ fn effective(n: &Node) -> Option<&Node> {
         .find(|e| !matches!(e.attr("type"), Some("PIVL_TS" | "EIVL_TS" | "SXPR_TS")))
 }
 
-/// A decimal as a JSON number spelled as the document spells it.
+/// An XML decimal or double as a JSON number, spelled as the document spells
+/// it but for what JSON cannot write: a `+`, a bare `.` at either end, and
+/// leading zeros.
 fn number(s: &str) -> Option<Value> {
     let s = s.trim();
-    let ok = !s.is_empty()
-        && s.trim_start_matches('-')
-            .split('.')
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-        && s.matches('.').count() <= 1;
-    ok.then(|| serde_json::from_str(s).ok()).flatten()
+    let (sign, rest) = match s.as_bytes().first() {
+        Some(b'-') => ("-", &s[1..]),
+        Some(b'+') => ("", &s[1..]),
+        _ => ("", s),
+    };
+    let (mantissa, exponent) = match rest.find(['e', 'E']) {
+        Some(i) => (&rest[..i], Some(&rest[i + 1..])),
+        None => (rest, None),
+    };
+    let (whole, part) = match mantissa.split_once('.') {
+        Some((w, p)) => (w, Some(p)),
+        None => (mantissa, None),
+    };
+    let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole)
+        || !part.is_none_or(digits)
+        || (whole.is_empty() && part.is_none_or(str::is_empty))
+    {
+        return None;
+    }
+    let whole = whole.trim_start_matches('0');
+    let mut out = format!("{sign}{}", if whole.is_empty() { "0" } else { whole });
+    if let Some(p) = part.filter(|p| !p.is_empty()) {
+        out.push('.');
+        out.push_str(p);
+    }
+    if let Some(e) = exponent {
+        let (es, ed) = match e.as_bytes().first() {
+            Some(b'-') => ("-", &e[1..]),
+            Some(b'+') => ("", &e[1..]),
+            _ => ("", e),
+        };
+        if ed.is_empty() || !digits(ed) {
+            return None;
+        }
+        out.push_str(&format!("e{es}{ed}"));
+    }
+    serde_json::from_str(&out).ok()
+}
+
+/// A quantity's value that is no number, kept as the document writes it
+/// with its unit.
+fn as_written(n: &Node) -> Option<Value> {
+    let v = n.attr("value").map(str::trim).filter(|v| !v.is_empty())?;
+    let unit = n.attr("unit").filter(|u| !u.is_empty() && *u != "1");
+    Some(json!(match unit {
+        Some(u) => format!("{v} {u}"),
+        None => v.to_string(),
+    }))
 }
 
 fn quantity(n: &Node) -> Option<Value> {
@@ -431,10 +506,21 @@ fn value(doc: &Doc, obs: &Node) -> Option<(&'static str, Value)> {
     let v = obs.child("value").filter(|v| !v.null())?;
     let ty = v.attr("type").unwrap_or("");
     let text = || Some(v.words()).filter(|w| !w.is_empty());
+    // A number that is none is kept as the document writes it.
+    let written = || Some(("valueString", as_written(v)?));
     Some(match ty {
-        "PQ" => ("valueQuantity", quantity(v)?),
-        "REAL" => ("valueQuantity", json!({"value": number(v.attr("value")?)?})),
-        "INT" => ("valueInteger", number(v.attr("value")?)?),
+        "PQ" => match quantity(v) {
+            Some(q) => ("valueQuantity", q),
+            None => return written(),
+        },
+        "REAL" => match number(v.attr("value")?) {
+            Some(n) => ("valueQuantity", json!({"value": n})),
+            None => return written(),
+        },
+        "INT" => match number(v.attr("value")?).filter(Value::is_i64) {
+            Some(n) => ("valueInteger", n),
+            None => return written(),
+        },
         "IVL_PQ" => ("valueRange", range(v)?),
         "BL" => ("valueBoolean", json!(v.attr("value")? == "true")),
         "TS" => ("valueDateTime", json!(ts(v.attr("value")?)?)),
@@ -489,17 +575,30 @@ fn coded(system: &str, code: &str) -> Value {
     json!({"coding": [{"system": system, "code": code}]})
 }
 
-/// The entry's own key: its first id, else its content.
+/// The entry's own key: its first id with what it says (its code, time,
+/// value and what it gives), so two entries that share an id are two, and
+/// one a later rendering of the document gives again, under another Binary,
+/// is the same.
 fn entry_key(n: &Node) -> String {
-    let id = n.all("id").find(|i| !i.null());
-    match id {
-        Some(i) => format!(
+    let id = n.all("id").find(|i| !i.null()).map(|i| {
+        format!(
             "{}|{}",
             i.attr("root").unwrap_or(""),
             i.attr("extension").unwrap_or("")
-        ),
-        None => format!("{n:?}"),
-    }
+        )
+    });
+    let says: Vec<String> = [
+        "code",
+        "value",
+        "effectiveTime",
+        "consumable",
+        "participant",
+    ]
+    .iter()
+    .flat_map(|k| n.all(k))
+    .map(|c| format!("{c:?}"))
+    .collect();
+    format!("{}|{}", id.unwrap_or_default(), says.join("|"))
 }
 
 /// What every resource read from one document carries.
@@ -510,7 +609,7 @@ struct Base<'a> {
 
 impl Base<'_> {
     fn resource(&self, ty: &str, loinc: &str, entry: &Node, mut body: Map<String, Value>) -> Value {
-        let key = format!("{}|{loinc}|{ty}|{}", self.binary, entry_key(entry));
+        let key = format!("{}|{loinc}|{ty}|{}", self.patient, entry_key(entry));
         let id = format!("ccda-{}", &hash::sha256_hex(key.as_bytes())[..32]);
         let mut m = Map::new();
         m.insert("resourceType".into(), json!(ty));
@@ -536,6 +635,12 @@ fn status_of(n: &Node) -> Option<&str> {
 
 fn negated(n: &Node) -> bool {
     n.attr("negationInd") == Some("true")
+}
+
+/// Whether an entry tells of what happened (`moodCode` EVN, CDA's default),
+/// not of what is planned, asked for or intended.
+fn happened(n: &Node) -> bool {
+    n.attr("moodCode").is_none_or(|m| m == "EVN")
 }
 
 fn put(m: &mut Map<String, Value>, k: &str, v: Option<Value>) {
@@ -600,6 +705,10 @@ fn problem(doc: &Doc, base: &Base, loinc: &str, act: &Node, obs: &Node) -> Optio
 }
 
 fn medication(doc: &Doc, base: &Base, loinc: &str, sa: &Node) -> Option<Value> {
+    // No known medicines, or a medicine not taken: no medicine.
+    if negated(sa) {
+        return None;
+    }
     let material = sa.at("consumable/manufacturedProduct/manufacturedMaterial")?;
     let concept = material
         .child("code")
@@ -608,12 +717,11 @@ fn medication(doc: &Doc, base: &Base, loinc: &str, sa: &Node) -> Option<Value> {
             let name = material.child("name").map(Node::words)?;
             (!name.is_empty()).then(|| json!({"text": name}))
         })?;
-    let status = match (negated(sa), status_of(sa)) {
-        (true, _) => "not-taken",
-        (_, Some("active")) => "active",
-        (_, Some("completed")) => "completed",
-        (_, Some("aborted" | "cancelled")) => "stopped",
-        (_, Some("suspended" | "held")) => "on-hold",
+    let status = match status_of(sa) {
+        Some("active") => "active",
+        Some("completed") => "completed",
+        Some("aborted" | "cancelled") => "stopped",
+        Some("suspended" | "held") => "on-hold",
         _ => "unknown",
     };
     let (point, start, end) = times(effective(sa));
@@ -763,6 +871,9 @@ fn observation(
 }
 
 fn immunization(doc: &Doc, base: &Base, loinc: &str, sa: &Node) -> Option<Value> {
+    if !happened(sa) {
+        return None;
+    }
     let material = sa.at("consumable/manufacturedProduct/manufacturedMaterial")?;
     let vaccine = material.child("code").and_then(|c| doc.concept(c))?;
     let status = match (negated(sa), status_of(sa)) {
@@ -788,6 +899,9 @@ fn immunization(doc: &Doc, base: &Base, loinc: &str, sa: &Node) -> Option<Value>
 }
 
 fn encounter(doc: &Doc, base: &Base, loinc: &str, enc: &Node) -> Option<Value> {
+    if !happened(enc) {
+        return None;
+    }
     let ty = enc.child("code").and_then(|c| doc.concept(c));
     let (point, start, end) = times(effective(enc));
     let start = start.or(point);
@@ -839,6 +953,9 @@ fn encounter(doc: &Doc, base: &Base, loinc: &str, enc: &Node) -> Option<Value> {
 }
 
 fn procedure(doc: &Doc, base: &Base, loinc: &str, p: &Node) -> Option<Value> {
+    if !happened(p) {
+        return None;
+    }
     let code = p.child("code").and_then(|c| doc.concept(c))?;
     let status = match (negated(p), status_of(p)) {
         (true, _) => "not-done",
@@ -875,14 +992,19 @@ fn procedure(doc: &Doc, base: &Base, loinc: &str, p: &Node) -> Option<Value> {
 }
 
 /// The FHIR resources a C-CDA's sections give, for the patient the stream
-/// names. A document that is not a C-CDA gives none.
-pub fn resources(binary: &str, patient: &str, bytes: &[u8]) -> Vec<Value> {
+/// names, born on `born` where the stream says. A document that is not a
+/// C-CDA gives none, nor one whose patient (`recordTarget`) was born on
+/// another day: it is somebody else's.
+pub fn resources(binary: &str, patient: &str, born: Option<&str>, bytes: &[u8]) -> Vec<Value> {
     if !head_is_cda(bytes) {
         return Vec::new();
     }
     let Some(root) = parse(bytes).filter(|n| n.name == "ClinicalDocument") else {
         return Vec::new();
     };
+    if !of_patient(&root, born) {
+        return Vec::new();
+    }
     let doc = Doc::new(&root);
     let base = Base { binary, patient };
     let mut out = Vec::new();
@@ -959,6 +1081,19 @@ fn read_entry(doc: &Doc, base: &Base, kind: Kind, loinc: &str, entry: &Node, out
     }
 }
 
+/// Whether a document is of the patient born on `born`: every patient it
+/// names (`recordTarget`) with a birth date was born that day.
+fn of_patient(root: &Node, born: Option<&str>) -> bool {
+    let Some(born) = born.map(|b| &b[..b.len().min(10)]) else {
+        return true;
+    };
+    root.all("recordTarget")
+        .filter_map(|t| t.at("patientRole/patient/birthTime"))
+        .filter(|b| !b.null())
+        .filter_map(|b| ts(b.attr("value")?))
+        .all(|d| d.len() < 10 || d[..10] == *born)
+}
+
 /// The Binary and section a resource was read from, when it was read from a
 /// C-CDA.
 pub fn read_from(v: &Value) -> Option<(&str, &str)> {
@@ -1001,16 +1136,16 @@ mod tests {
 
     #[test]
     fn a_document_that_is_not_a_ccda_gives_nothing() {
-        assert!(resources("b", "p", b"<?xml version=\"1.0\"?><feed/>").is_empty());
-        assert!(resources("b", "p", b"%PDF-1.7").is_empty());
-        assert!(resources("b", "p", b"<ClinicalDocument><unclosed>").is_empty());
+        assert!(resources("b", "p", None, b"<?xml version=\"1.0\"?><feed/>").is_empty());
+        assert!(resources("b", "p", None, b"%PDF-1.7").is_empty());
+        assert!(resources("b", "p", None, b"<ClinicalDocument><unclosed>").is_empty());
         assert!(!is_ccda(b"<html>ClinicalDocument</html>"));
     }
 
     const RECORD: &[u8] = include_bytes!("../tests/fixtures/ccda/record.xml");
 
     fn read() -> Vec<Value> {
-        resources("bin-0001", "pat-0001", RECORD)
+        resources("bin-0001", "pat-0001", Some("2020-02-02"), RECORD)
     }
 
     fn of_type<'a>(all: &'a [Value], ty: &str) -> Vec<&'a Value> {
@@ -1041,7 +1176,13 @@ mod tests {
     fn ids_are_the_same_on_every_read_and_of_their_document() {
         let ids = |v: Vec<Value>| v.iter().map(|r| r["id"].clone()).collect::<Vec<_>>();
         assert_eq!(ids(read()), ids(read()));
-        assert_ne!(ids(read()), ids(resources("bin-0002", "pat-0001", RECORD)));
+        // A later rendering, under another Binary, gives the same entries.
+        let again = resources("bin-0002", "pat-0001", Some("2020-02-02"), RECORD);
+        assert_eq!(ids(read()), ids(again));
+        assert_ne!(
+            ids(read()),
+            ids(resources("bin-0001", "pat-0002", None, RECORD))
+        );
     }
 
     #[test]
@@ -1075,6 +1216,7 @@ mod tests {
             m["effectivePeriod"].get("end").is_none(),
             "a high of NI is no end"
         );
+        // Its words in their order, a line break between two of them.
         assert_eq!(m["dosage"][0]["text"], "One tablet by mouth each morning");
     }
 
@@ -1200,7 +1342,62 @@ mod tests {
         assert_eq!(number("1.50").map(|n| n.to_string()), Some("1.50".into()));
         assert_eq!(number("-2").map(|n| n.to_string()), Some("-2".into()));
         assert_eq!(number("1.2.3"), None);
-        assert_eq!(number(".5"), None);
+        assert_eq!(number(".5").map(|n| n.to_string()), Some("0.5".into()));
+        assert_eq!(number("+0140.").map(|n| n.to_string()), Some("140".into()));
+        assert_eq!(
+            number("-00.25").map(|n| n.to_string()),
+            Some("-0.25".into())
+        );
+        assert_eq!(number("1.5E2").and_then(|n| n.as_f64()), Some(150.0));
+        assert_eq!(number("."), None);
+        assert_eq!(number("1e"), None);
+        assert_eq!(number("less than 5"), None);
         assert_eq!(number(""), None);
+    }
+
+    const EDGES: &[u8] = include_bytes!("../tests/fixtures/ccda/edges.xml");
+
+    #[test]
+    fn what_did_not_happen_or_is_not_known_gives_nothing_and_shared_ids_lose_nothing() {
+        let all = resources("bin-0003", "pat-0001", Some("2020-02-02"), EDGES);
+        let count = |ty| of_type(&all, ty).len();
+        // The section known by its LOINC code alone gives its done
+        // procedure, not its planned one; the same code in another system
+        // is no section medrec reads.
+        assert_eq!(count("Procedure"), 1, "{all:?}");
+        assert_eq!(
+            of_type(&all, "Procedure")[0]["performedDateTime"],
+            "2024-02-05"
+        );
+        assert_eq!(count("MedicationStatement"), 0, "no known medicines");
+        assert_eq!(count("AllergyIntolerance"), 0, "no known allergies");
+        assert_eq!(count("Immunization"), 0, "a planned dose");
+        // Three results sharing an id are three.
+        let obs = of_type(&all, "Observation");
+        assert_eq!(obs.len(), 3);
+        let of = |code: &str| {
+            obs.iter()
+                .find(|o| o["code"]["coding"][0]["code"] == code)
+                .copied()
+                .unwrap()
+        };
+        assert_eq!(of("2345-7")["valueQuantity"]["value"].to_string(), "0.5");
+        assert_eq!(of("2951-2")["valueQuantity"]["value"].to_string(), "140");
+        assert_eq!(of("2823-3")["valueString"], "less than 5 mmol/L");
+        assert_eq!(all.len(), 4);
+    }
+
+    #[test]
+    fn a_document_of_a_patient_born_another_day_gives_nothing() {
+        assert!(resources("bin-0003", "pat-0001", Some("1990-01-01"), EDGES).is_empty());
+        assert!(resources("bin-0001", "pat-0001", Some("1990-01-01"), RECORD).is_empty());
+        // With no birth date in the stream, the document is the patient's.
+        assert_eq!(resources("bin-0003", "pat-0001", None, EDGES).len(), 4);
+    }
+
+    #[test]
+    fn mixed_content_keeps_its_order() {
+        let n = parse(b"<td>Take <content>two</content> tablets<br/>daily</td>").unwrap();
+        assert_eq!(n.words(), "Take two tablets daily");
     }
 }

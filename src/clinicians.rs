@@ -81,6 +81,7 @@ pub(crate) fn printing(kind: &str) -> Option<&'static str> {
         "encounter" => "practitioner",
         "medication" => "prescriber",
         "procedure" | "result" | "report" | "immunization" => "performer",
+        "message" => "from",
         _ => return None,
     })
 }

@@ -32,7 +32,8 @@ views/                        each person's records cut into small files, for re
   Imaging/<YYYY-MM-DD>_<modality>_<body part>_<facility>/
     S<series:03>/<instance:05>.dcm   DICOM files exactly as received
     study.json                       the study's summary (medrec-study/v1)
-  Records/<source>/<ResourceType>/<id>.json   FHIR resources (R4 or STU3), verbatim
+  Records/<source>/<ResourceType>/<id>.json   FHIR resources (R4 or STU3), verbatim; a ccda-<id>.json
+                                              medrec made in R4 from a C-CDA's entry (0.9.14 and later)
 ```
 
 - `<Person>` is the person's name when they were added (`Robin Example`). It
@@ -454,8 +455,11 @@ is found by its words (`search`), listed by `medrec messages` and the MCP
 `medrec_records` kind `messages`, and in `timeline` (kind `message`). A
 message whose `visit` is in an event is a member of that event, with role
 `message` and rule `E6`; one with no `visit` is in no event. It is private by
-the area its `from` or a `to` names, or by the words of its `display` or
-`text`.
+the area its `from` or a `to` names, by the clinician its `from` names (as a
+visit is by its `practitioner`), by the words of its `display`, `category`,
+`text` or `attachments`, or (`from: "record"`) because the visit it names is
+private. `medrec messages --active`, and `active` with the MCP kind
+`messages`, are usage errors: a message is not current or ended.
 
 **When and what kind** (0.9.9 and later). `onset` is the element in whichever
 form the source gives: a date as written, a period as `2019-04 – 2019-06`
@@ -1063,7 +1067,7 @@ later; absent where it cannot be told), `documents_added`,
 fhir_base}`; an import's `kind` is `fhir` for a FHIR API read and the
 stream's `method` otherwise), `method` (`fhir-api`, `portal`, `scan`, `file`, `media`,
 `manual`), `source_resource` (`{type, id, version_id, last_updated}`),
-`fetched_at`, `filed_at`, `raw_path` (the verbatim file), `classified_by`
+`fetched_at`, `filed_at`, `raw_path` (the verbatim file, or the resource medrec made from a C-CDA's entry), `classified_by`
 (`medrec`, `organize-scans`, `hand`), `derived_from` (`{document_id, rule_id}`, on a fact a rule read out of a
 document), `filed_by` (`medrec <version>`).
 
@@ -2057,12 +2061,16 @@ the pharmacy's fill or as a record of the vaccine; and (0.9.13)
 in `bills.json` and `summary.json`, with which a reader that ignores it shows
 an inferred amount due as one the paper labels, and `conflict` in
 `bills.json`, with which it shows a bill paid another visit's share as that
-visit's.
+visit's; and (0.9.14) `same_visit` on an event's members and `place` among its
+`differences` in `events.json`, which name other members by id, so a reader
+that leaves a private member out and ignores them still names it, and
+`records-message-<n>.json`, whose messages a reader that does not know them
+may show or count without their rules.
 `reader` (0.9.11 and later) is the oldest medrec version whose contract a
 reader must follow to read the views: medrec raises it, in the release that
 adds such a field, to that release's version, and its notes say so. It is
-`0.9.13` now (`0.9.11` in 0.9.11's and 0.9.12's views, `0.9.10` in
-0.9.10's). It is `MAJOR.MINOR.PATCH`, three decimal integers, compared as
+`0.9.14` now (`0.9.13` in 0.9.13's views, `0.9.11` in 0.9.11's and
+0.9.12's, `0.9.10` in 0.9.10's). It is `MAJOR.MINOR.PATCH`, three decimal integers, compared as
 numbers part by part and never as text: `0.9.9` is older than `0.9.10`. Where
 `reader` is absent, a reader takes `medrec` (the version that wrote the views) in
 its place. A reader that follows an older version's contract than that, or that
@@ -2347,9 +2355,9 @@ matching rules), then the household's decisions (`overrides.json`).
 | `confidence` | The lowest of its members': `sure`, `likely` or `unsure`. |
 | `status` | `unsure` when the confidence is; else `waiting` when something is `expected`; else `complete`. |
 | `money` | The claim members' claim-level amounts, summed, as decimal strings: `billed`, `allowed`, `plan_paid`, `you_owe`, `discount` (`billed` − `allowed`) and `share`, the reasons for `you_owe` that the claims give (`deductible`, `copay`, `coinsurance`, `not_covered`). An amount some claim lacks is left out and named in `partial`. A claim with no `you_owe` of its own counts its share's parts added up, and `you_owe_added` is then `true`. A claim whose `allowed` is below zero counts `plan_paid` + `you_owe` as its allowed, and one with neither leaves `allowed` out. Absent with no claim. |
-| `members` | Every record and document in the event, each with `record` or `document`, its `kind` (a record kind, or a document type), its `title` (at most 120 characters) and `date`, its `role`, the `rule` that placed it and that placement's `confidence`. A claim adds `provider` and its amounts. A bill joined by its amount due (D3s) adds `matches`, the claim whose share it bills. `person` marks another person's paper (X2). `differs` is `true` of one whose sources differ on whether it is entered in error (0.9.9 and later), and absent otherwise. `role` is `facility`, `hospital`, `ancillary`, `office`, `dental`, `fill`, `vaccine`, `portal`, `contact`, `satellite`, `paper` or (0.9.14 and later) `message`; a reader ignores one it does not know. |
+| `members` | Every record and document in the event, each with `record` or `document`, its `kind` (a record kind, or a document type), its `title` (at most 120 characters) and `date`, its `role`, the `rule` that placed it and that placement's `confidence`. A claim adds `provider` and its amounts. A portal visit adds (0.9.14 and later) `same_visit`, the ids of the other members that are the same visit from another source: two visits at one place on one local day from different sources whose times are at most 60 minutes apart, or of which one has no time and each is the only visit there that day from its source; each names the other. A reader counts them as one visit, and one that leaves a member out takes its id out of the others' `same_visit`. A bill joined by its amount due (D3s) adds `matches`, the claim whose share it bills. `person` marks another person's paper (X2). `differs` is `true` of one whose sources differ on whether it is entered in error (0.9.9 and later), and absent otherwise. `role` is `facility`, `hospital`, `ancillary`, `office`, `dental`, `fill`, `vaccine`, `portal`, `contact`, `satellite`, `paper` or (0.9.14 and later) `message`; a reader ignores one it does not know. |
 | `expected` | What has not arrived: `doctor_claims`, `facility_claim`, `claim` or `bill`, with `why` in words and `since`, the day it was first expected. `doctor_claims` is expected of an `er` or `inpatient` event that has a facility claim and no other; `claim`, of a portal visit with no claim, whatever its `kind`. A fill or a vaccine expects no bill. |
-| `differences` | Where the sources disagree (a clinician's name, a date), each source's value, and the rule. |
+| `differences` | Where the sources disagree (a clinician's name, a date), each source's value, and the rule. From 0.9.14, `field: "place"` (rule `E2`) keeps two wordings of one place: E2 groups a day's visits at one place, and two places are one when their names are one organization's by the name rule (the same distinctive words, or two or more of one's inside the other's), not only when they are spelled alike. Each of its `values` names the member it is from (`record`); a reader that leaves that member out leaves out its value, and the difference with fewer than two. |
 | `links` | Related events of a linked person: `newborn` (from a parent's stay to the child's care in it) and `born_during` (back). A reader ignores a relation it does not know. |
 | `could_join` | For an `unsure` event, the events it may belong to. |
 | `pending` | Papers that fit two or more events, merged into none. |
@@ -2816,7 +2824,7 @@ nothing is private.
 
   | `from` | The item |
   |---|---|
-  | `source` | came from a portal whose records are all of one area: a behavioral health or a fertility clinic's record system |
+  | `source` | came from a portal whose records are all of one area: a behavioral health or a fertility clinic's record system (`icanotes`; `fertemr`, and from 0.9.14 `artemis`, `salve` and `embryooptions`). From 0.9.14 a document from one is too, by its provenance or `also_from`. A cord blood bank's (`cordblood`) is of no area |
   | `service` | is a claim each line of which that its totals count is of a service in an area (the first line's), or one with no such line whose own name says it; or a procedure that is one (0.9.9 and later; Services, below) |
   | `code` | is a condition whose ICD-10 code is in an area, or a claim whose principal diagnosis (the lowest `sequence`) is: F10–F19 and Z71.4–Z71.5 substance use, and (0.9.9 and later) Z71.6, Z72.0, Z77.22, Z87.891 and O99.33, and (0.9.10 and later) Z81.1–Z81.4, O99.31 and O99.32; the other F codes mental health, and (0.9.10 and later) Z13.3, R45.851, T14.91, Z91.5, Z86.5, the rest of Z81, and O99.34; Z30–Z32, Z33.2, O00–O08, N46 and N96–N98 reproductive, and (0.9.10 and later) Z79.3 and Z97.5; A50–A64, B20, Z21, Z11.3–Z11.4, Z20.2, Z20.6 and Z72.5 sexual health, and (0.9.10 and later) Z29.81. Each with the codes under it. Pregnancy itself is none |
   | `provider` | was made by a practice or clinician whose name or credential says its area: a claim's provider or facility, a visit's place, location or clinician, a medicine's prescriber, a result's or (0.9.11 and later) a report's performer, a document's organization; or is a record that prints a provider with a sure label (Provider labels, above) whose name, practice or role does, or a record, document or event that prints one the household calls so (0.9.7 and later) |
@@ -3326,10 +3334,12 @@ profile. Its standard output is NDJSON:
    difference, one digit included, files a new document, as does a
    document with no text.
 
-   A Binary whose `contentType` is `text/plain` or `application/json` (0.9.14
-   and later) is filed with its own bytes as a `.txt` or `.json` document
-   (`media_type` `text/plain` or `application/json`; before 0.9.14 such a
-   Binary was an `application/octet-stream` `.bin` with no text). Its
+   A Binary whose `contentType` is `text/plain`, `application/json` or
+   `application/fhir+json` (0.9.14 and later) is filed with its own bytes as a
+   `.txt` or `.json` document (`media_type` `text/plain`, or
+   `application/json` for both JSON types; before 0.9.14 such a Binary was an
+   `application/octet-stream` `.bin` with no text, and one filed so stays so:
+   served again, its bytes are a duplicate). Its
    text in `text.json` is the text as it is, or for JSON its string values
    in the document's order, one a line, each after its key (`key: value`;
    a string in a list after the list's key). Text that is not UTF-8 stays
@@ -3349,11 +3359,18 @@ profile. Its standard output is NDJSON:
    `laboratory` or `vital-signs`, with the value, unit, reference ranges and
    interpretation), immunizations (`11369-6`) as Immunization, encounters
    (`46240-8`) as Encounter (the clinician, place and diagnoses) and
-   procedures (`47519-4`) as Procedure. Each entry becomes the FHIR R4
+   procedures (`47519-4`) as Procedure. A section's LOINC code counts only in
+   LOINC's code system. Each entry becomes the FHIR R4
    resource a FHIR source would give for it, filed under the source's
    `Records/` folder like the stream's own as `<Type>/ccda-<id>.json`. Its
-   id is the same on every import of the same Binary, and its
-   `extension` names `Binary/<id>#<section code>`. It is merged like the
+   id is made of the patient, the section, the type and the entry: its id
+   and what it says (its code, times, value, product and participants). So
+   two entries that share an id are two, and the same entry in another
+   document, or in a later rendering of the document under another Binary,
+   is the same resource, of the document that gave it last. Its
+   `extension` names `Binary/<id>#<section code>`. A document whose patient
+   (`recordTarget`) has a birth date other than the stream's Patient's is
+   somebody else's and gives no records. It is merged like the
    stream's resources, so a record of the same kind, code and date from
    another source is one record. Its provenance's `derived_from` is
    `{document_id: <the document's d_ id>, rule_id: "ccda:<section code>"}`,
@@ -3362,9 +3379,13 @@ profile. Its standard output is NDJSON:
    points at. Codes keep their systems (SNOMED CT, RxNorm, LOINC,
    ICD-10-CM, CVX, CPT, NDC; others as `urn:oid:<oid>`). A time with no zone
    is read as its day, since a FHIR time needs one. An entry that says what
-   is not so (`negationInd="true"`: no known problem, no known allergy)
-   gives no record of a problem or an allergy. A medication, immunization
-   or procedure not given is read with that status. Other sections, and
+   is not so (`negationInd="true"`: no known problem, allergy or medicine,
+   a medicine not taken) gives no record. An immunization or procedure not
+   given is read with that status (`not-done`). An immunization, encounter
+   or procedure whose `moodCode` is not `EVN` (planned, intended, asked for)
+   gives no record. A value that is no number where the document says one
+   (`less than 5`) is kept as `valueString`, with its unit; XML's own
+   spellings of numbers (`.5`, `+5`, `5.`, `05`, `1E2`) are read as numbers. Other sections, and
    the narrative itself, give no records. No entity a document declares
    is read.
    `medrec documents merge <copy> --into <id>` folds a copy filed before

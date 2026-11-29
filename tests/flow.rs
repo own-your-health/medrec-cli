@@ -2532,6 +2532,14 @@ fn a_portal_message_is_a_record_of_its_visit_and_found_by_its_words() {
     let list = e.ok(&["messages"]);
     let items = list["items"].as_array().unwrap();
     assert_eq!(items.len(), 2, "{list}");
+    assert!(
+        items
+            .iter()
+            .any(|i| i["detail"] == "from Example Clinician: Example reply about the visit."),
+        "{list}"
+    );
+    // A message is not current or ended.
+    assert_eq!(e.run(&["messages", "--active"]).status.code(), Some(2));
     let mut index = None;
     for entry in std::fs::read_dir(e.records()).unwrap() {
         if let Ok(t) = std::fs::read_to_string(entry.unwrap().path().join("index.json")) {
@@ -2592,6 +2600,18 @@ fn a_portal_message_is_a_record_of_its_visit_and_found_by_its_words() {
     let again = import();
     assert_eq!(again["records_added"], 0, "{again}");
     assert_eq!(again["records_updated"], 0, "{again}");
+    // A message about a private visit is private; the other is not.
+    let private = || -> Vec<String> {
+        let v = e.ok(&["private", "list"]);
+        let rows = v["items"].as_array().unwrap().iter();
+        rows.filter_map(|r| r["id"].as_str().map(str::to_string))
+            .collect()
+    };
+    assert!(!private().iter().any(|id| *id == named["id"]));
+    e.ok(&["private", "mark", visit["id"].as_str().unwrap()]);
+    let now = private();
+    assert!(now.iter().any(|id| *id == named["id"]), "{now:?}");
+    assert!(!now.iter().any(|id| *id == alone["id"]), "{now:?}");
     let _ = std::fs::remove_dir_all(&e.root);
 }
 

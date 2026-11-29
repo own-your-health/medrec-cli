@@ -1276,16 +1276,24 @@ fn from_ccda(
     patient: &str,
 ) -> HashMap<String, String> {
     let mut read = HashMap::new();
+    // The stream's patient's birth date, to know a document of somebody else.
+    let born: Option<String> = resources
+        .iter()
+        .filter(|r| r.resource_type == "Patient" && r.id == patient)
+        .find_map(|r| {
+            let v: Value = serde_json::from_str(&r.raw).ok()?;
+            v.get("birthDate")?.as_str().map(str::to_string)
+        });
+    // One entry in two documents, or twice in one, is one resource.
+    let mut ids = HashSet::new();
     for b in binaries {
-        let given = crate::ccda::resources(&b.id, patient, &b.bytes);
+        let given = crate::ccda::resources(&b.id, patient, born.as_deref(), &b.bytes);
         if given.is_empty() {
             continue;
         }
         read.insert(b.id.clone(), hash::sha256_hex(&b.bytes));
-        let mut ids = HashSet::new();
         for v in given {
             if let Ok(r) = RawResource::from_value(&v) {
-                // One entry twice in a document is one resource.
                 if ids.insert((r.resource_type.clone(), r.id.clone())) {
                     resources.push(r);
                 }

@@ -26,6 +26,10 @@ real record, document, study or provider response.
   vocabularies' (SNOMED CT, RxNorm, LOINC, CVX, CPT) with no names from
   them; every name, value and date is invented. `testdata::stream_with_ccda`
   serves it as `doc-0001`'s Binary.
+- `ccda/edges.xml` is an invented C-CDA of entries a reader must not misread:
+  a section known only by its LOINC code and one with that code in another
+  system, planned entries, "no known" medicines and allergies, results that
+  share an id, and numbers XML writes and JSON does not (`.5`, `+0140.`).
 - `stream/fakeprov-info.json` is the `info --json` of `fakeprov`, the fake
   `health-records/v1` provider that `medrec::testdata::write_provider` writes.
   It lists the `login-profiles` capability. `fakeprov-info-unprofiled.json` is

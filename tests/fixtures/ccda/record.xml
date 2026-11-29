@@ -9,6 +9,12 @@
   <code code="34133-9" codeSystem="2.16.840.1.113883.6.1"/>
   <title>Health record of a synthetic test patient</title>
   <effectiveTime value="20240601120000-0500"/>
+  <recordTarget>
+    <patientRole>
+      <id root="2.25.0" extension="pat-0001"/>
+      <patient><birthTime value="20200202"/></patient>
+    </patientRole>
+  </recordTarget>
   <component>
     <structuredBody>
       <component>
@@ -90,7 +96,7 @@
           <title>Medications</title>
           <text><table><tbody>
             <tr ID="med1"><td>Example tablet</td></tr>
-            <tr ID="sig1"><td>One tablet by mouth each morning</td></tr>
+            <tr ID="sig1"><td>One <content styleCode="Bold">tablet</content> by mouth<br/>each morning</td></tr>
           </tbody></table></text>
           <entry>
             <substanceAdministration classCode="SBADM" moodCode="EVN">

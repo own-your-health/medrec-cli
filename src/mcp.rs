@@ -836,6 +836,39 @@ impl PrivateItems {
             members.retain(|m| shown(m, m.get("record").unwrap_or(&m["document"])));
             left_out = all - members.len();
         }
+        // What a member or a difference says of a member left out goes too:
+        // that it was the same visit, and the words of its place.
+        let kept: BTreeSet<String> = e["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.get("record").or(m.get("document"))?.as_str())
+            .map(str::to_string)
+            .collect();
+        for m in e["members"].as_array_mut().into_iter().flatten() {
+            if let Some(ids) = m.get_mut("same_visit").and_then(Value::as_array_mut) {
+                ids.retain(|id| id.as_str().is_some_and(|id| kept.contains(id)));
+                if ids.is_empty() {
+                    m.as_object_mut().map(|m| m.remove("same_visit"));
+                }
+            }
+        }
+        if let Some(diffs) = e["differences"].as_array_mut() {
+            diffs.retain_mut(|d| {
+                let Some(values) = d.get_mut("values").and_then(Value::as_array_mut) else {
+                    return true;
+                };
+                values.retain(|v| {
+                    v.get("record")
+                        .and_then(Value::as_str)
+                        .is_none_or(|id| kept.contains(id))
+                });
+                values.len() > 1
+            });
+            if diffs.is_empty() {
+                e.as_object_mut().map(|e| e.remove("differences"));
+            }
+        }
         if let Some(links) = e["links"].as_array_mut() {
             links.retain(|l| shown(l, &l["event"]));
         }
@@ -1231,6 +1264,11 @@ impl MedrecTools {
         if a.kind == Kind::Schedule && (person.is_none() || active || dated) {
             return Err(ToolError::usage(
                 "kind `schedule` takes a person, and not active, since or until",
+            ));
+        }
+        if active && a.kind == Kind::Messages {
+            return Err(ToolError::usage(
+                "active does not apply to kind `messages`: a message is not current or ended",
             ));
         }
         if active && a.kind == Kind::Events {
@@ -2199,6 +2237,36 @@ fn member_owes(fields: &Map<String, Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_back_member_is_named_by_no_other_member_or_difference() {
+        let mut p = PrivateItems::default();
+        p.areas
+            .insert("r_bbbbbbbbbbbbbbbbbbbb".into(), "mental_health".into());
+        let mut e = serde_json::json!({"id": "e_aaaaaaaaaaaaaaaaaaaa", "members": [
+            {"record": "r_aaaaaaaaaaaaaaaaaaaa", "same_visit": ["r_bbbbbbbbbbbbbbbbbbbb"]},
+            {"record": "r_bbbbbbbbbbbbbbbbbbbb", "same_visit": ["r_aaaaaaaaaaaaaaaaaaaa"]}],
+            "differences": [
+                {"field": "place", "rule": "E2", "values": [
+                    {"from": "portal", "record": "r_aaaaaaaaaaaaaaaaaaaa", "value": "Sample Place"},
+                    {"from": "portal", "record": "r_bbbbbbbbbbbbbbbbbbbb", "value": "SAMPLE PLACE LLC"}]},
+                {"field": "date", "rule": "T2", "values": [
+                    {"from": "portal", "value": "2024-06-10"}, {"from": "claims", "value": "2024-06-11"}]}]});
+        let whole = e.clone();
+        p.members(&PrivateItems::default(), &mut e, true);
+        assert_eq!(
+            e["members"],
+            serde_json::json!([{"record": "r_aaaaaaaaaaaaaaaaaaaa"}])
+        );
+        assert_eq!(e["private_members"], 1);
+        assert_eq!(e["differences"].as_array().unwrap().len(), 1);
+        assert_eq!(e["differences"][0]["field"], "date");
+        // About the person, all of it stays.
+        let mut about = whole.clone();
+        p.members(&PrivateItems::default(), &mut about, false);
+        assert_eq!(about["members"], whole["members"]);
+        assert_eq!(about["differences"], whole["differences"]);
+    }
 
     #[test]
     fn a_bill_conflict_names_its_event_unless_that_is_held_back() {
