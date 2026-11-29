@@ -239,6 +239,7 @@ pub fn claims(
         row.paper_fields = crate::paper::backfill(&mut idx, &texts);
         // As a saved index is: this medrec's rules can link it otherwise.
         crate::claims::link(&mut idx.records);
+        crate::messages::link(&mut idx.records);
         crate::panels::link(&mut idx.records);
         let other = |r: &&Record| linked.get(&r.id).is_some_and(|was| *was != links(r));
         row.links_updated = idx.records.iter().filter(other).count();

@@ -119,6 +119,19 @@ pub fn stream_with_ccda() -> String {
     out
 }
 
+/// Two portal messages for [`STREAM`]'s patient, one naming its visit.
+pub const MESSAGES: &str = include_str!("../tests/fixtures/stream/messages.ndjson");
+
+/// [`STREAM`] with [`MESSAGES`] before its trailer, which counts them.
+pub fn stream_with_messages() -> String {
+    let mut lines: Vec<String> = STREAM.lines().map(str::to_string).collect();
+    let mut trailer: serde_json::Value = serde_json::from_str(&lines.pop().unwrap()).unwrap();
+    trailer["counts"]["Communication"] = MESSAGES.lines().count().into();
+    lines.extend(MESSAGES.lines().map(str::to_string));
+    lines.push(trailer.to_string());
+    lines.join("\n") + "\n"
+}
+
 /// Sources alike in CLI, organization and FHIR base, as `(patient, person,
 /// name, stream)`: each of two people as each of two patients.
 pub fn shared_key_streams() -> Vec<(&'static str, &'static str, &'static str, String)> {

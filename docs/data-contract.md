@@ -323,8 +323,8 @@ only a display.
 
 **Record**, one normalized clinical fact: `id`, `kind` (`encounter`,
 `result`, `report`, `condition`, `medication`, `allergy`, `immunization`,
-`procedure`, `coverage`, `claim`), `key` (kind, code and date, so the same
-fact from two sources is one record; a fill and a claim are keyed by their
+`procedure`, `coverage`, `claim`, and from 0.9.14 `message`), `key` (kind, code and date, so the same
+fact from two sources is one record; a fill, a claim and a message are keyed by their
 identity instead, below), `date`, `code` (`{system, code,
 display}`), `display`, `status`, `fields` (kind-specific, with FHIR element
 names), `providers`, `words`, `errors`, `fields_from`, `lists` and `listed_by`
@@ -431,6 +431,31 @@ The last column is the FHIR element the value comes from.
 | `claim` | `brand_generic` | text | `supportingInfo` (`brandgenericindicator`) |
 | `claim` | `visit` | a record id | its links, below |
 | `claim` | `results` | a list of record ids | its links, below |
+| `message` | `when` | as written | `sent`, else `received` |
+| `message` | `sent` | as written | `sent` |
+| `message` | `received` | as written | `received` |
+| `message` | `from` | text | `sender.display` |
+| `message` | `to` | a list of text | each `recipient.display` |
+| `message` | `category` | text | first `category` |
+| `message` | `text` | a list of text, as written | each `payload.contentString` |
+| `message` | `attachments` | a list of text | each `payload.contentAttachment`'s `title`, else `Attachment` |
+| `message` | `visit` | a record id | the Encounter it names, below |
+
+**Messages** (0.9.14 and later). A Communication is a `message`: what a
+portal's message says, read as it is. Its `display` is its `topic`, else
+`Message`; it has no `code`, and its `key` is the resource's identity and day,
+so no two messages are one. Its `visit` is the id of the encounter record
+filed from the raw file of the Encounter it names (`encounter`, or before R4
+`context`), on the same source's server; it is absent where it names none,
+or names one not filed. Like a claim's links it is made again on every write of
+the index, so a visit filed after its message links. Nothing else is read from
+a message: no condition, medicine, visit or date of its words is a record. It
+is found by its words (`search`), listed by `medrec messages` and the MCP
+`medrec_records` kind `messages`, and in `timeline` (kind `message`). A
+message whose `visit` is in an event is a member of that event, with role
+`message` and rule `E6`; one with no `visit` is in no event. It is private by
+the area its `from` or a `to` names, or by the words of its `display` or
+`text`.
 
 **When and what kind** (0.9.9 and later). `onset` is the element in whichever
 form the source gives: a date as written, a period as `2019-04 – 2019-06`
@@ -2322,7 +2347,7 @@ matching rules), then the household's decisions (`overrides.json`).
 | `confidence` | The lowest of its members': `sure`, `likely` or `unsure`. |
 | `status` | `unsure` when the confidence is; else `waiting` when something is `expected`; else `complete`. |
 | `money` | The claim members' claim-level amounts, summed, as decimal strings: `billed`, `allowed`, `plan_paid`, `you_owe`, `discount` (`billed` − `allowed`) and `share`, the reasons for `you_owe` that the claims give (`deductible`, `copay`, `coinsurance`, `not_covered`). An amount some claim lacks is left out and named in `partial`. A claim with no `you_owe` of its own counts its share's parts added up, and `you_owe_added` is then `true`. A claim whose `allowed` is below zero counts `plan_paid` + `you_owe` as its allowed, and one with neither leaves `allowed` out. Absent with no claim. |
-| `members` | Every record and document in the event, each with `record` or `document`, its `kind` (a record kind, or a document type), its `title` (at most 120 characters) and `date`, its `role`, the `rule` that placed it and that placement's `confidence`. A claim adds `provider` and its amounts. A bill joined by its amount due (D3s) adds `matches`, the claim whose share it bills. `person` marks another person's paper (X2). `differs` is `true` of one whose sources differ on whether it is entered in error (0.9.9 and later), and absent otherwise. `role` is `facility`, `hospital`, `ancillary`, `office`, `dental`, `fill`, `vaccine`, `portal`, `contact`, `satellite` or `paper`; a reader ignores one it does not know. |
+| `members` | Every record and document in the event, each with `record` or `document`, its `kind` (a record kind, or a document type), its `title` (at most 120 characters) and `date`, its `role`, the `rule` that placed it and that placement's `confidence`. A claim adds `provider` and its amounts. A bill joined by its amount due (D3s) adds `matches`, the claim whose share it bills. `person` marks another person's paper (X2). `differs` is `true` of one whose sources differ on whether it is entered in error (0.9.9 and later), and absent otherwise. `role` is `facility`, `hospital`, `ancillary`, `office`, `dental`, `fill`, `vaccine`, `portal`, `contact`, `satellite`, `paper` or (0.9.14 and later) `message`; a reader ignores one it does not know. |
 | `expected` | What has not arrived: `doctor_claims`, `facility_claim`, `claim` or `bill`, with `why` in words and `since`, the day it was first expected. `doctor_claims` is expected of an `er` or `inpatient` event that has a facility claim and no other; `claim`, of a portal visit with no claim, whatever its `kind`. A fill or a vaccine expects no bill. |
 | `differences` | Where the sources disagree (a clinician's name, a date), each source's value, and the rule. |
 | `links` | Related events of a linked person: `newborn` (from a parent's stay to the child's care in it) and `born_during` (back). A reader ignores a relation it does not know. |

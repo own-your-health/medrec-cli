@@ -250,6 +250,7 @@ impl Folder {
         }
         crate::claims::link(&mut idx.records);
         crate::panels::link(&mut idx.records);
+        crate::messages::link(&mut idx.records);
         let rel = index_rel(p);
         let current: Option<PersonIndex> = self.read_json(&rel)?;
         if current.map(|c| c.rev).unwrap_or(0) != idx.rev {

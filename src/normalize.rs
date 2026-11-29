@@ -161,6 +161,20 @@ pub const FIELDS: &[(&str, &[&str])] = &[
             "results",
         ],
     ),
+    (
+        "message",
+        &[
+            "when",
+            "sent",
+            "received",
+            "from",
+            "to",
+            "category",
+            "text",
+            "attachments",
+            crate::messages::VISIT,
+        ],
+    ),
 ];
 
 /// The record a resource becomes, if it is one medrec indexes.
@@ -217,6 +231,7 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
         ),
         "Coverage" => ("coverage", &[], &["period.start"]),
         "ExplanationOfBenefit" => ("claim", &[], &["billablePeriod.start", "created"]),
+        "Communication" => ("message", &[], &["sent", "received"]),
         _ => return None,
     };
     let code_el = match rt {
@@ -227,6 +242,8 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
         "Immunization" => r.get("vaccineCode"),
         "Coverage" => r.get("type"),
         "ExplanationOfBenefit" => r.get("type"),
+        // A message is no coded fact.
+        "Communication" => None,
         _ => r.get("code"),
     };
     let code = code_el.and_then(|c| codeable(c, prefer));
@@ -417,6 +434,49 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
             put_str(&mut fields, "performer", printed(r, "performer"));
             put_str(&mut fields, "location", printed(r, "location"));
         }
+        "Communication" => {
+            put_str(&mut fields, "sent", path_str(r, "sent"));
+            put_str(&mut fields, "received", path_str(r, "received"));
+            put_str(&mut fields, "from", path_str(r, "sender.display"));
+            let to: Vec<Value> = list(r, "recipient")
+                .filter_map(|x| x.get("display")?.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(Value::from)
+                .collect();
+            if !to.is_empty() {
+                fields.insert("to".into(), to.into());
+            }
+            put(
+                &mut fields,
+                "category",
+                first(r, "category").map(concept_text),
+            );
+            let payload: Vec<&Value> = list(r, "payload").collect();
+            let text: Vec<Value> = payload
+                .iter()
+                .filter_map(|x| x.get("contentString")?.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(Value::from)
+                .collect();
+            if !text.is_empty() {
+                fields.insert("text".into(), text.into());
+            }
+            let attachments: Vec<Value> = payload
+                .iter()
+                .filter_map(|x| x.get("contentAttachment"))
+                .map(|a| {
+                    let title = a.get("title").and_then(Value::as_str);
+                    let title = title
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("Attachment");
+                    Value::from(title.trim())
+                })
+                .collect();
+            if !attachments.is_empty() {
+                fields.insert("attachments".into(), attachments.into());
+            }
+        }
         "Coverage" => {
             put_str(&mut fields, "payer", path_str(r, "payor.0.display"));
             put(&mut fields, "period", r.get("period").cloned());
@@ -550,6 +610,7 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
                 .and_then(|v| v.as_str().map(str::to_string)),
             "Coverage" => path_str(r, "payor.0.display").map(str::to_string),
             "ExplanationOfBenefit" => path_str(r, "provider.display").map(str::to_string),
+            "Communication" => topic(r),
             _ => None,
         })
         .unwrap_or_else(|| default_display(kind).into());
@@ -571,6 +632,12 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
             identity(r, &provenance),
             date.as_deref().unwrap_or("")
         ),
+        // Two messages alike in words and day are two messages.
+        "Communication" => format!(
+            "message|{}|{}",
+            identity(r, &provenance),
+            date.as_deref().unwrap_or("")
+        ),
         // A test of somebody else is none of the person's own.
         "Observation" if fields.contains_key(crate::about::FIELD) => crate::about::key(
             &merge_key(kind, code.as_ref(), &display, date.as_deref()),
@@ -586,7 +653,8 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
         fields.keys().collect::<Vec<_>>()
     );
     let words = word(r, rt, status.as_deref(), &fields, &provenance);
-    let lists = crate::panels::lists(r, &provenance);
+    let mut lists = crate::panels::lists(r, &provenance);
+    lists.extend(crate::messages::lists(r, &provenance));
     Some(Record {
         id: crate::ids::new("r"),
         kind: kind.into(),
@@ -843,6 +911,7 @@ pub(crate) fn default_display(kind: &str) -> &'static str {
         "procedure" => "Procedure",
         "coverage" => "Coverage",
         "claim" => "Claim",
+        "message" => "Message",
         _ => "Record",
     }
 }
@@ -1397,6 +1466,20 @@ fn put_str(m: &mut Map<String, Value>, k: &str, v: Option<&str>) {
     if let Some(v) = v.filter(|v| !v.is_empty()) {
         m.insert(k.into(), json!(v));
     }
+}
+
+/// Each element of an array at `key`.
+fn list<'a>(r: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    r.get(key).and_then(Value::as_array).into_iter().flatten()
+}
+
+/// What a message is about, as its topic says it.
+fn topic(r: &Value) -> Option<String> {
+    let t = r.get("topic")?;
+    let text = t.get("text").and_then(Value::as_str).map(str::trim);
+    let text = text.filter(|s| !s.is_empty()).map(str::to_string);
+    text.or_else(|| concept_text(t).as_str().map(str::to_string))
+        .filter(|s| !s.trim().is_empty())
 }
 
 #[cfg(test)]

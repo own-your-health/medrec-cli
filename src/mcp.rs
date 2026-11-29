@@ -280,6 +280,7 @@ pub enum Kind {
     Immunizations,
     Visits,
     Procedures,
+    Messages,
     Results,
     Tests,
     Reports,
@@ -294,13 +295,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 17] = [
+    pub const ALL: [Kind; 18] = [
         Kind::Medications,
         Kind::Conditions,
         Kind::Allergies,
         Kind::Immunizations,
         Kind::Visits,
         Kind::Procedures,
+        Kind::Messages,
         Kind::Results,
         Kind::Tests,
         Kind::Reports,
@@ -331,6 +333,7 @@ impl Kind {
             Kind::Immunizations => "immunization",
             Kind::Visits => "encounter",
             Kind::Procedures => "procedure",
+            Kind::Messages => "message",
             Kind::Results | Kind::Tests => "result",
             Kind::Reports => "report",
             Kind::Claims => "claim",

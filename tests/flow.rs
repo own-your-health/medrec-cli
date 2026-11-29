@@ -2511,6 +2511,91 @@ fn a_text_or_json_binary_is_kept_as_itself_and_json_gives_only_words() {
 }
 
 #[test]
+fn a_portal_message_is_a_record_of_its_visit_and_found_by_its_words() {
+    let base = Env::new("messages");
+    setup(&base);
+    let e = provider_env(&base, &medrec::testdata::stream_with_messages());
+    let import = || {
+        e.ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            "pat-0001",
+            "--person",
+            "Robin",
+        ])
+    };
+    import();
+    let list = e.ok(&["messages"]);
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{list}");
+    let mut index = None;
+    for entry in std::fs::read_dir(e.records()).unwrap() {
+        if let Ok(t) = std::fs::read_to_string(entry.unwrap().path().join("index.json")) {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if !v["records"].as_array().unwrap().is_empty() {
+                index = Some(v);
+            }
+        }
+    }
+    let index = index.unwrap();
+    let records = index["records"].as_array().unwrap();
+    let visit = records.iter().find(|r| r["kind"] == "encounter").unwrap();
+    let named = records
+        .iter()
+        .find(|r| r["kind"] == "message" && r["display"] == "Example follow-up question")
+        .unwrap();
+    assert_eq!(named["fields"]["visit"], visit["id"]);
+    assert_eq!(named["fields"]["from"], "Example Clinician");
+    assert_eq!(
+        named["fields"]["text"],
+        serde_json::json!(["Example reply about the visit."])
+    );
+    assert_eq!(
+        named["fields"]["attachments"],
+        serde_json::json!(["Example handout"])
+    );
+    assert!(named.get("code").is_none_or(Value::is_null), "{named}");
+    let alone = records
+        .iter()
+        .find(|r| r["kind"] == "message" && r["display"] == "Message")
+        .unwrap();
+    assert!(alone["fields"].get("visit").is_none(), "{alone}");
+    // The visit's event holds the message that names it, and only that one.
+    let events = e.ok(&["events", "list"]);
+    let members: Vec<&Value> = events["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|ev| ev["members"].as_array().unwrap())
+        .filter(|m| m["role"] == "message")
+        .collect();
+    assert_eq!(members.len(), 1, "{events}");
+    assert_eq!(members[0]["record"], named["id"]);
+    assert_eq!(members[0]["rule"], "E6");
+    // Found by what it says.
+    let found = e.ok(&["search", "reminder"]);
+    assert!(
+        found["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == alone["id"]),
+        "{found}"
+    );
+    // A message adds no other record.
+    let kinds: Vec<&str> = records.iter().filter_map(|r| r["kind"].as_str()).collect();
+    assert_eq!(kinds.iter().filter(|k| **k == "message").count(), 2);
+    let again = import();
+    assert_eq!(again["records_added"], 0, "{again}");
+    assert_eq!(again["records_updated"], 0, "{again}");
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+#[test]
 fn a_document_rendered_again_on_a_later_export_is_not_filed_twice() {
     let base = Env::new("rendered-again");
     setup(&base);

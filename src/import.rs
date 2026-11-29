@@ -2744,7 +2744,7 @@ fn replace(existing: &mut Record, i: usize, incoming: Provenance) {
 /// A claim's links (`claims::link`) and a panel's (`panels::link`) follow from
 /// other records and are left out.
 fn same_content(a: &Record, b: &Record) -> bool {
-    let fields = if a.kind == "claim" {
+    let fields = if a.kind == "claim" || a.kind == "message" {
         crate::claims::without_links(&a.fields) == crate::claims::without_links(&b.fields)
     } else {
         panels::without_links(&a.fields) == panels::without_links(&b.fields)

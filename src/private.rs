@@ -536,6 +536,23 @@ fn record_why(r: &Record) -> Option<Why> {
             .or_else(|| by_names(&["performer", "location"])),
         "encounter" => by_names(&["service_provider", "location", "practitioner"])
             .or_else(|| Some(Why::of(said_area()?, "words"))),
+        // A message is private by who it is between, or by what it says.
+        "message" => by_names(&["from"])
+            .or_else(|| {
+                let to = r.fields.get("to").and_then(Value::as_array);
+                let to = to.into_iter().flatten().filter_map(Value::as_str);
+                to.into_iter()
+                    .find_map(|n| first_area(&PLACES, n))
+                    .map(|area| Why::of(area, "provider"))
+            })
+            .or_else(|| {
+                let text = r.fields.get("text").and_then(Value::as_array);
+                let text = text.into_iter().flatten().filter_map(Value::as_str);
+                std::iter::once(r.display.as_str())
+                    .chain(text)
+                    .find_map(words)
+                    .map(|area| Why::of(area, "words"))
+            }),
         "medication" => std::iter::once(r.display.as_str())
             .chain(r.code.as_ref().and_then(|c| c.display.as_deref()))
             .find_map(medicine)

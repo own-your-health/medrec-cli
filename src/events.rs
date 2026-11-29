@@ -1835,6 +1835,20 @@ fn portal_into_events(
             ));
         }
     }
+
+    // E6: a message joins the event of the visit it names, and no other.
+    for r in records.iter().filter(|r| r.kind == "message") {
+        let Some(visit) = crate::messages::visit(r) else {
+            continue;
+        };
+        if let Some(ev) = evs
+            .iter_mut()
+            .find(|ev| ev.members.iter().any(|m| m.id == visit))
+        {
+            ev.members
+                .push(record_member(dates, r, "message", "E6", Conf::Sure, false));
+        }
+    }
 }
 
 // ---------------------------------------------------------------- D: papers
