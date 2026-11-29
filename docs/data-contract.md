@@ -3238,7 +3238,11 @@ nothing is private.
   them out of answers about the whole household as it does private items,
   counts them in the same `private-left-out` count, and shows them in an
   answer about their person, with no `private` mark. Naming one includes it
-  as it does any item. Absent when there are none. Views from 0.9.4 and
+  as it does any item. Absent when there are none. **`unjudged_cards`**
+  (0.9.20 and later) is the same for card charges: the `c_` ids of those
+  `bills.json` `cards` lists with no near `events` and no `same_as`, which
+  no visit's privacy reaches. A reader holds them back from answers about
+  the whole household in the same way. Views from 0.9.4 and
   earlier have neither map: a reader judges a study from its `report`, or
   treats it as unreported.
 - **`marks_unreadable`**: `true` when the person's `marks.json` does not

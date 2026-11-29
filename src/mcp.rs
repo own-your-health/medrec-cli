@@ -753,6 +753,7 @@ impl PrivateItems {
             out.clear
                 .extend(clear.filter_map(|id| id.as_str().map(str::to_string)));
             out.held.extend(items.unreported_studies);
+            out.held.extend(items.unjudged_cards);
             out.areas.extend(items.items);
         }
         Ok(out)

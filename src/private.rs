@@ -692,6 +692,15 @@ pub fn build(
     let mut ties = papers_tied(idx);
     let bills = crate::bills::build_with_cards(p, idx, texts, &built.events, &[], &all_marks.cards);
     ties.extend(crate::bills::ties(&bills));
+    // A charge near no event and the same as no source's payment: nothing
+    // judges it, so the household's answers hold it back.
+    let unjudged: Vec<String> = bills["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["events"].as_array().is_none_or(Vec::is_empty) && c.get("same_as").is_none())
+        .filter_map(|c| c["card"].as_str().map(str::to_string))
+        .collect();
     // What a source's bill follows: the claim it bills and its event.
     let follows = crate::bills::record_ties(&bills);
     if let Some(whole) = &built.whole {
@@ -780,6 +789,9 @@ pub fn build(
     }
     if !unreported.is_empty() {
         out["unreported_studies"] = unreported.into();
+    }
+    if !unjudged.is_empty() {
+        out["unjudged_cards"] = unjudged.into();
     }
     let of_fields = Judges {
         clinicians: &clinicians,
@@ -1302,6 +1314,9 @@ pub struct Private {
     pub items: BTreeMap<String, String>,
     /// Studies no report judges: held back from household-wide answers.
     pub unreported_studies: Vec<String>,
+    /// Card charges near no event and the same as no payment: held back
+    /// from household-wide answers too (0.9.20 and later).
+    pub unjudged_cards: Vec<String>,
 }
 
 impl Private {
@@ -1315,15 +1330,17 @@ impl Private {
                 }
             }
         }
-        let unreported_studies = v["unreported_studies"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|x| x.as_str().map(str::to_string))
-            .collect();
+        let ids = |k: &str| -> Vec<String> {
+            v[k].as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        };
         Private {
             items,
-            unreported_studies,
+            unreported_studies: ids("unreported_studies"),
+            unjudged_cards: ids("unjudged_cards"),
         }
     }
 

@@ -506,6 +506,33 @@ fn a_sources_bill_is_listed_with_the_bills() {
         Some(b) => std::fs::write(&state, b).unwrap(),
         None => std::fs::remove_file(&state).unwrap(),
     }
+    // A charge kept near no event and the same as no payment: nothing judges
+    // it, so only an answer about Robin has it.
+    let marks = robin_dir.join("marks.json");
+    let mut m: Value = serde_json::from_slice(&std::fs::read(&marks).unwrap()).unwrap();
+    m["cards"].as_array_mut().unwrap().push(json!({
+        "transaction": "tx-alone", "merchant": "Example Nowhere Shop", "date": "2026-03-20",
+        "amount": {"amount": "7.00", "currency": "USD"}}));
+    std::fs::write(&marks, serde_json::to_vec(&m).unwrap()).unwrap();
+    e.ok(&["views", "write"]);
+    let mine = call(&t, RECORDS, json!({"kind": "bills", "person": "Robin"}));
+    let mine = assert_fits(&t, RECORDS, &mine).clone();
+    let alone = mine["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["source"] == "Example Nowhere Shop")
+        .unwrap_or_else(|| panic!("{mine}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let all = call(&t, RECORDS, json!({"kind": "bills"}));
+    let all = assert_fits(&t, RECORDS, &all).clone();
+    assert!(!all.to_string().contains(&alone), "{all}");
+    assert!(
+        all.to_string().contains(card["id"].as_str().unwrap()),
+        "{all}"
+    );
     // The summary lists the bill by what it says is owed, not its statement.
     let r = call(&t, SUMMARY, json!({"person": "Robin"}));
     let v = assert_fits(&t, SUMMARY, &r).clone();
