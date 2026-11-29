@@ -39,6 +39,10 @@ pub const PROVIDER_INFO_UNPROFILED: &str =
 /// The same that also reads downloaded files (`records-files`).
 pub const PROVIDER_INFO_FILES: &str =
     include_str!("../tests/fixtures/stream/fakeprov-info-files.json");
+/// The same that also reads its site in `auth status --check`
+/// (`auth-status-check`), given when `FAKEPROV_CHECK_CAP` is set.
+pub const PROVIDER_INFO_CHECK: &str =
+    include_str!("../tests/fixtures/stream/fakeprov-info-check.json");
 /// The same for a provider that needs no login.
 pub const PROVIDER_INFO_NO_LOGIN: &str =
     include_str!("../tests/fixtures/stream/fakeprov-info-no-login.json");
@@ -478,6 +482,11 @@ pub fn write_provider(provider: &Path, stream: &str) -> PathBuf {
         PROVIDER_INFO_FILES_ONLY,
     )
     .unwrap();
+    std::fs::write(
+        provider.join("fakeprov-info-check.json"),
+        PROVIDER_INFO_CHECK,
+    )
+    .unwrap();
     std::fs::write(provider.join("fakeprov-profiles.json"), PROVIDER_PROFILES).unwrap();
     let script = provider.join("fakeprov");
     write(
@@ -489,7 +498,7 @@ d='{0}'
 case "$1" in
   info) case "$FAKEPROV_INFO" in
       unprofiled|no-login|files|files-only) cat "$d/fakeprov-info-$FAKEPROV_INFO.json" ;;
-      *) cat "$d/fakeprov-info.json" ;;
+      *) if [ -n "$FAKEPROV_CHECK_CAP" ]; then cat "$d/fakeprov-info-check.json"; else cat "$d/fakeprov-info.json"; fi ;;
     esac ;;
   profiles) cat "$d/fakeprov-profiles.json" ;;
   auth)
@@ -501,8 +510,10 @@ case "$1" in
       status)
         mode="${{FAKEPROV_AUTH:-ok}}"
         [ -f "$d/auth-state" ] && mode=$(cat "$d/auth-state")
+        case " $* " in *" --check "*) [ -n "$FAKEPROV_CHECK" ] && mode="$FAKEPROV_CHECK" ;; esac
         case "$mode" in
           hang) sleep 600 ;;
+          fail) echo "fakeprov: the portal answered 503" >&2; exit 5 ;;
           expired) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":true,"session_valid":false}}' ;;
           signed-out) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":false}}' ;;
           short) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":true,"session_valid":true,"renews":false,"lasts_secs":1800}}' ;;

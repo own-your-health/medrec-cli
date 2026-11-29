@@ -33,6 +33,10 @@ use pk_cli_config::profile::{ProfileList, ProfileName};
 use pk_cli_core::CliError;
 use pk_med_records::LOGIN_PROFILES;
 pub use pk_med_records::RECORDS_FILES;
+
+/// The capability of a provider whose `auth status --check` reads its site
+/// once, a read the site counts as use, and prints `auth-status/v1`.
+pub const AUTH_STATUS_CHECK: &str = "auth-status-check";
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -96,6 +100,10 @@ pub struct Provider {
     pub login_profiles: bool,
     /// Its export also reads downloaded files (`--from-files`).
     pub records_files: bool,
+    /// Its `auth status --check` is one read of its site that the site
+    /// counts as use (`auth-status-check`), so a keepalive may run it.
+    #[serde(skip)]
+    pub auth_status_check: bool,
     /// `info.auth.login_hint`: its own sign-in command.
     #[serde(skip)]
     pub login_hint: Option<String>,
@@ -120,6 +128,7 @@ pub fn probe(cli: &str) -> Provider {
         profiles: Vec::new(),
         login_profiles: false,
         records_files: false,
+        auth_status_check: false,
         login_hint: None,
         note: None,
     };
@@ -175,6 +184,7 @@ pub fn probe(cli: &str) -> Provider {
             .is_some_and(|a| a.iter().any(|c| c.as_str() == Some(capability)))
     };
     p.login_profiles = has(LOGIN_PROFILES);
+    p.auth_status_check = has(AUTH_STATUS_CHECK);
     p.login_hint = v
         .pointer("/auth/login_hint")
         .and_then(Value::as_str)

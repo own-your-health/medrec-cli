@@ -88,8 +88,25 @@ pub fn usable(state: &str) -> bool {
 
 /// `<cli> auth status --json [--profile <p>]`, waiting at most `wait`.
 pub fn read(provider: &Provider, profile: Option<&str>, wait: Duration) -> Read {
+    read_with(provider, profile, wait, &[])
+}
+
+/// [`read`] with `extra` arguments after `--json`.
+pub fn read_with(
+    provider: &Provider,
+    profile: Option<&str>,
+    wait: Duration,
+    extra: &[&str],
+) -> Read {
+    let shown = [provider.cli.as_str(), "auth", "status", "--json"]
+        .iter()
+        .chain(extra)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut cmd = Bounded::new(&provider.path)
         .args(["auth", "status", "--json"])
+        .args(extra.iter().copied())
         .timeout(wait)
         .max_stdout(1024 * 1024);
     if let Some(p) = profile {
@@ -114,16 +131,13 @@ pub fn read(provider: &Provider, profile: Option<&str>, wait: Duration) -> Read 
             }
         }
         _ if ran.code != Some(0) => Read::Failed(format!(
-            "`{} auth status --json` exited {}",
-            provider.cli,
+            "`{}` exited {}",
+            shown,
             ran.code
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "on a signal".into())
         )),
-        _ => Read::Failed(format!(
-            "`{} auth status --json` printed no auth-status/v1",
-            provider.cli
-        )),
+        _ => Read::Failed(format!("`{shown}` printed no auth-status/v1")),
     }
 }
 

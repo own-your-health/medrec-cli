@@ -67,6 +67,24 @@ pub struct PassReport {
     pub attempts: Vec<AttemptRow>,
     pub requests: Vec<RequestRow>,
     pub status_written: bool,
+    /// Each keepalive this pass ran (`policy::keep_alive_within`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept_alive: Vec<KeptRow>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct KeptRow {
+    pub source: String,
+    pub cli: String,
+    /// `ok`, the sign-in state it found (`expired`, `signed_out`),
+    /// `timeout`, `failed`, or `unsupported` (its CLI lists no
+    /// `auth-status-check`).
+    pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// What to run when the source now waits on a person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -417,6 +435,217 @@ fn due_by_local(local: &state::Local, id: &str, b: &Binding, now: i64) -> bool {
         .is_none_or(|t| t <= now)
 }
 
+/// Failed keepalives in a row, each but the last tried again on the next
+/// pass; after them the keepalive waits its usual time, and
+/// `sign_in.keep_alive_error` says why.
+const KEEP_ALIVE_RETRIES: u32 = 3;
+/// How much earlier than the idle limit requires a keepalive runs, for a
+/// pass that starts late.
+const KEEP_ALIVE_SLACK: i64 = 60;
+
+/// Whether a scheduled pass keeps a source's session alive now: its CLI is
+/// one medrec keeps signed in, it is not paused, its sign-in was last read
+/// usable and wants no person, and either the last keepalive failed (within
+/// [`KEEP_ALIVE_RETRIES`]) or the next pass would come too late for the
+/// site's idle limit since its last sign-in read, keepalive or import.
+fn keep_alive_due(
+    e: &SourceStatus,
+    kept: Option<&state::Kept>,
+    ran: Option<i64>,
+    b: &Binding,
+    now: i64,
+    pass_every: u64,
+) -> bool {
+    let Some(within) = policy::keep_alive_within(&b.cli) else {
+        return false;
+    };
+    if b.paused.is_some() || e.sign_in.needs_person.is_some() || !signin::usable(&e.sign_in.state) {
+        return false;
+    }
+    if kept
+        .and_then(|k| k.unsupported)
+        .is_some_and(|at| now - at < policy::DAY as i64)
+    {
+        return false;
+    }
+    // A failed keepalive is tried again on the next pass, unless the
+    // provider has run since, which used the session itself.
+    if kept.is_some_and(|k| {
+        (1..KEEP_ALIVE_RETRIES).contains(&k.failures) && ran.is_none_or(|r| r < k.tried)
+    }) {
+        return true;
+    }
+    let checked = e.sign_in.checked_at.as_deref().and_then(time::parse);
+    let last = kept.map(|k| k.tried).max(checked).max(ran);
+    last.is_none_or(|t| now - t + pass_every as i64 + KEEP_ALIVE_SLACK >= within as i64)
+}
+
+/// [`keep_alive_due`] by what this machine last wrote, for an idle pass.
+fn keep_alive_due_by_local(
+    local: &state::Local,
+    id: &str,
+    b: &Binding,
+    now: i64,
+    pass_every: u64,
+) -> bool {
+    local
+        .status
+        .as_ref()
+        .and_then(|s| s.sources.iter().find(|e| e.source == id))
+        .is_some_and(|e| {
+            keep_alive_due(
+                e,
+                local.kept_alive.get(id),
+                local.ran_at.get(id).copied(),
+                b,
+                now,
+                pass_every,
+            )
+        })
+}
+
+/// A source's wait on a person, kept from since it began.
+fn wait_on_person(e: &mut SourceStatus, reason: &str, command: &str) {
+    e.sign_in.needs_person = Some(NeedsPerson {
+        reason: reason.into(),
+        since: e
+            .sign_in
+            .needs_person
+            .as_ref()
+            .filter(|n| n.reason == reason)
+            .map(|n| n.since.clone())
+            .unwrap_or_else(|| time::fmt(time::now())),
+        command: command.into(),
+    });
+}
+
+/// One keepalive at `now`: `auth status --json` with the CLI's read of its
+/// site. `true` when it changed what `status.json` says (the session is
+/// gone, its read waits on a person, or keepalives keep failing), so the
+/// pass writes it at once.
+fn keep_alive(
+    id: &str,
+    b: &Binding,
+    e: &mut SourceStatus,
+    local: &mut state::Local,
+    report: &mut PassReport,
+    now: i64,
+) -> bool {
+    let kept = local.kept_alive.entry(id.to_string()).or_default();
+    kept.tried = now;
+    let provider = import::probe(&b.cli);
+    let command = sign_in_command(id);
+    let mut row = KeptRow {
+        source: id.into(),
+        cli: b.cli.clone(),
+        outcome: "failed".into(),
+        error: None,
+        command: None,
+    };
+    let wait = signin::scheduled_wait();
+    let profile = b.provider_profile.as_deref();
+    let mut changed = false;
+    let failed: Option<String> = if !provider.usable() || !provider.login_profiles {
+        Some(format!(
+            "`{}` cannot be kept signed in ({})",
+            b.cli, provider.status
+        ))
+    } else if !provider.auth_status_check {
+        // An older CLI: nothing to run, and nothing to fix but an upgrade.
+        // Asked again a day later.
+        row.outcome = "unsupported".into();
+        row.error = Some(format!(
+            "`{}` {} lists no `{}`, so its session is not kept; update it to a version that does",
+            b.cli,
+            provider.version.as_deref().unwrap_or("of unknown version"),
+            import::AUTH_STATUS_CHECK
+        ));
+        kept.unsupported = Some(now);
+        report.kept_alive.push(row);
+        return false;
+    } else {
+        kept.unsupported = None;
+        kept.read = Some(now);
+        e.sign_in.checked_at = Some(time::fmt(now));
+        match signin::read_with(&provider, profile, wait, &policy::KEEP_ALIVE_ARGS) {
+            signin::Read::Read {
+                state, expires_at, ..
+            } => {
+                e.sign_in.state = state.into();
+                e.sign_in.expires_at = expires_at;
+                if signin::usable(state) {
+                    row.outcome = "ok".into();
+                    kept.ok = Some(now);
+                    e.sign_in.kept_alive_at = Some(time::fmt(now));
+                } else {
+                    row.outcome = state.into();
+                    row.command = Some(command.clone());
+                    wait_on_person(e, "sign_in", &command);
+                    e.next_run_at = None;
+                    changed = true;
+                }
+                None
+            }
+            // The read of the site outlived its wait: a Keychain approval
+            // nobody gave only when the local read waits too; otherwise a
+            // slow site, tried again on the next pass.
+            signin::Read::TimedOut => {
+                row.outcome = "timeout".into();
+                match signin::read(&provider, profile, wait) {
+                    signin::Read::TimedOut => {
+                        e.sign_in.state = "unknown".into();
+                        row.command = Some(command.clone());
+                        wait_on_person(e, "keychain", &command);
+                        e.next_run_at = None;
+                        changed = true;
+                        None
+                    }
+                    signin::Read::Read {
+                        state, expires_at, ..
+                    } if !signin::usable(state) => {
+                        e.sign_in.state = state.into();
+                        e.sign_in.expires_at = expires_at;
+                        row.outcome = state.into();
+                        row.command = Some(command.clone());
+                        wait_on_person(e, "sign_in", &command);
+                        e.next_run_at = None;
+                        changed = true;
+                        None
+                    }
+                    _ => Some(format!(
+                        "`{} auth status --json {}` gave no answer within {} s",
+                        b.cli,
+                        policy::KEEP_ALIVE_ARGS.join(" "),
+                        wait.as_secs()
+                    )),
+                }
+            }
+            signin::Read::Failed(msg) => Some(msg),
+        }
+    };
+    match failed {
+        None => kept.failures = 0,
+        Some(msg) => {
+            kept.failures += 1;
+            let msg = clip(&msg, MESSAGE_MAX);
+            row.error = Some(msg.clone());
+            kept.error = Some(msg);
+        }
+    }
+    if kept.failures == 0 {
+        kept.error = None;
+    }
+    let shown = (kept.failures >= KEEP_ALIVE_RETRIES)
+        .then(|| kept.error.clone())
+        .flatten();
+    if e.sign_in.keep_alive_error != shown {
+        e.sign_in.keep_alive_error = shown;
+        changed = true;
+    }
+    report.kept_alive.push(row);
+    changed
+}
+
 /// The top-level files of `_requests/` (one listing; `done/` is not read).
 fn pending(store: &Store) -> Result<Vec<pk_cli_drive::FileEntry>, CliError> {
     Ok(store
@@ -741,7 +970,10 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
         // A request file answered already that medrec could not remove
         // costs nothing past the listing.
         let waiting = listing.iter().any(|e| !local.left.contains(&e.rel));
-        if !waiting && !due && !heartbeat_due {
+        let keep = bound
+            .iter()
+            .any(|(id, b)| keep_alive_due_by_local(&local, id, b, started, every));
+        if !waiting && !due && !keep && !heartbeat_due {
             report.status = "idle".into();
             return Ok(report);
         }
@@ -1393,6 +1625,59 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
     // The event decisions' views, once.
     drop(events_folder);
 
+    // A session kept signed in between imports: one read of its site for
+    // each source still in household.json with the CLI it was set up with,
+    // when this pass ran no provider for it. What it changed is written at
+    // once; its last keepalive otherwise goes with the next write.
+    let mut kept_changed = false;
+    for (id, b) in bound {
+        if policy::keep_alive_within(&b.cli).is_none() {
+            continue;
+        }
+        let Some(e) = entries.get_mut(id) else {
+            continue;
+        };
+        let in_household = source_of(id)
+            .is_some_and(|s| s.cli.as_deref() == Some(b.cli.as_str()) && plain_cli(&b.cli));
+        let ran = local.ran_at.get(id).copied();
+        // Due by now, after this pass's exports; its time is the pass's
+        // start, the earlier, so the next one comes no later.
+        let now = time::now();
+        if mode == Mode::Scheduled
+            && keep_alive_due(e, local.kept_alive.get(id), ran, b, now, every)
+        {
+            if !in_household {
+                // Not kept, nor read: counted as tried, with no retry
+                // pending, so the next passes can be idle.
+                let k = local.kept_alive.entry(id.clone()).or_default();
+                k.tried = started;
+                k.failures = 0;
+                k.error = None;
+            } else if !settling {
+                kept_changed |= keep_alive(id, b, e, &mut local, &mut report, started);
+            }
+        }
+        if let Some(k) = local.kept_alive.get(id) {
+            let later = |shown: &Option<String>, at: Option<i64>| {
+                let then = shown.as_deref().and_then(time::parse);
+                if at.is_some() && at > then {
+                    at.map(time::fmt)
+                } else {
+                    shown.clone()
+                }
+            };
+            e.sign_in.kept_alive_at = later(&e.sign_in.kept_alive_at, k.ok);
+            e.sign_in.checked_at = later(&e.sign_in.checked_at, k.read);
+            e.sign_in.keep_alive_error = (k.failures >= KEEP_ALIVE_RETRIES)
+                .then(|| k.error.clone())
+                .flatten();
+        }
+    }
+    if kept_changed {
+        writer.status(&entries, &mut local)?;
+        state::save(&location, &local)?;
+    }
+
     // Old outcomes go, once a day.
     if started - local.pruned_at >= 86400 {
         // An answer whose request file is still there is what keeps that
@@ -1414,6 +1699,7 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
 
     if !writer.wrote
         && (heartbeat_due
+            || kept_changed
             || !parsed.is_empty()
             || !want.is_empty()
             || mode == Mode::Manual
@@ -1562,19 +1848,7 @@ fn prepare(
     declared: &mut BTreeMap<String, signin::Declared>,
 ) -> Result<import::Request, String> {
     let command = sign_in_command(&src.id);
-    let needs = |reason: &str, e: &mut SourceStatus| {
-        e.sign_in.needs_person = Some(NeedsPerson {
-            reason: reason.into(),
-            since: e
-                .sign_in
-                .needs_person
-                .as_ref()
-                .filter(|n| n.reason == reason)
-                .map(|n| n.since.clone())
-                .unwrap_or_else(|| time::fmt(time::now())),
-            command: command.clone(),
-        });
-    };
+    let needs = |reason: &str, e: &mut SourceStatus| wait_on_person(e, reason, &command);
     if !provider.usable() {
         a.error = Some(ErrorInfo {
             code: "provider".into(),
@@ -2284,4 +2558,51 @@ pub fn read_status(cfg: &Config) -> Result<Option<Status>, CliError> {
 /// app: `<YYYYMMDDTHHMMSSZ>_<id>.json`.
 pub fn request_name(at: i64, id: &str) -> String {
     format!("{}_{id}.json", time::compact(at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// When a scheduled pass keeps a session: by the idle limit, the retry
+    /// after a failure, and an import since.
+    #[test]
+    fn a_keepalive_is_due_by_its_idle_limit_and_retries_until_an_import() {
+        let binding = |cli: &str| -> Binding {
+            serde_json::from_value(serde_json::json!({ "cli": cli })).unwrap()
+        };
+        let b = binding("fertemr");
+        let mut e: SourceStatus = serde_json::from_value(serde_json::json!({
+            "source": "s_test", "person": "p_test", "cli": "fertemr", "organization": null,
+            "auto": true, "paused": null, "min_interval_secs": 86400, "failures": 0,
+            "next_run_at": null,
+            "sign_in": {"state": "ok", "expires_at": null, "checked_at": null, "needs_person": null},
+            "last_attempt": null, "last_success": null
+        }))
+        .unwrap();
+        let now = 10_000;
+        let kept = |tried: i64, failures: u32| state::Kept {
+            tried,
+            failures,
+            ..state::Kept::default()
+        };
+        let due = |e: &SourceStatus, k: Option<state::Kept>, ran: Option<i64>| {
+            keep_alive_due(e, k.as_ref(), ran, &b, now, 300)
+        };
+        // By the idle limit: 20 minutes less a pass and a minute's slack.
+        assert!(due(&e, Some(kept(now - 840, 0)), None));
+        assert!(!due(&e, Some(kept(now - 839, 0)), None));
+        assert!(!due(&e, Some(kept(now - 900, 0)), Some(now - 60)));
+        // A failed one is tried on the next pass, twice, unless the
+        // provider ran since.
+        assert!(due(&e, Some(kept(now - 300, 1)), None));
+        assert!(due(&e, Some(kept(now - 300, 2)), Some(now - 600)));
+        assert!(!due(&e, Some(kept(now - 300, 2)), Some(now - 100)));
+        assert!(!due(&e, Some(kept(now - 300, 3)), None));
+        // Never for a session that needs a person, nor a site not kept.
+        e.sign_in.state = "expired".into();
+        assert!(!due(&e, None, None));
+        e.sign_in.state = "ok".into();
+        assert!(!keep_alive_due(&e, None, None, &binding("uhc"), now, 300));
+    }
 }

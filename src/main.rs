@@ -3087,6 +3087,16 @@ fn refresh_cmd(cli: &Cli, a: &RefreshArgs, store: &ConfigStore) -> Result<(), Cl
                 }
                 println!("{line}");
             }
+            for k in &r.kept_alive {
+                let mut line = format!("  {} {} keepalive {}", k.source, k.cli, k.outcome);
+                if let Some(e) = &k.error {
+                    line.push_str(&format!(" ({e})"));
+                }
+                if let Some(c) = &k.command {
+                    line.push_str(&format!("; run `{c}`"));
+                }
+                println!("{line}");
+            }
             for q in &r.requests {
                 let why = q.cause.as_deref().map(|c| format!(" ({c})"));
                 println!(
@@ -3247,6 +3257,14 @@ fn refresh_cmd(cli: &Cli, a: &RefreshArgs, store: &ConfigStore) -> Result<(), Cl
                             "needs_person",
                         ],
                     );
+                    for e in &s.sources {
+                        if let Some(why) = &e.sign_in.keep_alive_error {
+                            println!(
+                                "{}: its session is not being kept signed in: {why}",
+                                e.source
+                            );
+                        }
+                    }
                 }
             }
             Ok(())

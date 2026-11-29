@@ -103,6 +103,36 @@ pub struct Local {
     /// sign-in's life (`signin::Declared`), over medrec's table.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub declared: std::collections::BTreeMap<String, super::signin::Declared>,
+    /// When each source's keepalive last ran, and last found its session
+    /// accepted (Unix seconds), by source: a quiet pass writes no
+    /// `status.json`, so the times are kept here.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub kept_alive: std::collections::BTreeMap<String, Kept>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    /// When it last ran.
+    pub tried: i64,
+    /// When it last found the session accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<i64>,
+    /// When it last read the provider's sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<i64>,
+    /// Failed keepalives in a row, and the last one's message.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// When its CLI last listed no `auth-status-check`: asked again a day
+    /// later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<i64>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn local_path(location: &Location) -> Result<PathBuf, CliError> {

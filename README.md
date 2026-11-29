@@ -418,7 +418,8 @@ writes in `_requests/` when someone presses Refresh), or now, and records
 every attempt in `_status/` ([data contract](docs/data-contract.md)). The
 app shows `_status/` and asks for refreshes from a phone. A
 scheduled pass lists `_requests/` once; when nothing is requested, nothing
-is due and the hourly heartbeat is not due, it stops there.
+is due, no session needs a keepalive (below) and the hourly heartbeat is not
+due, it stops there.
 
 | Provider | Least time between imports | Default schedule |
 |---|---|---|
@@ -453,6 +454,35 @@ the provider refuses for its sign-in (exit 3), as a member site does with a
 session `auth status` still reads as valid. `medrec refresh` at the terminal
 waits up to 10 minutes for an approval. `--scheduled` runs a pass as the
 LaunchAgent does.
+
+One site is kept signed in between imports (0.9.17 and later): `fertemr`,
+whose portal ends a session after 20 to 40 minutes idle (fertemr's own
+README). A scheduled pass that runs no provider for a `fertemr` source, as
+when it is not due or a request waits its guard, reads the portal once
+when the next pass would come within a minute of 20 minutes since the
+source's last sign-in read, import or keepalive. The read is `fertemr auth
+status --json --check --profile <LOGIN>`, with the same 30-second limit,
+about every 15 minutes: some 96 small requests a day. It needs a `fertemr`
+whose `info` lists `auth-status-check` (0.1.3 and later): with an older one
+nothing is read, the pass report says so, and it is asked again a day
+later. It runs for a source
+imported only on request too, but not for a paused one, nor one
+`household.json` no longer gives with that CLI.
+
+- A refused session marks the source as needing a person, as above, and no
+  keepalive runs until `medrec refresh sign-in <id>` has.
+- A read that outlives its limit is followed by the local read (`auth
+  status` without `--check`). If that outlives the limit too, it is a
+  Keychain wait. If it finds the session unusable, the source needs a
+  person, as for a refused session. Otherwise the keepalive counts as
+  failed and is tried again (below).
+- A read that fails is tried on the next pass, up to three in a row. After
+  three, `status.json` gives the reason (`sign_in.keep_alive_error`) until
+  one succeeds.
+
+Every other site's session ends when it ends. The keepalive counts on a
+pass every 5 minutes, the default. With a longer `--pass-every`, a session
+can go idle past 20 minutes.
 
 medrec's own Drive sign-in is held to a stricter rule: a scheduled pass
 raises no Keychain dialog for it. It reads the key first, with macOS's

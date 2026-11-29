@@ -53,6 +53,26 @@ pub fn lasts_secs(cli: &str) -> Option<u64> {
     }
 }
 
+/// How soon a session must see a request to stay signed in, for the one
+/// site medrec keeps signed in between imports: fertemr, whose portal ends a
+/// session after 20 to 40 minutes idle (fertemr's README) and sets it no
+/// shorter fixed age. `None`: medrec keeps no session alive. `MEDREC_TEST_KEEP_ALIVE_CLI` names one
+/// more CLI (tests only).
+pub fn keep_alive_within(cli: &str) -> Option<u64> {
+    let test = crate::store::test_hook("MEDREC_TEST_KEEP_ALIVE_CLI");
+    match cli {
+        "fertemr" => Some(KEEP_ALIVE_WITHIN),
+        c if test.as_deref().and_then(|t| t.to_str()) == Some(c) => Some(KEEP_ALIVE_WITHIN),
+        _ => None,
+    }
+}
+
+const KEEP_ALIVE_WITHIN: u64 = 1200;
+
+/// What a keepalive adds to `auth status --json`: fertemr's one read of the
+/// portal, which a session counts as use.
+pub const KEEP_ALIVE_ARGS: [&str; 1] = ["--check"];
+
 /// The shortest time between two imports of a source from `cli`.
 pub fn min_interval(cli: &str) -> u64 {
     match reach(cli) {
@@ -89,6 +109,21 @@ mod tests {
         assert_eq!(renews("labcorp"), None);
         assert_eq!(lasts_secs("uhc"), Some(2400));
         assert_eq!(lasts_secs("mychart"), None);
+    }
+
+    #[test]
+    fn only_fertemr_is_kept_signed_in() {
+        assert_eq!(keep_alive_within("fertemr"), Some(1200));
+        for cli in [
+            "uhc",
+            "caremark",
+            "oneblood",
+            "flywire",
+            "peryourhealth",
+            "mychart",
+        ] {
+            assert_eq!(keep_alive_within(cli), None, "{cli}");
+        }
     }
 
     #[test]
