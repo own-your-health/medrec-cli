@@ -143,7 +143,10 @@ real record, document, study or provider response.
 - `events/` holds invented people's indexes and texts for the event rules:
   `parent` and `child` (claims, portal records and papers, with each of the
   contract's kinds and rules), with `make.py`, `portal` (portal records with
-  no claim) and `athena` (visits whose place a source does not name).
+  no claim), `athena` (visits whose place a source does not name) and
+  `visits` (one place in two wordings from two sources: two visits at 9:00
+  and 9:40 and one at 14:00 on a day, and on another day a visit with a time
+  beside one with none).
 - `private/adult.index.json` and `adult.text.json` are an invented adult's
   records, written by `private/make.py`: one item private by each of the rules
   `code` (ICD-10 `F17.210`), `medicine`, `test` and `provider`, beside a

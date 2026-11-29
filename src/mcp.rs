@@ -701,6 +701,16 @@ struct PrivateItems {
     clear: BTreeSet<String>,
 }
 
+/// What a bill's `detail` says of its conflict: the other visit's event, by
+/// its id unless that is held back.
+fn conflict_detail(event: &str, held_back: bool) -> String {
+    let named = match held_back {
+        true => String::new(),
+        false => format!(" ({event})"),
+    };
+    format!(", what was paid equals the share of another visit's claim{named}, so it may not be for this one")
+}
+
 impl PrivateItems {
     fn of(f: &Folder, h: &Household, people: &[&crate::model::Person]) -> Result<Self, CliError> {
         let mut out = PrivateItems::default();
@@ -1534,9 +1544,8 @@ impl MedrecTools {
                             detail.push_str(&format!(", amount due {how}"));
                         }
                         if let Some(event) = conflicts.get(&d.id) {
-                            detail.push_str(&format!(
-                                ", what was paid equals the share of another visit's claim ({event}), so it may not be for this one"
-                            ));
+                            let hide = person.is_none() && private.held_back(event);
+                            detail.push_str(&conflict_detail(event, hide));
                         }
                         if past_due {
                             detail.push_str(", past due");
@@ -2190,6 +2199,19 @@ fn member_owes(fields: &Map<String, Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bill_conflict_names_its_event_unless_that_is_held_back() {
+        let e = "e_aaaaaaaaaaaaaaaaaaaa";
+        assert_eq!(
+            conflict_detail(e, false),
+            ", what was paid equals the share of another visit's claim (e_aaaaaaaaaaaaaaaaaaaa), so it may not be for this one"
+        );
+        assert_eq!(
+            conflict_detail(e, true),
+            ", what was paid equals the share of another visit's claim, so it may not be for this one"
+        );
+    }
 
     #[test]
     fn a_part_ends_at_a_page_break_and_marks_the_pages_it_crosses() {

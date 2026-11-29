@@ -1436,11 +1436,22 @@ fn portal_into_events(
         .filter(live)
         .collect();
 
-    // E2: visit encounters at one place on one local day are one visit.
+    // E2: visit encounters at one place on one local day are one event. A
+    // place is a visit's location or its organization, and two places are one
+    // by `same_org`; where their words differ, the event keeps them.
     struct Pv<'a> {
         encs: Vec<&'a Record>,
         place: String,
+        names: Vec<(&'a str, &'a str)>,
         days: BTreeSet<Day>,
+        evidence: Vec<Value>,
+    }
+    fn names_of(e: &Record) -> Vec<(&str, &str)> {
+        ["location", "service_provider"]
+            .iter()
+            .filter_map(|k| str_field(e, k))
+            .map(|n| (e.id.as_str(), n))
+            .collect()
     }
     let mut pvs: Vec<Pv> = Vec::new();
     let mut visits: Vec<&Record> = encounters.iter().copied().filter(|r| is_visit(r)).collect();
@@ -1452,24 +1463,82 @@ fn portal_into_events(
         if days.is_empty() {
             continue;
         }
-        let place = str_field(e, "location")
-            .or_else(|| str_field(e, "service_provider"))
-            .map(str::to_string)
+        let names = names_of(e);
+        let place = names
+            .first()
+            .map(|(_, n)| n.to_string())
             .or_else(|| from.first_key(&e.provenance))
             .unwrap_or_default();
-        match pvs
-            .iter_mut()
-            .find(|v| v.place == place && !v.days.is_disjoint(&days))
-        {
+        let at = pvs.iter_mut().find(|v| {
+            !v.days.is_disjoint(&days)
+                && (v.place == place
+                    || v.names
+                        .iter()
+                        .any(|(_, a)| names.iter().any(|(_, b)| same_org(a, b))))
+        });
+        match at {
             Some(v) => {
+                let same = |n: &str| v.names.iter().any(|(_, a)| *a == n);
+                if !names.iter().any(|(_, n)| same(n)) {
+                    if let (Some((was, a)), Some((id, b))) = (
+                        v.names
+                            .iter()
+                            .find(|(_, a)| names.iter().any(|(_, b)| same_org(a, b))),
+                        names
+                            .iter()
+                            .find(|(_, b)| v.names.iter().any(|(_, a)| same_org(a, b))),
+                    ) {
+                        v.evidence.push(json!({"field": "place", "values": [
+                            {"from": "portal", "record": was, "value": a},
+                            {"from": "portal", "record": id, "value": b}], "rule": "E2"}));
+                    }
+                }
                 v.encs.push(e);
+                v.names.extend(names);
                 v.days.extend(days);
             }
             None => pvs.push(Pv {
                 encs: vec![e],
                 place,
+                names,
                 days,
+                evidence: Vec::new(),
             }),
+        }
+    }
+    // Of one event, two encounters from different sources are one visit
+    // (`same_visit`) when their times are at most an hour apart, or when one
+    // has no time and each is the only visit there that day from its source.
+    let mut same_visit: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for v in &pvs {
+        let source = |e: &Record| from.first_key(&e.provenance);
+        let time = |e: &Record| {
+            record_start(e)
+                .filter(|s| s.len() > 10)
+                .and_then(crate::refresh::time::parse)
+        };
+        let alone = |e: &Record| {
+            let day = dates.record_day(e);
+            v.encs
+                .iter()
+                .filter(|o| source(o) == source(e) && dates.record_day(o) == day)
+                .count()
+                == 1
+        };
+        for (i, a) in v.encs.iter().enumerate() {
+            for b in &v.encs[i + 1..] {
+                if source(a) == source(b) || dates.record_day(a) != dates.record_day(b) {
+                    continue;
+                }
+                let one = match (time(a), time(b)) {
+                    (Some(x), Some(y)) => (x - y).abs() <= 3600,
+                    _ => alone(a) && alone(b),
+                };
+                if one {
+                    same_visit.entry(&a.id).or_default().push(&b.id);
+                    same_visit.entry(&b.id).or_default().push(&a.id);
+                }
+            }
         }
     }
 
@@ -1490,7 +1559,13 @@ fn portal_into_events(
         let members = |rule: &'static str, conf: Conf| -> Vec<Member> {
             v.encs
                 .iter()
-                .map(|e| record_member(dates, e, "portal", rule, conf, true))
+                .map(|e| {
+                    let mut m = record_member(dates, e, "portal", rule, conf, true);
+                    if let Some(ids) = same_visit.get(e.id.as_str()) {
+                        m.extra.insert("same_visit".into(), json!(ids));
+                    }
+                    m
+                })
                 .collect()
         };
         if cands.len() == 1 {
@@ -1535,6 +1610,7 @@ fn portal_into_events(
                 m.days = None;
                 ev.members.push(m);
             }
+            ev.differences.extend(v.evidence.iter().cloned());
             ev.differences.extend(diffs);
         } else {
             let mut ms = members(
@@ -1548,6 +1624,7 @@ fn portal_into_events(
             let first = ms.remove(0);
             let mut ev = Ev::new("portal", first);
             ev.members.extend(ms);
+            ev.differences.extend(v.evidence.iter().cloned());
             if cands.len() > 1 {
                 ev.notes
                     .push("Two or more claim groups that day could be this visit.");

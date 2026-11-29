@@ -3114,7 +3114,9 @@ readers ship with medrec:
     settled bill's, and `<amount> left` to one partly paid; and (0.9.13 and
     later) `amount due inferred: the invoice's only amount` to one whose
     amount due is inferred, and that what was paid equals a claim of
-    another visit to one with a `conflict`. Each is worked
+    another visit to one with a `conflict` (0.9.14 and later: the share of
+    that visit's claim, naming its event, except in an answer about the
+    whole household when that event is private). Each is worked
     out as the call is answered, from `bills.json` and the day.
   - a document's text is its `text.json` entry. Pages are the form feeds
     between `pdftotext` pages, shown as `--- page N ---`.
