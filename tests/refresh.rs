@@ -1654,6 +1654,73 @@ fn hold_folder_lock(e: &Env) -> std::fs::File {
     held
 }
 
+/// A source's bill gives its own payments: the app's paid request naming it,
+/// or a statement it lists, is refused with that reason, and marks nothing.
+#[test]
+fn a_paid_request_for_a_sources_bill_is_refused_with_its_reason() {
+    let e = Env::new("paid-source");
+    setup(&e);
+    let (alex, _) = with_event_fixtures(&e);
+    let aid = alex["id"].as_str().unwrap();
+    let dir = e.records().join(alex["folder"].as_str().unwrap());
+    let index = dir.join("index.json");
+    let mut idx: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    let mut bill = idx["records"][0].clone();
+    bill["id"] = json!("r_sourcebillaaaaaaaaaa");
+    bill["kind"] = json!("bill");
+    bill["key"] = json!("bill|inv-0001|2024-03-04");
+    bill["display"] = json!("Bill");
+    bill["fields"] = json!({"owed": {"amount": "50.00", "currency": "USD"}});
+    bill["documents"] = json!(["d_hearingbillaaaaaaaaa"]);
+    idx["records"].as_array_mut().unwrap().push(bill);
+    std::fs::write(&index, serde_json::to_vec(&idx).unwrap()).unwrap();
+
+    for (id, document) in [
+        ("x_paidstatementaaaaaaa", "d_hearingbillaaaaaaaaa"),
+        ("x_paidbillaaaaaaaaaaaa", "r_sourcebillaaaaaaaaaa"),
+        ("x_paidrecordaaaaaaaaaa", "r_hipdoctoraaaaaaaaaaa"),
+    ] {
+        decision_request(
+            &e,
+            id,
+            "paid",
+            json!({"person": aid, "document": document, "on": "2026-04-01", "amount": "30.00"}),
+        );
+    }
+    e.ok(&["refresh", "--scheduled"]);
+    let message = |id: &str| {
+        let done = e.json_at(&format!("_requests/done/20261124T120000Z_{id}.json"));
+        assert_eq!(done["handled"]["outcome"], "invalid", "{done}");
+        done["handled"]["message"].as_str().unwrap().to_string()
+    };
+    for id in ["x_paidstatementaaaaaaa", "x_paidbillaaaaaaaaaaaa"] {
+        assert!(
+            message(id).contains("its source's, which gives its payments"),
+            "{id}"
+        );
+    }
+    assert!(message("x_paidrecordaaaaaaaaaa").contains("not a bill"));
+    let marks = dir.join("marks.json");
+    let paid = std::fs::read(&marks)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .map_or(0, |m| m["payments"].as_array().map_or(0, Vec::len));
+    assert_eq!(paid, 0);
+
+    // The terminal says the same of the bill's own id.
+    let (code, text) = e.code(&[
+        "bills",
+        "paid",
+        "r_sourcebillaaaaaaaaaa",
+        "--on",
+        "2026-04-01",
+        "--amount",
+        "30.00",
+    ]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("gives with its payments"), "{text}");
+}
+
 #[test]
 fn a_bill_marked_paid_from_the_app_or_a_terminal_is_settled_in_the_bills_view() {
     let e = Env::new("paid");

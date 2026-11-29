@@ -324,8 +324,9 @@ only a display.
 
 **Record**, one normalized clinical fact: `id`, `kind` (`encounter`,
 `result`, `report`, `condition`, `medication`, `allergy`, `immunization`,
-`procedure`, `coverage`, `claim`, and from 0.9.14 `message`), `key` (kind, code and date, so the same
-fact from two sources is one record; a fill, a claim and a message are keyed by their
+`procedure`, `coverage`, `claim`, from 0.9.14 `message`, and from 0.9.15 `bill`
+and `payment`), `key` (kind, code and date, so the same
+fact from two sources is one record; a fill, a claim, a message, a bill and a payment are keyed by their
 identity instead, below), `date`, `code` (`{system, code,
 display}`), `display`, `status`, `fields` (kind-specific, with FHIR element
 names), `providers`, `words`, `errors`, `fields_from`, `lists` and `listed_by`
@@ -441,6 +442,26 @@ The last column is the FHIR element the value comes from.
 | `message` | `text` | a list of text, as written | each `payload.contentString` |
 | `message` | `attachments` | a list of text | each `payload.contentAttachment`'s `title`, else `Attachment` |
 | `message` | `visit` | a record id | the Encounter it names, below |
+| `bill` | `when` | as written | the earliest day of its lines, else `date` |
+| `bill` | `provider` | text | `issuer.display` |
+| `bill` | `account` | text | the first identifier of the Account it names, from the same stream |
+| `bill` | `service_period` | `{start, end}` | the days of its lines |
+| `bill` | `billed` | `{amount, currency}` | the `billed` component of `totalPriceComponent`, else the sum of its lines' |
+| `bill` | `allowed` | `{amount, currency}` | the `allowed` component, likewise |
+| `bill` | `insurance_paid` | `{amount, currency}` | the `insurance-payment` component, likewise |
+| `bill` | `adjustments` | `{amount, currency}` | the `insurance-adjustment` component, likewise |
+| `bill` | `patient_paid` | `{amount, currency}` | the `patient-payment` component, likewise |
+| `bill` | `patient_responsibility` | `{amount, currency}` | the `patient-responsibility` component, likewise |
+| `bill` | `owed` | `{amount, currency}` | `totalNet` |
+| `bill` | `insurer_claim` | `{value, payer}` | the identifier whose `type.text` is `insurer-claim`, and its `assigner.display` |
+| `bill` | `lines` | a list of `{date, code, performer, billed, …}`, below | `lineItem` |
+| `payment` | `when` | as written | `paymentDate`, else `created` |
+| `payment` | `amount` | `{amount, currency}` | `paymentAmount` |
+| `payment` | `provider` | text | the first `detail.payee.display`, else `requestor.display` |
+| `payment` | `period` | `{start, end}` | `period` |
+| `payment` | `identifier` | `system\|value` | `paymentIdentifier`, else the first `identifier` |
+| `payment` | `refund_of` | `system\|value` | a `detail.predecessor` |
+| `payment` | `detail` | a list of `{type, request, date, amount, bill, visit}`, below | `detail` |
 
 **Messages** (0.9.14 and later). A Communication is a `message`: what a
 portal's message says, read as it is. Its `display` is its `topic`, else
@@ -460,6 +481,24 @@ visit is by its `practitioner`), by the words of its `display`, `category`,
 `text` or `attachments`, or (`from: "record"`) because the visit it names is
 private. `medrec messages --active`, and `active` with the MCP kind
 `messages`, are usage errors: a message is not current or ended.
+
+**Bills and payments from a source** (0.9.15 and later). A billing site that
+gives its bills as FHIR (medical-common DESIGN §1.10) gives each as an
+Invoice, a `bill` record, and each payment as a PaymentReconciliation, a
+`payment` record. Each is keyed by its identity and its day, so no two are
+one; neither has a `code`. A bill's `display` is its `issuer`, its `date`
+the first day it was for. Each of its `lines` is a `lineItem`, with the
+`date`, `code` (`{system, code, text}`) and `performer` of the ChargeItem it
+contains and names (`chargeItemReference`), else its own
+`chargeItemCodeableConcept`, and the line's amounts by the same names as the
+bill's. A statement whose DocumentReference names a bill (`context.related`)
+is listed in that bill's `documents`, and is its paper, not a bill of its
+own. A payment's `detail` keeps each item's `type` code, `request` as the
+source gave it, `date` and `amount`; `bill` or `visit` is the id of the bill
+or encounter record filed from the raw file it names, on the same source's
+server, made again on every write of the index as a claim's links are. An
+Account and a PaymentNotice are kept raw only. What each pays is in
+`bills.json`, below.
 
 **When and what kind** (0.9.9 and later). `onset` is the element in whichever
 form the source gives: a date as written, a period as `2019-04 – 2019-06`
@@ -1204,7 +1243,10 @@ fields it knows, never drops a mark. It is absent until the first mark.
 - A payment is the household saying a bill (`document`, a `bill` of this
   person's) was paid `amount` on `on`, as a receipt never filed would. A
   bill may have several. The same bill, day and amount again changes
-  nothing.
+  nothing. `document` is always a document id: a source's bill, and a
+  statement it lists, take no payment (0.9.15 and later); one marked on the
+  paper before is kept and not applied (`marked_on_source` in `bills.json`).
+  An older medrec applies it to the paper.
 - `payments_undone` (`[{request, at}]`, 0.9.7 and later, absent when empty) is
   the requests whose payments were taken back, for 90 days. A request in it
   that is served again records no payment; a new request does.
@@ -1569,7 +1611,9 @@ The app's "Mark paid" is a request with `paid` in place of `scope`:
   `marks.json` `payments`, pending while another writer holds the
   folder. Its `done/` file keeps `paid`, with `amount` as two places.
   `handled.outcome` is `invalid` when the document is not one of that
-  person's, or not a `bill`, and `skipped` when it is served again after the
+  person's, or not a `bill`, or (0.9.15 and later) a source's bill (`r_…`)
+  or a statement it lists ("the bill it names is its source's, which gives
+  its payments"), and `skipped` when it is served again after the
   payment it recorded was taken back (0.9.7 and later).
 
 ### Unpaid requests (0.9.7 and later)
@@ -2065,11 +2109,14 @@ visit's; and (0.9.14) `same_visit` on an event's members and `place` among its
 `differences` in `events.json`, which name other members by id, so a reader
 that leaves a private member out and ignores them still names it, and
 `records-message-<n>.json`, whose messages a reader that does not know them
-may show or count without their rules.
+may show or count without their rules; and (0.9.15) a source's bills in
+`bills.json`, keyed by record id, which a reader that joins every bill to
+`documents.json` cannot find, with `paid_total` on a `not_billed` row, without
+which it would show a part paid as not paid at all.
 `reader` (0.9.11 and later) is the oldest medrec version whose contract a
 reader must follow to read the views: medrec raises it, in the release that
 adds such a field, to that release's version, and its notes say so. It is
-`0.9.14` now (`0.9.13` in 0.9.13's views, `0.9.11` in 0.9.11's and
+`0.9.15` now (`0.9.14` in 0.9.14's views, `0.9.13` in 0.9.13's, `0.9.11` in 0.9.11's and
 0.9.12's, `0.9.10` in 0.9.10's). It is `MAJOR.MINOR.PATCH`, three decimal integers, compared as
 numbers part by part and never as text: `0.9.9` is older than `0.9.10`. Where
 `reader` is absent, a reader takes `medrec` (the version that wrote the views) in
@@ -2191,7 +2238,11 @@ bill is `past_due`; a reader works `past_due` out for the day it answers.
 It is made without the household's payments: a reader leaves out the
 bills `bills.json` has `settled` as it answers (0.9.1 and later). A bill
 whose amount due is an invoice's only amount carries `amount_due_from`, as
-its statement does (0.9.13 and later): a reader says it is inferred. Each
+its statement does (0.9.13 and later): a reader says it is inferred. A
+source's bill (0.9.15 and later) is listed by what it says is still owed,
+with `record`, its record id, and `document`, its first statement's id,
+absent when it has none; a reader leaves it out when `bills.json` has it `settled`
+under `record`. A statement a source's bill lists is not listed itself. Each
 medicine, condition, allergy and visit carries its record's `id`, a
 vaccine its last dose's and a latest result its own (0.9.1 and later), so
 a reader finds them in `private.json`. A vaccine a claim tells of (Records,
@@ -2428,7 +2479,8 @@ it and what is left; the bills and desk payments worth a call; and the
 shares the claims say are owed that nothing has asked for or paid yet.
 Every person has a `bills.json`, with an empty `bills` and empty lists
 when they have no bills. It is made from the person's documents, their
-`events.json` and the `payments` in their `marks.json`.
+`bill` and `payment` records (0.9.15 and later), their `events.json` and the
+`payments` in their `marks.json`.
 
 ```json
 {"schema": "medrec-bills/v1", "person": "p_…",
@@ -2461,10 +2513,13 @@ when they have no bills. It is made from the person's documents, their
  }}
 ```
 
-- **`bills`**, by document id, newest first by `date` (the statement date,
-  else the document's), then by id: every `bill` that is not
-  `same_statement_as` another. A reader joins it to `documents.json` by
-  id. `copies` lists the later copies of the same statement, and
+- **`bills`**, by document id for a paper bill and (0.9.15 and later) by
+  record id for a source's bill, newest first by `date` (the statement
+  date, else the document's; a source's bill's first day), then by id: every
+  `bill` document that is not `same_statement_as` another nor a statement a
+  source's bill lists, and every source's bill. A reader joins a paper bill
+  to `documents.json` by id, and a source's bill (it has `record`) to its
+  record. `copies` lists the later copies of the same statement, and
   `copy_of` maps each copy to the bill it copies.
   `amount_due`, `due_date` and `phone` are the statement's, each absent
   when it gives none, and `amount_due_from` (0.9.13 and later) the
@@ -2507,7 +2562,8 @@ when they have no bills. It is made from the person's documents, their
   is the bill it pays. One that pays no bill, paid on a day of an event
   whose place or a claim's provider is its organization (the only such
   event), is a desk payment: `event` names that visit.
-- **`worth_a_call`**, the bills' order, then desk payments. A `settled` bill
+- **`worth_a_call`**: the paper bills' calls in their order, then (0.9.15
+  and later) the source's payments' and bills', then desk receipts'. A `settled` bill
   is never in it, for any reason (0.9.6 and later):
   - `asks_more`: the bill asks more than its claim's share.
   - `asks_less`: it asks less, above zero.
@@ -2515,14 +2571,21 @@ when they have no bills. It is made from the person's documents, their
     no event and follows no earlier bill from the same biller. Insurance
     may not have been billed. A `self_pay` bill is not one (0.9.6 and later).
   - `desk_copay`: a desk payment above what that visit's claims from its
-    organization (else all its claims) say is owed; `bill` is the receipt.
+    organization (else all its claims) say is owed; `bill` is the receipt,
+    or (0.9.15 and later) `payment` the source's payment.
+  - `paid_more` (0.9.15 and later): a source's payment of a visit above its
+    claims' share, with `payment` and, of one claim, `claim`.
+  - `subscription_and_share` (0.9.15 and later): a claim with a share in a
+    period a subscription paid for, with `payment` and `claim`.
 
   `asked` is the bill's `amount_due` or the amount paid at the desk, and
   `owed` the claims' share.
 - **`not_billed`**, the events' order, then by provider: each event's
   claims with a share above zero that no bill and no desk payment has met,
   summed per provider. A bill meets its `claim` and its event's claims from
-  its organization; a desk payment, the claims it was compared with. `fill`
+  its organization; a desk payment, the claims it was compared with, when
+  it is at least their share (0.9.15 and later; less is paid toward them,
+  below). `fill`
   is `true` for a pharmacy fill, usually paid at the counter, and absent
   otherwise.
 - **Entered in error** (0.9.9 and later). The bills are made of the papers,
@@ -2553,6 +2616,66 @@ when they have no bills. It is made from the person's documents, their
     be owed back: "1 bill entered in error, with a payment you marked", "2 bills
     entered in error, 1 with a payment you marked", "2 bills entered in error,
     each with a payment you marked".
+- **A source's own bills** (0.9.15 and later). A `bill` record is in
+  `bills` by its record id, in the same order, with `record` (its id),
+  `organization`, `title`, `date`, `currency`, `status`, `amount_due` (its
+  `owed`), `account`, `service_period`, `lines` and `insurer_claim` as the
+  record has them, and `papers`, the statements that name it. Its `event` is
+  the only event of its organization holding its first day; its `claim` that
+  event's one claim whose share equals `amount_due`, else its one claim from
+  the bill's organization, else its only claim. It meets that claim and the
+  event's claims from its organization, as a paper bill does. `paid` lists
+  the `payment` records that pay it (`from: "payment"`, by `record`). `left`
+  is `amount_due`, the source's own figure net of the payments it knows, and
+  `settled` is `true` when its status is `balanced` or `cancelled`, or it
+  owes nothing. The
+  household marks no payment on a source's bill or a statement it lists
+  (`bills paid` refuses them), since the source would net it again; a
+  payment shows when the source gives it. `asks_more` and `asks_less` are as
+  for a paper bill.
+- **`marked_on_source`** (0.9.15 and later): each payment the household
+  marked on a paper before it became a statement a source's bill lists, as
+  the `paid` row it was, with `document` (the paper) and `bill` (the source's
+  bill's record id). It is not applied (`bills payments` has `applied:
+  false`).
+- **`payments`** (0.9.15 and later), the `payment` records in order of date,
+  each with `record`, `provider`, `on`, `amount`, `currency`, and `applied`:
+  what it paid, each `{bill, amount}`, `{visit, claims, amount}` or `{event,
+  amount}`. A payment pays:
+  - each `detail` that names a visit, by the detail's amount (or the
+    payment's, when it has one detail): it meets that visit's claims when it
+    is at least their share; less is paid toward them, and only the rest is
+    `not_billed`; more is worth a call (`paid_more`, with `payment`);
+  - each `detail` that names a bill, by its amount;
+  - with no detail that names either, the one bill of its organization whose
+    `amount_due` or patient payment equals it, never split; else it is a desk
+    payment of the only event of its organization that day, by the rules of
+    a desk receipt (`desk_copay`, with `payment`).
+
+  `refunded` is `true` on a refund (a negative amount) whose `refund_of`
+  names a payment's `identifier`, and on that payment: neither pays anything.
+  `refund` is `true` on a refund of no payment there. `self_paid` is `true`
+  on one in the next list.
+- **`self_paid`** (0.9.15 and later): each payment for a `period` no
+  `detail` of which names a visit or a bill with an amount (a subscription),
+  as `{payment, provider, period, amount, currency}`. It meets no claim. A claim with a share above zero from its
+  organization in that period, or of a visit it names, is worth a call
+  (`subscription_and_share`, with `payment`): the person may have paid for
+  it already.
+- **Less than a share** (0.9.15 and later). A receipt or a payment below the
+  share of the claims it is compared with meets none of them: what it paid
+  is paid toward them. Their `not_billed` row's `you_owe` is the rest, with
+  `paid_total`, what was paid toward them, and `paid_from`, where: `{from:
+  "receipt", document}` or `{from: "payment", record}`. A row with nothing
+  left is not listed.
+- **What is private** (0.9.15 and later). A source's bill and a payment are
+  items of `private.json` by their record id. Where a reader leaves a
+  private item out, it leaves out the `bills` row of a private bill, the
+  `payments` row and the `self_paid` row of a private payment, an `applied`
+  entry naming a private bill, a `paid` or `paid_from` entry naming a
+  private payment (with its amount, which then counts as unpaid), a
+  `marked_on_source` row whose `bill` or `document` is private, and a
+  `worth_a_call` row naming either, as it does a paper bill's.
 - **`marks_unreadable`**: `true` when the person's `marks.json` does not
   read (above), so no household payment is counted. Absent otherwise.
 - Amounts are decimal strings with two places. A reader treats a field it
@@ -2825,16 +2948,16 @@ nothing is private.
   | `from` | The item |
   |---|---|
   | `source` | came from a portal whose records are all of one area: a behavioral health or a fertility clinic's record system (`icanotes`; `fertemr`, and from 0.9.14 `artemis`, `salve` and `embryooptions`). From 0.9.14 a document from one is too, by its provenance or `also_from`. A cord blood bank's (`cordblood`) is of no area |
-  | `service` | is a claim each line of which that its totals count is of a service in an area (the first line's), or one with no such line whose own name says it; or a procedure that is one (0.9.9 and later; Services, below) |
+  | `service` | is a claim each line of which that its totals count is of a service in an area (the first line's), or one with no such line whose own name says it; or a procedure that is one (0.9.9 and later; Services, below); or (0.9.15 and later) a source's `bill` each line of which has a code of a service in an area (the first line's) |
   | `code` | is a condition whose ICD-10 code is in an area, or a claim whose principal diagnosis (the lowest `sequence`) is: F10–F19 and Z71.4–Z71.5 substance use, and (0.9.9 and later) Z71.6, Z72.0, Z77.22, Z87.891 and O99.33, and (0.9.10 and later) Z81.1–Z81.4, O99.31 and O99.32; the other F codes mental health, and (0.9.10 and later) Z13.3, R45.851, T14.91, Z91.5, Z86.5, the rest of Z81, and O99.34; Z30–Z32, Z33.2, O00–O08, N46 and N96–N98 reproductive, and (0.9.10 and later) Z79.3 and Z97.5; A50–A64, B20, Z21, Z11.3–Z11.4, Z20.2, Z20.6 and Z72.5 sexual health, and (0.9.10 and later) Z29.81. Each with the codes under it. Pregnancy itself is none |
-  | `provider` | was made by a practice or clinician whose name or credential says its area: a claim's provider or facility, a visit's place, location or clinician, a medicine's prescriber, a result's or (0.9.11 and later) a report's performer, a document's organization; or is a record that prints a provider with a sure label (Provider labels, above) whose name, practice or role does, or a record, document or event that prints one the household calls so (0.9.7 and later) |
+  | `provider` | was made by a practice or clinician whose name or credential says its area: a claim's provider or facility, a visit's place, location or clinician, a medicine's prescriber, a result's or (0.9.11 and later) a report's performer, a document's organization, (0.9.15 and later) a source's bill's `provider` or a line's `performer`, or a payment's `provider`; or is a record that prints a provider with a sure label (Provider labels, above) whose name, practice or role does, or a record, document or event that prints one the household calls so (0.9.7 and later) |
   | `clinician` | is an item (0.9.10 and later) that prints a clinician, by surname and first initial: a claim's `provider`, a visit's `practitioner`, a medicine's `prescriber`, or a procedure's, result's or report's `performer`, and (0.9.11 and later) an immunization's, and (0.9.14 and later) a message's `from`. It is private where a paper of the person names that clinician: in its `organization`, where that says an area as `provider` has it, or in its `title`, where that or the organization does. A claim is private too where it prints a clinician and is of the day of a `bill`, `receipt`, `discharge_summary`, `visit_summary`, `imaging_report` or `lab_report` from a practice whose organization says an area, and is not a pharmacy's (with "pharmacy" in its name) nor a records connection's name (`learned: day`): every such claim of that day, however the events are grouped. A claim of that day that prints a place is not. And an item is private where it prints a clinician linked to such a practice (`learned: linked`): by two days or more of such papers of one area on each of which the clinician has a claim, or by one such day on which they are the only clinician with a claim: a claim of the day prints them as shown or as a source gave it, and no claim of it, each version of which prints a clinician, is of another. A day alone holds no claim of another day. A surname cut to 8 letters or more is the one it begins. A name with no initial, no degree and no comma can be a place's: a claim's provider or a performer that is one is looked for in an organization alone, and is linked by no day. A result's and a report's `performer` is read from 0.9.11, when medrec first keeps one, and an immunization's from 0.9.11 too. The papers and the items are each read as shown and as a source gave them, then or now, those entered in error too, and the links are made again on each run, so a later claim of another clinician on a day can end a link by that day but not one by two days. An item private only by what a source gave of any of them, and none shows, has `given`; what is entered in error does not by itself make it so. Only the person's own papers and items are read, never another person's. A likely match: it holds the item back, and names, joins, sets a status and settles nothing. The household opens one item at the Mac (`medrec private unmark <id>`), or every item that a clinician makes private (`medrec private unmark <id> --clinician`, marks.json's `clinicians`, above) |
   | `medicine` | is a medicine of an area by its name, its brand (0.9.10 and later; Brands, below) or code, or (0.9.9 and later) a pharmacy claim its `display` names as one: antidepressants, antipsychotics, anxiolytics, stimulants and lithium; fertility drugs and contraceptives; HIV medicines and those for erectile dysfunction; medicines for substance use and smoking |
   | `test` | is a result or report of a test of an area: sexually transmitted infections, pregnancy and fertility, drug screens; or (0.9.9 and later) of a questionnaire of one, or of tobacco use (Questionnaires, below); by its own name and code or those of any of its parts, or (0.9.10 and later) by a text that is its value or the value of a part, or a report's `conclusion`, as a line of a paper's text is (Private parts, below): by the words of a service, a medicine, a test or a questionnaire; or (0.9.10 and later) by its own name or a part's, as a visit's (`words`). A name that is "Gender identity" and no more is none |
   | `members` | is an event with a private claim or portal visit, or whose own members are all private, or (0.9.10 and later) a panel or a report all of what one source lists of which (Panels, above), now or before, is private, with what is entered in error or without it |
   | `event` | is a member of a private event |
   | `words` | is a bill or receipt whose first page that has any text says an area, by a service, a medicine or a test, or any document whose title does (0.9.6 and later), or whose title is a questionnaire's, or with an `original_name` that says either (0.9.9 and later; `_`, `.` and `-` read as spaces); or (0.9.10 and later) a condition with no ICD-10 code whose name, or its code's, is of a condition of an area, or a visit whose name or `reason` is, or says one as a paper's title does |
-  | `record` | is a document that a private record links (`documents` in `records`), whatever else links it (0.9.5 and later); or (0.9.14 and later) a message whose `visit` is private, unless the household marked the message not private |
+  | `record` | is a document that a private record links (`documents` in `records`), whatever else links it (0.9.5 and later); or (0.9.14 and later) a message whose `visit` is private, unless the household marked the message not private; or (0.9.15 and later) a source's `bill` a statement of which, the claim it bills or whose event is private, and a payment a `detail` of which names a private `bill` or `visit`, or that `bills.json` applies to a private bill or event, unless the household marked it not |
   | `report` | is an imaging study whose `report`, a document or record, is private (0.9.5 and later) |
   | `paper` | is a document tied to a private one, either way: its copy (`same_statement_as`, `near_duplicates`), the bill that supersedes it or one it supersedes (`superseded_by` in `bills.json`), or the receipt that pays it or the bill it pays (0.9.6 and later) |
   | `household` | was marked private by the household; its `area` is the one the rules give it, else `household` |
@@ -3105,7 +3228,8 @@ readers ship with medrec:
       what it says of the paper. What was decided of an item entered in error
       has `applied: false`, absent otherwise, where `events decisions`, `bills
       payments` and `labels list` list it, and where `events apart`, `events
-      together` and `bills paid` record it.
+      together` and `bills paid` record it. `bills payments` also has it
+      (0.9.15 and later) on a payment in `marked_on_source` (Bills, above).
   - the latest result of each test is one per code (with its system), or per
     name with case and accents folded when uncoded: the newest that is no heading
     (Panels, above). A test's
@@ -3114,7 +3238,9 @@ readers ship with medrec:
     results is (0.9.3 and later; see the private items below). In `kind: "tests"`
     and `tests.json` headings are in none, and make none private.
   - a bill is a `bill` document with a `statement`, not `same_statement_as`
-    another. The newest statement per organization and account is shown
+    another, or (0.9.15 and later) a source's `bill` record that owes and is
+    not `balanced`, `cancelled` or settled, in place of the statements it
+    lists. The newest statement per organization and account is shown
     when its `amount_due` is over zero and `bills.json` does not have it
     settled (0.9.1 and later), and is `past_due` when its `due_date` is
     before today and it is not settled. `medrec_records` with `kind:
@@ -3124,7 +3250,10 @@ readers ship with medrec:
     amount due is inferred, and that what was paid equals a claim of
     another visit to one with a `conflict` (0.9.14 and later: the share of
     that visit's claim, naming its event, except in an answer about the
-    whole household when that event is private). Each is worked
+    whole household when that event is private). A source's bill (0.9.15
+    and later) is an item of kind `bill` with its record id, `detail`
+    `bill` and `, cancelled`, `, paid` or `, <amount> <currency> left`, and
+    `fields.papers`, the statements it lists. Each is worked
     out as the call is answered, from `bills.json` and the day.
   - a document's text is its `text.json` entry. Pages are the form feeds
     between `pdftotext` pages, shown as `--- page N ---`.

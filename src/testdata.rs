@@ -132,6 +132,25 @@ pub fn stream_with_messages() -> String {
     lines.join("\n") + "\n"
 }
 
+/// A provider's own bill (Invoice), its account, a statement that names it,
+/// and two payments: one of the bill, one at its visit.
+pub const PAYMENTS: &str = include_str!("../tests/fixtures/stream/payments.ndjson");
+
+/// [`STREAM`] with [`PAYMENTS`] before its trailer, which counts them.
+pub fn stream_with_payments() -> String {
+    let mut lines: Vec<String> = STREAM.lines().map(str::to_string).collect();
+    let mut trailer: serde_json::Value = serde_json::from_str(&lines.pop().unwrap()).unwrap();
+    for l in PAYMENTS.lines() {
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        let t = v["resourceType"].as_str().unwrap().to_string();
+        let n = trailer["counts"][&t].as_u64().unwrap_or(0) + 1;
+        trailer["counts"][&t] = n.into();
+    }
+    lines.extend(PAYMENTS.lines().map(str::to_string));
+    lines.push(trailer.to_string());
+    lines.join("\n") + "\n"
+}
+
 /// Sources alike in CLI, organization and FHIR base, as `(patient, person,
 /// name, stream)`: each of two people as each of two patients.
 pub fn shared_key_streams() -> Vec<(&'static str, &'static str, &'static str, String)> {

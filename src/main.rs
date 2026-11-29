@@ -747,8 +747,9 @@ enum EventsCmd {
 #[derive(Subcommand, Debug)]
 enum BillsCmd {
     /// Bills, newest first, with what is paid and left; then those worth
-    /// a call and the shares not billed yet. `--limit` bounds the bills;
-    /// the other two lists are given whole.
+    /// a call, a source's self-paid subscriptions and the shares not billed
+    /// yet. `--limit` bounds the bills; the other lists are given whole.
+    /// `--json` also has a source's `payments`.
     List {
         #[arg(long)]
         person: Option<String>,
@@ -1779,6 +1780,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
         BillsCmd::List { person, list } => {
             let (f, h) = read(store, cli)?;
             let (mut items, mut calls, mut not_billed) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut paid_by_source, mut self_paid) = (Vec::new(), Vec::new());
             let mut unreadable: Vec<String> = Vec::new();
             let mut notes: Vec<String> = Vec::new();
             let selected = medrec::people::selected(&h, person.as_deref())?;
@@ -1804,6 +1806,14 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                     1 => n,
                     _ => format!("{}: {n}", medrec::printable(&p.name)),
                 };
+                for pm in v["marked_on_source"].as_array().into_iter().flatten() {
+                    notes.push(whose(format!(
+                        "payment {} marked on {} is not applied: {} is a bill its source gives with its payments",
+                        pm["id"].as_str().unwrap_or(""),
+                        pm["document"].as_str().unwrap_or(""),
+                        pm["bill"].as_str().unwrap_or("")
+                    )));
+                }
                 for (id, b) in v["bills"].as_object().into_iter().flatten() {
                     if b["amount_due_from"].is_string() {
                         notes.push(whose(format!(
@@ -1821,7 +1831,12 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                         )));
                     }
                     let mut row = b.clone();
-                    row["document"] = id.clone().into();
+                    // A source's own bill is its record; a paper bill is its
+                    // document.
+                    if row.get("record").is_none() {
+                        row["document"] = id.clone().into();
+                    }
+                    row["id"] = id.clone().into();
                     row["person"] = p.id.clone().into();
                     row["person_name"] = p.name.clone().into();
                     items.push(row);
@@ -1829,6 +1844,8 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 for (key, into) in [
                     ("worth_a_call", &mut calls),
                     ("not_billed", &mut not_billed),
+                    ("payments", &mut paid_by_source),
+                    ("self_paid", &mut self_paid),
                 ] {
                     for mut row in v[key].as_array().cloned().unwrap_or_default() {
                         row["person"] = p.id.clone().into();
@@ -1845,7 +1862,13 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             });
             not_billed.sort_by_key(|v| std::cmp::Reverse(date(v, "start")));
             let shown = list.take(&items);
-            let doc = serde_json::json!({ "items": shown, "worth_a_call": calls, "not_billed": not_billed });
+            let doc = serde_json::json!({
+                "items": shown,
+                "worth_a_call": calls,
+                "not_billed": not_billed,
+                "payments": paid_by_source,
+                "self_paid": self_paid,
+            });
             let mut doc = noted(doc, &notes);
             if !unreadable.is_empty() {
                 doc["marks_unreadable"] = unreadable.into();
@@ -1861,14 +1884,29 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                         "paid_total",
                         "left",
                         "settled",
-                        "document",
+                        "id",
                     ],
                 );
                 if !calls.is_empty() {
                     println!();
                     table(
                         &serde_json::json!({ "items": v["worth_a_call"] }),
-                        &["reason", "person_name", "asked", "owed", "bill", "claim"],
+                        &[
+                            "reason",
+                            "person_name",
+                            "asked",
+                            "owed",
+                            "bill",
+                            "payment",
+                            "claim",
+                        ],
+                    );
+                }
+                if !self_paid.is_empty() {
+                    println!();
+                    table(
+                        &serde_json::json!({ "items": v["self_paid"] }),
+                        &["provider", "person_name", "amount", "currency", "payment"],
                     );
                 }
                 if !not_billed.is_empty() {
@@ -1880,6 +1918,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                             "person_name",
                             "provider",
                             "you_owe",
+                            "paid_total",
                             "event",
                             "fill",
                         ],
@@ -1893,7 +1932,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             on,
             amount,
         } => {
-            if !medrec::ids::is_valid("d", document) {
+            if !medrec::ids::is_valid("d", document) && !medrec::ids::is_valid("r", document) {
                 return Err(CliError::Usage(format!(
                     "`{}` is not a document id (d_…)",
                     medrec::printable(document)

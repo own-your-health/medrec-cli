@@ -278,7 +278,8 @@ pub fn parse(name: &str, body: &[u8], known: &dyn Known) -> Parsed {
                 currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase());
             match units {
                 Some(u)
-                    if crate::ids::is_valid("d", document)
+                    if (crate::ids::is_valid("d", document)
+                        || crate::ids::is_valid("r", document))
                         && crate::events::day(on).is_some()
                         && on.len() == 10
                         && currency_ok =>
@@ -607,7 +608,7 @@ mod tests {
                 "a day",
             ),
             (
-                json!({"paid": {"person": pid, "document": "r_bbbbbbbbbbbbbbbbbbbb", "on": "2026-11-20", "amount": "5.00"}}),
+                json!({"paid": {"person": pid, "document": "e_bbbbbbbbbbbbbbbbbbbb", "on": "2026-11-20", "amount": "5.00"}}),
                 "a document id",
             ),
             (

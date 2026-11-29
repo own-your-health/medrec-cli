@@ -350,8 +350,8 @@ impl Kind {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordsArgs {
-    /// tests: each test's latest result. bills: statements. timeline: all.
-    /// schedule: vaccines by age.
+    /// tests: each test's latest. bills: papers; kind bill: open fields.papers.
+    /// timeline: all. schedule: vaccines by age.
     pub kind: Kind,
     /// Name, alias or id.
     #[serde(default)]
@@ -620,8 +620,8 @@ impl Toolset for MedrecTools {
             ToolDef::read(
                 RECORDS,
                 "List records",
-                "One kind of record, newest first. events: one per visit, stay or fill, with \
-                 you_owe; id gives one in full. results with name: one test over time.",
+                "One kind, newest first. events: per visit, stay or fill, with \
+                 you_owe; id gives one. results with name: one test over time.",
             )
             .input::<RecordsArgs>()
             .output::<Page<Item>>(),
@@ -1617,6 +1617,45 @@ impl MedrecTools {
                             ..Default::default()
                         });
                     }
+                    // A source's own bills (`bill` records), by their rows.
+                    let of_records = of_bills["bills"].as_object().into_iter().flatten();
+                    for (id, b) in of_records.filter(|(_, b)| b.get("record").is_some()) {
+                        let date = b["date"].as_str().map(str::to_string);
+                        let organization = b["organization"].as_str().map(str::to_string);
+                        let title = b["title"].as_str().unwrap_or("Bill").to_string();
+                        if doc_type.is_some_and(|t| t != "bill")
+                            || !r.holds(date.as_deref())
+                            || !named(&title)
+                        {
+                            continue;
+                        }
+                        let currency = b["currency"].as_str().unwrap_or("USD");
+                        let mut detail = "bill".to_string();
+                        if b["status"] == "cancelled" {
+                            detail.push_str(", cancelled");
+                        } else if b["settled"] == true {
+                            detail.push_str(", paid");
+                        } else if let Some(left) = b["left"].as_str() {
+                            detail.push_str(&format!(", {left} {currency} left"));
+                        }
+                        items.push(Item {
+                            kind: "bill".into(),
+                            person: p.name.clone(),
+                            date,
+                            title: clip(&title, CLIP),
+                            detail: Some(detail),
+                            source: organization.clone(),
+                            id: id.clone(),
+                            amount_due: b["amount_due"].as_str().map(|a| format!("{a} {currency}")),
+                            doc_type: Some("bill".into()),
+                            person_id: p.id.clone(),
+                            printed: Printed::of_document(organization.as_deref()),
+                            fields: b
+                                .get("papers")
+                                .map(|v| Map::from_iter([("papers".to_string(), v.clone())])),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
         }
@@ -1635,8 +1674,10 @@ impl MedrecTools {
             }
         }
         private.label(&f, &h, &selected, &page, &mut items, person.is_none());
+        // Only what the kind takes: `active` is refused for messages.
         let narrow = match a.kind {
             Kind::Schedule => "name",
+            Kind::Messages => "person, since/until or name",
             _ => "person, since/until, active or name",
         };
         let mut out = page.page(items, narrow)?;
@@ -2033,7 +2074,7 @@ fn sections(s: summary::Summary) -> PersonSummary {
                     if b.past_due { ", past due" } else { "" }
                 )),
                 source: b.organization,
-                id: Some(b.document),
+                id: b.document.or(b.record),
                 ..Line::default()
             })
             .collect(),

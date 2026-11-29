@@ -44,6 +44,13 @@ real record, document, study or provider response.
   `synthetic.ndjson`'s patient: one names its visit, `enc-0001`, and has an
   attachment; one names none. `testdata::stream_with_messages` adds them to
   that stream.
+- `stream/payments.ndjson` is a billing site's own bill for
+  `synthetic.ndjson`'s patient: an Account, an Invoice with one contained
+  ChargeItem (on `enc-0001`'s day) and an insurer's claim number, a
+  statement (DocumentReference and Binary) that names both, and two
+  PaymentReconciliations, one of the bill and one of `enc-0001`. Its numbers
+  are zeros and a few digits. `testdata::stream_with_payments` adds it to
+  that stream.
 - `stream/summary.xml` is a synthetic clinical summary, shaped like one a
   portal renders on each export: `{{RENDERING}}` (its timestamp and document
   id) changes the bytes and not the text, and `{{FINDING}}` changes the
@@ -146,6 +153,11 @@ real record, document, study or provider response.
   and papers for the bill rules: a statement with copies and receipts, a bill
   and a later one from its biller, one no claim covers, a desk payment, and
   claims nothing has billed.
+- `bills/from_sources.json` is an invented person's `bill` and `payment`
+  records, claims, events and one paper, for the rules of a source's own
+  bills: a bill whose statement is its paper, paid by the one payment it
+  equals; a payment of two visits, one of them in part; a desk payment; a
+  subscription for a month and a claim within it; a charge and its refund.
 - `events/` holds invented people's indexes and texts for the event rules:
   `parent` and `child` (claims, portal records and papers, with each of the
   contract's kinds and rules), with `make.py`, `portal` (portal records with

@@ -157,7 +157,7 @@ const BILLED: [&str; 6] = [
     "settled",
 ];
 const ASKED: [&str; 3] = ["asked", "owed", "currency"];
-const SHARE: [&str; 2] = ["you_owe", "currency"];
+const SHARE: [&str; 3] = ["you_owe", "currency", "paid_total"];
 
 /// What would change in a person's views, whose index is `was` in the folder
 /// and would be `now`, on the day `today`.
@@ -184,7 +184,15 @@ pub(crate) fn of(
         worth_a_call: lists(
             &then.bills["worth_a_call"],
             &after.bills["worth_a_call"],
-            |c| (text(c, &["reason", "bill"]), amounts(c, &ASKED)),
+            // A bill's call is of its bill; a payment's, of its payment and
+            // claim, since one payment can be worth several calls.
+            |c| {
+                let key = match c.get("payment") {
+                    Some(_) => text(c, &["reason", "payment", "claim"]),
+                    None => text(c, &["reason", "bill"]),
+                };
+                (key, amounts(c, &ASKED))
+            },
         ),
         not_billed: lists(&then.bills["not_billed"], &after.bills["not_billed"], |n| {
             (text(n, &["event", "provider"]), amounts(n, &SHARE))
@@ -578,6 +586,28 @@ mod tests {
             private,
             ..Views::default()
         }
+    }
+
+    /// Two calls of one payment, of two claims, are two calls.
+    #[test]
+    fn a_payments_calls_are_each_of_their_claim() {
+        let was = index(json!([]));
+        let call = |claim: &str| {
+            json!({"reason": "subscription_and_share", "payment": "r_pay", "claim": claim,
+                   "asked": "60.00", "owed": "15.00", "currency": "USD"})
+        };
+        let mut after = views(json!({}));
+        after.events = json!({"events": []});
+        after.bills = json!({"bills": {}, "worth_a_call": [call("r_one"), call("r_two")]});
+        let c = of(
+            &person(),
+            &was,
+            &was,
+            &Before::default(),
+            &after,
+            "2024-06-01",
+        );
+        assert_eq!(c.worth_a_call.added, 2);
     }
 
     /// What is private no more is open where it still is, and else gone.

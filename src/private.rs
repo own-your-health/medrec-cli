@@ -565,6 +565,31 @@ fn record_why(r: &Record) -> Option<Why> {
                     .find_map(|t| words(t).or_else(|| title(t)))
                     .map(|area| Why::of(area, "words"))
             }),
+        // A source's bill is private by who billed it, a clinician of its
+        // lines, or its lines' services when each says one, as a claim is.
+        "bill" => by_names(&["provider"]).or_else(|| {
+            let lines = r.fields.get("lines").and_then(Value::as_array);
+            let mut lines = lines.into_iter().flatten();
+            lines
+                .clone()
+                .filter_map(|l| l.get("performer")?.as_str())
+                .find_map(|n| first_area(&PLACES, n))
+                .map(|area| Why::of(area, "provider"))
+                .or_else(|| {
+                    let area = |l: &Value| {
+                        let c = l.get("code")?;
+                        let s = |k: &str| c.get(k).and_then(Value::as_str);
+                        crate::services::coded(s("system"), s("code"), s("text"))
+                    };
+                    let first = area(lines.next()?)?;
+                    lines
+                        .all(|l| area(l).is_some())
+                        .then(|| Why::of(first, "service"))
+                })
+        }),
+        // A payment is private by who it was paid to; one of a private bill
+        // or visit is private by that, below.
+        "payment" => by_names(&["provider"]),
         "medication" => std::iter::once(r.display.as_str())
             .chain(r.code.as_ref().and_then(|c| c.display.as_deref()))
             .find_map(medicine)
@@ -665,13 +690,10 @@ pub fn build(
     }
     // A document tied to a private one is private.
     let mut ties = papers_tied(idx);
-    ties.extend(crate::bills::ties(&crate::bills::build(
-        p,
-        idx,
-        texts,
-        &built.events,
-        &[],
-    )));
+    let bills = crate::bills::build(p, idx, texts, &built.events, &[]);
+    ties.extend(crate::bills::ties(&bills));
+    // What a source's bill follows: the claim it bills and its event.
+    let follows = crate::bills::record_ties(&bills);
     if let Some(whole) = &built.whole {
         ties.extend(crate::bills::whole_ties(p, idx, texts, whole));
     }
@@ -704,7 +726,9 @@ pub fn build(
             let w = w.or_else(|| label(&d.id));
             items.extend(w.map(|w| (d.id.clone(), w)));
         }
-        follow(&mut items, idx, events, &ties, marks, given, label);
+        follow(
+            &mut items, idx, events, &ties, &follows, marks, given, label,
+        );
         for (study, of) in &reports {
             let mut why = of.iter().flatten();
             if let Some(w) = why.find_map(|r| items.get(r).copied()) {
@@ -936,11 +960,13 @@ fn parts_of(
 
 /// What is private with what is: by the household's marks, the records and
 /// papers tied to it, and events. `given`: by what a panel listed before too.
+#[allow(clippy::too_many_arguments)]
 fn follow(
     items: &mut BTreeMap<String, Why>,
     idx: &PersonIndex,
     events: &Value,
     ties: &[(String, String)],
+    follows: &[(String, String)],
     marks: &[Mark],
     given: bool,
     by_label: impl Fn(&str) -> Option<Why>,
@@ -1015,6 +1041,42 @@ fn follow(
         })
         .collect();
     items.extend(of_visits);
+    // A source's bill follows its papers, the claim it bills and its event;
+    // a payment, the bill or visit it names. Unless the household marked it
+    // not.
+    let mut follows: Vec<(String, String)> = follows.to_vec();
+    for r in idx.records.iter().filter(|r| r.kind == "payment") {
+        for d in r
+            .fields
+            .get("detail")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            for k in ["bill", "visit"] {
+                if let Some(of) = d.get(k).and_then(Value::as_str) {
+                    follows.push((of.to_string(), r.id.clone()));
+                }
+            }
+        }
+    }
+    for r in idx.records.iter().filter(|r| r.kind == "bill") {
+        for d in &r.documents {
+            follows.push((d.clone(), r.id.clone()));
+        }
+    }
+    let follow_records = |items: &mut BTreeMap<String, Why>| loop {
+        let more: Vec<(String, Why)> = follows
+            .iter()
+            .filter(|(_, to)| !items.contains_key(to) && mark_of.get(to.as_str()) != Some(&false))
+            .filter_map(|(from, to)| Some((to.clone(), Why::of(items.get(from)?.area, "record"))))
+            .collect();
+        if more.is_empty() {
+            return;
+        }
+        items.extend(more);
+    };
+    follow_records(items);
     // A panel or a report one list of which has none but private results, with
     // those entered in error or without them. To any depth.
     let in_error = idx.records.iter().filter(|r| standing::record_in_error(r));
@@ -1045,6 +1107,7 @@ fn follow(
     for d in &idx.documents {
         apply(items, &d.id, mark_of.get(d.id.as_str()).copied());
     }
+    follow_records(items);
 
     // An event is private when a claim or portal visit in it is, or every
     // record and paper in it is; then so is all of it, and what it makes
@@ -1104,6 +1167,7 @@ fn follow(
         panel(items);
         link(items);
         tie(items);
+        follow_records(items);
         if items.len() == before {
             break;
         }
@@ -2154,6 +2218,54 @@ mod tests {
         }
     }
 
+    /// A source's bill is private by who billed it, a clinician of its lines,
+    /// or its lines' services when each says one; a payment by who it was
+    /// paid to.
+    #[test]
+    fn a_sources_bill_and_payment_are_private_by_their_rules() {
+        let bill = |fields: Value| why_of("bill", "Bill", Value::Null, fields);
+        let line = |text: &str| json!({"code": {"text": text}});
+        let area = |a: &str, from: &str| Some((a.to_string(), from.to_string()));
+        assert_eq!(
+            bill(json!({"provider": "Example Behavioral Health"})),
+            area(MENTAL_HEALTH, "provider")
+        );
+        assert_eq!(
+            bill(json!({"provider": "Example Clinic",
+                        "lines": [{"performer": "Example Fertility Center"}]})),
+            area(REPRODUCTIVE, "provider")
+        );
+        assert_eq!(
+            bill(json!({"provider": "Example Clinic",
+                        "lines": [line("Psychotherapy, 45 minutes"), line("Depression screening")]})),
+            area(MENTAL_HEALTH, "service")
+        );
+        // One line of another service leaves the bill to the rest of the rules.
+        assert_eq!(
+            bill(json!({"provider": "Example Clinic",
+                        "lines": [line("Psychotherapy, 45 minutes"), line("Office visit")]})),
+            None
+        );
+        assert_eq!(
+            why_of(
+                "payment",
+                "Payment",
+                Value::Null,
+                json!({"provider": "Example Fertility Center"})
+            ),
+            area(REPRODUCTIVE, "provider")
+        );
+        assert_eq!(
+            why_of(
+                "payment",
+                "Payment",
+                Value::Null,
+                json!({"provider": "Example Clinic"})
+            ),
+            None
+        );
+    }
+
     /// A medicine is of its brand too. A brand that is a name is of a medicine
     /// only, and not of a text that has the name.
     #[test]
@@ -2783,6 +2895,111 @@ mod tests {
             &BTreeMap::new(),
         );
         assert!(areas(&v, "events").is_empty(), "{v}");
+    }
+
+    /// A payment of a private visit or bill is private, and a bill's
+    /// statement with its bill.
+    #[test]
+    fn a_payment_of_a_private_visit_or_bill_is_private() {
+        let visit = "r_visitaaaaaaaaaaaaaaa";
+        let bill = "r_billaaaaaaaaaaaaaaaa";
+        let paper = "d_statementaaaaaaaaaa";
+        let mut b = record(
+            bill,
+            "bill",
+            "Bill",
+            json!({"provider": "Example Fertility Center"}),
+        );
+        b["documents"] = json!([paper]);
+        let pay = |id: &str, field: &str, of: &str| {
+            record(
+                id,
+                "payment",
+                "Payment",
+                json!({"provider": "Example Clinic", "detail": [{field: of}]}),
+            )
+        };
+        let idx: PersonIndex = serde_json::from_value(json!({
+            "schema": "medrec-index/v1", "person": "p_test", "rev": 1,
+            "records": [
+                record(visit, "encounter", "Visit", json!({"service_provider": "Example Behavioral Health"})),
+                b,
+                pay("r_payvisitaaaaaaaaaaa", "visit", visit),
+                pay("r_paybillaaaaaaaaaaaa", "bill", bill),
+                pay("r_payotheraaaaaaaaaaa", "visit", "r_elsewhereaaaaaaaaaa"),
+            ],
+            "documents": [document(paper)],
+        }))
+        .unwrap();
+        let v = built(&person(), &idx, &no_text(), &json!({"events": []}), &[]);
+        assert_eq!(
+            v["records"]["r_payvisitaaaaaaaaaaa"]["from"], "record",
+            "{v}"
+        );
+        assert_eq!(v["records"]["r_payvisitaaaaaaaaaaa"]["area"], MENTAL_HEALTH);
+        assert_eq!(v["records"]["r_paybillaaaaaaaaaaaa"]["area"], REPRODUCTIVE);
+        assert!(v["records"].get("r_payotheraaaaaaaaaaa").is_none(), "{v}");
+        assert_eq!(v["documents"][paper]["from"], "record");
+    }
+
+    /// A source's bill follows its private statement; a payment follows a
+    /// visit that is private only by its event's claim.
+    #[test]
+    fn a_bill_follows_its_statement_and_a_payment_its_visits_event() {
+        let (bill, paper) = ("r_billaaaaaaaaaaaaaaaa", "d_statementaaaaaaaaaa");
+        let (visit, claim) = ("r_visitaaaaaaaaaaaaaaa", "r_claimaaaaaaaaaaaaaaa");
+        let mut b = record(bill, "bill", "Bill", json!({"provider": "Example Clinic"}));
+        b["documents"] = json!([paper]);
+        let mut d = document(paper);
+        d["organization"] = json!("Example Fertility Center");
+        let pay = record(
+            "r_payaaaaaaaaaaaaaaaaa",
+            "payment",
+            "Payment",
+            json!({"provider": "Example Clinic", "detail": [{"visit": visit}]}),
+        );
+        // Paid at the desk that day, naming nothing.
+        let desk = record(
+            "r_deskpayaaaaaaaaaaaaa",
+            "payment",
+            "Payment",
+            json!({"provider": "Example Clinic", "amount": {"amount": "15.00", "currency": "USD"}}),
+        );
+        let c = record(
+            claim,
+            "claim",
+            "Claim",
+            json!({"provider": "Example Clinic",
+            "diagnoses": [{"sequence": 1,
+                "code": {"system": "http://hl7.org/fhir/sid/icd-10-cm", "code": "F32.9"}}]}),
+        );
+        let idx: PersonIndex = serde_json::from_value(json!({
+            "schema": "medrec-index/v1", "person": "p_test", "rev": 1,
+            "records": [
+                record(visit, "encounter", "Visit", json!({"service_provider": "Example Clinic"})),
+                c, b, pay, desk,
+            ],
+            "documents": [d],
+        }))
+        .unwrap();
+        let member = |id: &str, kind: &str| json!({"record": id, "kind": kind, "role": "office"});
+        let mut claim_member = member(claim, "claim");
+        claim_member["provider"] = json!("Example Clinic");
+        claim_member["you_owe"] = json!("15.00");
+        let events = json!({"events": [{"id": "e_visitaaaaaaaaaaaaaaa",
+            "start": "2024-08-13", "end": "2024-08-13", "place": "Example Clinic",
+            "members": [claim_member, member(visit, "encounter")]}]});
+        let v = built(&person(), &idx, &no_text(), &events, &[]);
+        assert_eq!(v["records"][visit]["from"], "event", "{v}");
+        assert_eq!(
+            v["records"]["r_payaaaaaaaaaaaaaaaaa"]["from"], "record",
+            "{v}"
+        );
+        assert_eq!(v["records"][bill]["area"], REPRODUCTIVE, "{v}");
+        assert_eq!(
+            v["records"]["r_deskpayaaaaaaaaaaaaa"]["from"], "record",
+            "{v}"
+        );
     }
 
     #[test]
