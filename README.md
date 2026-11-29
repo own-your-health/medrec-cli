@@ -541,7 +541,8 @@ medrec bills undo <payment id>
 ```
 
 `bills list` notes a bill joined to a visit by its date alone whose
-payment equals the share of a claim of another visit, with the `medrec
+payment equals the share of a claim of another visit and not what its own
+visit says is owed, with the `medrec
 events together` command that attaches it there, and a bill whose amount
 due is inferred (0.9.13 and later). It also shows the bills and desk
 payments worth a call: a bill

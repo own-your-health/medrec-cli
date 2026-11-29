@@ -2444,9 +2444,10 @@ when they have no bills. It is made from the person's documents, their
   event's only claim. `claim_you_owe` is that claim's share. Each is absent
   when there is none.
 - **`conflict`** (0.9.13 and later): a bill D3 put in its event by its date
-  alone, whose `paid_total` equals no share of that event's claims but the
-  share of exactly one claim of another event that ended in the 183 days up
-  to the bill's date. `{"reason": "paid_equals_another_claim", "claim":
+  alone, whose `paid_total` equals neither the share of any of that event's
+  claims nor the event's whole share (its `money.you_owe`, in its currency),
+  but equals the share of exactly one claim of another event that ended in
+  the 183 days up to the bill's date. `{"reason": "paid_equals_another_claim", "claim":
   "r_…", "event": "e_…"}` names that claim and its event. The bill keeps its
   `event` and `claim`; a reader says the two disagree and lets the person
   attach the bill (`medrec events together`). Absent otherwise, and a
