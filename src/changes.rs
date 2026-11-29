@@ -410,7 +410,9 @@ fn bill_gone(id: &str, now: &Value) -> String {
 /// its bill is now settled or gone.
 fn call_gone(c: &Value, now: &Value) -> String {
     let reason = c["reason"].as_str().unwrap_or("call");
+    // A desk copay's `bill` is its receipt, never a bill.
     let state = match c["bill"].as_str() {
+        _ if reason == "desk_copay" => "",
         None => "",
         Some(b) => match &now["bills"][b] {
             Value::Null => ": bill gone",
@@ -427,11 +429,21 @@ fn share_gone(n: &Value, now: &Value, events: &Value) -> String {
     let Some(event) = n["event"].as_str() else {
         return "met".into();
     };
+    // A bill asks for it when it meets one of its claims, or is of its event
+    // and from its provider.
+    let claims: Vec<&Value> = n["claims"].as_array().into_iter().flatten().collect();
+    let provider = n["provider"].as_str();
+    let asks = |b: &Value| {
+        claims.contains(&&b["claim"])
+            || (b["event"].as_str() == Some(event)
+                && provider.is_some()
+                && b["organization"].as_str() == provider)
+    };
     let mut bills = now["bills"]
         .as_object()
         .into_iter()
         .flat_map(|m| m.values());
-    if bills.any(|b| b["event"].as_str() == Some(event)) {
+    if bills.any(asks) {
         return "billed".into();
     }
     let mut there = events["events"].as_array().into_iter().flatten();
@@ -729,14 +741,17 @@ impl Changes {
             ];
             let each = each.iter().filter(|(n, _)| *n > 0);
             let each: Vec<String> = each.map(|(n, how)| format!("{n} {how}")).collect();
-            let mut line = vec![each.join(", ")];
+            let mut line: Vec<String> = Vec::new();
+            if !each.is_empty() {
+                line.push(each.join(", "));
+            }
             for (of, by) in [("fewer", &m.removed_by), ("otherwise", &m.changed_by)] {
                 let why: Vec<String> = by.iter().map(|(k, n)| format!("{n} {k}")).collect();
                 if !why.is_empty() {
                     line.push(format!("{of} by {}", why.join(", ")));
                 }
             }
-            (!each.is_empty()).then(|| line.join("; "))
+            (!line.is_empty()).then(|| line.join("; "))
         };
         let p = &self.private;
         let (about, papers) = (&self.about_another, &self.papers);
@@ -1145,16 +1160,21 @@ mod tests {
         let mut then = views(json!({}));
         then.bills = json!({
             "bills": {"d_one": {"amount_due": "10.00", "settled": false}},
-            "worth_a_call": [{"reason": "paid_more", "bill": "d_one", "asked": "10.00"}],
+            "worth_a_call": [{"reason": "paid_more", "bill": "d_one", "asked": "10.00"},
+                             {"reason": "desk_copay", "bill": "d_receipt", "asked": "15.00"}],
             "not_billed": [
-                {"event": "e_billed", "provider": "Example Clinic", "you_owe": "20.00"},
+                {"event": "e_billed", "provider": "Example Clinic", "you_owe": "20.00",
+                 "claims": ["r_claimone"]},
+                {"event": "e_billed", "provider": "Sample Lab", "you_owe": "8.00",
+                 "claims": ["r_claimtwo"]},
                 {"event": "e_gone", "provider": "Example Clinic", "you_owe": "5.00"},
             ]
         });
         let mut after = views(json!({}));
         after.bills = json!({
             "bills": {"d_one": {"amount_due": "10.00", "settled": true},
-                      "d_two": {"amount_due": "20.00", "event": "e_billed"}},
+                      "d_two": {"amount_due": "20.00", "event": "e_billed",
+                                "organization": "Example Clinic"}},
             "worth_a_call": [], "not_billed": []
         });
         after.events = json!({"events": [{"id": "e_billed"}]});
@@ -1167,17 +1187,48 @@ mod tests {
         let c = of(&person(), &idx, &idx, &before, &after, "2024-06-01");
         assert_eq!(
             c.worth_a_call.removed_by,
-            Counts::from([("paid_more: bill settled".into(), 1)])
+            Counts::from([
+                ("desk_copay".into(), 1),
+                ("paid_more: bill settled".into(), 1)
+            ])
         );
+        // Another provider's share of the same visit is not billed by its bill.
         assert_eq!(
             c.not_billed.removed_by,
-            Counts::from([("billed".into(), 1), ("event_gone".into(), 1)])
+            Counts::from([
+                ("billed".into(), 1),
+                ("event_gone".into(), 1),
+                ("paid_or_met".into(), 1)
+            ])
         );
         assert_eq!(c.bills.changed_by, Counts::from([("settled".into(), 1)]));
         let text = serde_json::to_string(&c).unwrap();
         assert!(
             !text.contains("Example Clinic") && !text.contains("20.00"),
             "{text}"
+        );
+    }
+
+    /// A bill matched to another claim with the same amounts has a line too.
+    #[test]
+    fn a_line_says_what_only_a_rule_moved() {
+        let mut then = views(json!({}));
+        then.bills = json!({"bills": {"d_one": {"amount_due": "10.00", "claim": "r_a"}}});
+        let mut after = views(json!({}));
+        after.bills = json!({"bills": {"d_one": {"amount_due": "10.00", "claim": "r_b"}}});
+        let before = Before {
+            medrec: Some("0.9.5".into()),
+            stale: false,
+            views: then,
+        };
+        let idx = index(json!([]));
+        let c = of(&person(), &idx, &idx, &before, &after, "2024-06-01");
+        assert_eq!(c.bills.changed, 0);
+        assert_eq!(c.bills.changed_by, Counts::from([("claim".into(), 1)]));
+        let lines = c.lines();
+        assert!(
+            lines.iter().any(|l| l.ends_with(": otherwise by 1 claim")),
+            "{lines:?}"
         );
     }
 
