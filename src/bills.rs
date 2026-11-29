@@ -1546,10 +1546,16 @@ pub fn mark_paid(
         r.kind == "bill" && (r.id == document || r.documents.iter().any(|d| d == document))
     });
     if let Some(r) = source {
-        return Err(Failed::Refused(CliError::Usage(format!(
+        return Err(Failed::FromSource(format!(
             "{} {FROM_SOURCE} ({}): import from it again for a payment it has",
             crate::printable(document),
             crate::printable(&r.id)
+        )));
+    }
+    if crate::ids::is_valid("r", document) {
+        return Err(Failed::Refused(CliError::Usage(format!(
+            "{} is not a source's bill",
+            crate::printable(document)
         ))));
     }
     let Some(d) = idx.documents.iter().find(|d| d.id == document) else {

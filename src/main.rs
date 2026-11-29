@@ -1932,7 +1932,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             on,
             amount,
         } => {
-            if !medrec::ids::is_valid("d", document) {
+            if !medrec::ids::is_valid("d", document) && !medrec::ids::is_valid("r", document) {
                 return Err(CliError::Usage(format!(
                     "`{}` is not a document id (d_…)",
                     medrec::printable(document)

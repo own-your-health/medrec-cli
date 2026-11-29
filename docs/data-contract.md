@@ -1611,9 +1611,9 @@ The app's "Mark paid" is a request with `paid` in place of `scope`:
   `marks.json` `payments`, pending while another writer holds the
   folder. Its `done/` file keeps `paid`, with `amount` as two places.
   `handled.outcome` is `invalid` when the document is not one of that
-  person's, or not a `bill`, or (0.9.15 and later) a statement a source's
-  bill lists ("the bill it names is its source's, which gives its
-  payments"), and `skipped` when it is served again after the
+  person's, or not a `bill`, or (0.9.15 and later) a source's bill (`r_…`)
+  or a statement it lists ("the bill it names is its source's, which gives
+  its payments"), and `skipped` when it is served again after the
   payment it recorded was taken back (0.9.7 and later).
 
 ### Unpaid requests (0.9.7 and later)
@@ -2627,7 +2627,8 @@ when they have no bills. It is made from the person's documents, their
   event's claims from its organization, as a paper bill does. `paid` lists
   the `payment` records that pay it (`from: "payment"`, by `record`). `left`
   is `amount_due`, the source's own figure net of the payments it knows, and
-  `settled` is `true` when its status is `balanced` or `cancelled`. The
+  `settled` is `true` when its status is `balanced` or `cancelled`, or it
+  owes nothing. The
   household marks no payment on a source's bill or a statement it lists
   (`bills paid` refuses them), since the source would net it again; a
   payment shows when the source gives it. `asks_more` and `asks_less` are as
@@ -2672,7 +2673,8 @@ when they have no bills. It is made from the person's documents, their
   private item out, it leaves out the `bills` row of a private bill, the
   `payments` row and the `self_paid` row of a private payment, an `applied`
   entry naming a private bill, a `paid` or `paid_from` entry naming a
-  private payment (with its amount, which then counts as unpaid), and a
+  private payment (with its amount, which then counts as unpaid), a
+  `marked_on_source` row whose `bill` or `document` is private, and a
   `worth_a_call` row naming either, as it does a paper bill's.
 - **`marks_unreadable`**: `true` when the person's `marks.json` does not
   read (above), so no household payment is counted. Absent otherwise.
@@ -3226,7 +3228,8 @@ readers ship with medrec:
       what it says of the paper. What was decided of an item entered in error
       has `applied: false`, absent otherwise, where `events decisions`, `bills
       payments` and `labels list` list it, and where `events apart`, `events
-      together` and `bills paid` record it.
+      together` and `bills paid` record it. `bills payments` also has it
+      (0.9.15 and later) on a payment in `marked_on_source` (Bills, above).
   - the latest result of each test is one per code (with its system), or per
     name with case and accents folded when uncoded: the newest that is no heading
     (Panels, above). A test's

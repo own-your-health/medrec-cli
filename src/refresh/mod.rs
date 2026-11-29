@@ -602,7 +602,9 @@ fn decision_request(
                 }
                 Ok((None, _)) => Decided::new("ok", "the item follows the rules"),
                 Err(Failed::KeptPrivate) => Decided::kept_private(),
-                Err(Failed::Refused(CliError::Usage(m))) => Decided::new("invalid", m),
+                Err(Failed::Refused(CliError::Usage(m)) | Failed::FromSource(m)) => {
+                    Decided::new("invalid", m)
+                }
                 Err(Failed::Refused(_)) => {
                     Decided::new("invalid", "the item it names is not one of the person's")
                 }
@@ -634,14 +636,10 @@ fn decision_request(
                 Ok(Marked::TakenBack) => {
                     Decided::new("skipped", "the payment it recorded was taken back")
                 }
-                Err(Failed::Refused(CliError::Usage(m)))
-                    if m.contains(crate::bills::FROM_SOURCE) =>
-                {
-                    Decided::new(
-                        "invalid",
-                        "the bill it names is its source's, which gives its payments",
-                    )
-                }
+                Err(Failed::FromSource(_)) => Decided::new(
+                    "invalid",
+                    "the bill it names is its source's, which gives its payments",
+                ),
                 Err(Failed::Refused(CliError::Usage(_))) => {
                     Decided::new("invalid", "the document it names is not a bill")
                 }
@@ -659,7 +657,7 @@ fn decision_request(
             match crate::bills::undo(folder, p, payment) {
                 Ok(pm) => Decided::new("ok", format!("undone {}", pm.id)),
                 // Served again, or asked by two people, it is undone.
-                Err(Failed::Refused(_) | Failed::KeptPrivate) => {
+                Err(Failed::Refused(_) | Failed::KeptPrivate | Failed::FromSource(_)) => {
                     Decided::new("ok", "there was nothing to undo")
                 }
                 Err(Failed::Folder { doing, error }) => Decided::failed(doing, &error),
@@ -679,7 +677,7 @@ fn decision_request(
                     Decided::new("ok", format!("{kind} was already recorded as {}", d.id))
                 }
                 Err(Failed::KeptPrivate) => Decided::kept_private(),
-                Err(Failed::Refused(_)) => Decided::new(
+                Err(Failed::Refused(_) | Failed::FromSource(_)) => Decided::new(
                     "invalid",
                     "a member it names is not one of the person's records or documents",
                 ),

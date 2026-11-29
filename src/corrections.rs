@@ -463,6 +463,7 @@ pub fn decide(
             Some(Err(Marked::Folder { doing, error })) => Err(Failed::Folder { doing, error }),
             Some(Err(Marked::Refused(error))) => Err(failed(RECORDS)(error)),
             Some(Err(Marked::KeptPrivate)) => Ok(true),
+            Some(Err(Marked::FromSource(m))) => Err(failed(RECORDS)(CliError::Usage(m))),
         }
     };
 

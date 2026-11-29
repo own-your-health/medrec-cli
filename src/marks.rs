@@ -87,6 +87,9 @@ pub enum Failed {
     /// It is a request, and something the rules hold private would open
     /// (`private::opens`).
     KeptPrivate,
+    /// It marks a payment on a source's bill, or a statement it lists, which
+    /// give their payments from the source (`bills::FROM_SOURCE`).
+    FromSource(String),
     /// The folder did not give or take a file, whatever the error's kind: a
     /// Drive file that is gone is a "not found" too. The error's message can
     /// quote the file.
@@ -106,6 +109,7 @@ impl From<Failed> for CliError {
         match f {
             Failed::Refused(error) | Failed::Folder { error, .. } => error,
             Failed::KeptPrivate => CliError::Usage(KEPT_PRIVATE.into()),
+            Failed::FromSource(m) => CliError::Usage(m),
         }
     }
 }
