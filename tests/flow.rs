@@ -2704,6 +2704,14 @@ fn a_sources_bill_and_payments_are_records_its_statement_is_the_bills_paper() {
         .filter(|m| m["document"] == statement["id"])
         .count();
     assert_eq!(statements, 1, "the statement is in one event: {events}");
+    // Its event follows its bill: no decision moves it.
+    let out = e.run(&[
+        "events",
+        "together",
+        bill["id"].as_str().unwrap(),
+        statement["id"].as_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(2));
     let timeline = e.ok(&["timeline", "--kind", "bill", "--kind", "payment"]);
     let mut details: Vec<String> = timeline["items"]
         .as_array()

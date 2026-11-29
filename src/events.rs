@@ -2527,9 +2527,9 @@ const MEMBER_TITLE: usize = 120;
 
 /// Each record's and document's title and date, by id: the person's and
 /// the linked people's, so a reader cites a member from events.json alone.
-type Labels<'a> = BTreeMap<&'a str, (String, Option<&'a str>)>;
+pub(crate) type Labels<'a> = BTreeMap<&'a str, (String, Option<&'a str>)>;
 
-fn labels_of<'a>(idx: &'a PersonIndex, out: &mut Labels<'a>) {
+pub(crate) fn labels_of<'a>(idx: &'a PersonIndex, out: &mut Labels<'a>) {
     for r in &idx.records {
         out.insert(
             &r.id,
@@ -3438,12 +3438,19 @@ pub fn build_both(inp: &Input) -> Built {
     }
     // A source's bills and payments, which the bills place (0.9.17 and
     // later): built here without the household's marks, which place none.
+    // A paper a household decision names stays where the decisions put it.
+    let decided: BTreeSet<String> = inp
+        .overrides
+        .into_iter()
+        .flat_map(|o| &o.events)
+        .flat_map(|d| d.members.iter().cloned())
+        .collect();
     let mut events = Value::Object(doc);
     let bills = crate::bills::build(inp.person, inp.index, inp.texts, &events, &[]);
-    crate::bills::into_events(&mut events, &bills);
+    crate::bills::into_events(&mut events, &bills, inp.index, &decided);
     let whole = whole.map(|mut w| {
-        let bills = crate::bills::build(inp.person, inp.index, inp.texts, &w, &[]);
-        crate::bills::into_events(&mut w, &bills);
+        let bills = crate::bills::build_whole(inp.person, inp.index, inp.texts, &w);
+        crate::bills::into_events(&mut w, &bills, inp.index, &decided);
         w
     });
     Built {
@@ -3587,6 +3594,18 @@ pub fn decide(
     for id in [a, b] {
         let known =
             idx.records.iter().any(|r| r.id == id) || idx.documents.iter().any(|d| d.id == id);
+        // A source's bill or payment is where its bill places it (B1, B3).
+        if let Some(r) = idx
+            .records
+            .iter()
+            .find(|r| r.id == id && matches!(r.kind.as_str(), "bill" | "payment"))
+        {
+            return Err(Failed::Refused(CliError::Usage(format!(
+                "{} is a source's {}: its event follows its bill (rules B1 and B3), not a decision; decide on its claim or paper instead",
+                crate::printable(id),
+                r.kind
+            ))));
+        }
         if !known {
             return Err(Failed::Refused(CliError::NotFound(format!(
                 "{} has no record or document {}",

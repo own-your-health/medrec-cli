@@ -1650,24 +1650,51 @@ pub fn undo(folder: &crate::folder::Folder, p: &Person, id: &str) -> Result<Paym
 /// once the bills are built, since the bills place them:
 ///
 /// - B1: a source's bill joins the event its row names;
-/// - B2: a paper the bill lists joins that event, leaving any other a date
-///   put it in, and is in none when the bill is in none;
+/// - B2: a paper the bill lists, or the member it is a copy in, joins that
+///   event, leaving any other a date put it in, and is in none when the bill
+///   is in none;
 /// - B3: a payment joins each event its `applied` reaches: its bill's, the
 ///   event itself, or the one with the visit it names.
 ///
-/// An event so changed expects a bill only when none is in it, and its
-/// confidence and status follow its members.
-pub fn into_events(events: &mut Value, bills: &Value) {
+/// A paper a household decision names (`decided`) stays where the decisions
+/// put it. A cancelled bill's members say so, and count as no bill. An event
+/// so changed expects a bill only when none is in it, and its confidence and
+/// status follow its members.
+pub fn into_events(
+    events: &mut Value,
+    bills: &Value,
+    idx: &PersonIndex,
+    decided: &BTreeSet<String>,
+) {
+    let mut labels = BTreeMap::new();
+    crate::events::labels_of(idx, &mut labels);
+    let labelled = |mut m: Value, id: &str| {
+        if let Some((title, date)) = labels.get(id) {
+            m["title"] = json!(title);
+            if let Some(d) = date {
+                m["date"] = json!(d);
+            }
+        }
+        m
+    };
     let Some(evs) = events.get_mut("events").and_then(Value::as_array_mut) else {
         return;
     };
     let at = |evs: &[Value], id: &str| evs.iter().position(|e| s(e, "id") == Some(id));
-    let mut touched: BTreeSet<usize> = BTreeSet::new();
+    // A member that is `id`, or holds it among its copies.
+    let is = |m: &Value, key: &str, id: &str| {
+        s(m, key) == Some(id)
+            || (key == "document"
+                && m["copies"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(|x| x.as_str() == Some(id))))
+    };
     let has = |ev: &Value, key: &str, id: &str| {
         ev["members"]
             .as_array()
-            .is_some_and(|ms| ms.iter().any(|m| s(m, key) == Some(id)))
+            .is_some_and(|ms| ms.iter().any(|m| is(m, key, id)))
     };
+    let mut touched: BTreeSet<usize> = BTreeSet::new();
     // The papers a source's bill lists: none of them waits on a choice.
     let mut listed: Vec<String> = Vec::new();
     let source_bills = bills["bills"]
@@ -1682,34 +1709,42 @@ pub fn into_events(events: &mut Value, bills: &Value) {
         } else {
             "likely"
         };
+        let cancelled = s(row, "status") == Some("cancelled");
+        let mark = |m: &mut Value| {
+            if cancelled {
+                m["cancelled"] = Value::Bool(true);
+            }
+        };
         for d in row["papers"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
         {
+            if decided.contains(d) {
+                continue;
+            }
             listed.push(d.to_string());
+            if i.is_some_and(|i| has(&evs[i], "document", d)) {
+                continue;
+            }
             let mut paper = None;
             for (j, ev) in evs.iter_mut().enumerate() {
-                if Some(j) == i {
-                    continue;
-                }
                 let Some(ms) = ev.get_mut("members").and_then(Value::as_array_mut) else {
                     continue;
                 };
-                if let Some(p) = ms.iter().position(|m| s(m, "document") == Some(d)) {
+                if let Some(p) = ms.iter().position(|m| is(m, "document", d)) {
                     paper = Some(ms.remove(p));
                     touched.insert(j);
                 }
             }
             let Some(i) = i else { continue };
-            if has(&evs[i], "document", d) {
-                continue;
-            }
-            let mut m =
-                paper.unwrap_or_else(|| json!({"document": d, "kind": "bill", "role": "paper"}));
+            let mut m = paper.unwrap_or_else(|| {
+                labelled(json!({"document": d, "kind": "bill", "role": "paper"}), d)
+            });
             m["rule"] = json!("B2");
             m["confidence"] = json!(conf);
+            mark(&mut m);
             if let Some(ms) = evs[i]["members"].as_array_mut() {
                 ms.push(m);
             }
@@ -1717,7 +1752,11 @@ pub fn into_events(events: &mut Value, bills: &Value) {
         }
         if let Some(i) = i {
             if !has(&evs[i], "record", id) {
-                let m = json!({"record": id, "kind": "bill", "role": "bill", "rule": "B1", "confidence": conf});
+                let mut m = labelled(
+                    json!({"record": id, "kind": "bill", "role": "bill", "rule": "B1", "confidence": conf}),
+                    id,
+                );
+                mark(&mut m);
                 if let Some(ms) = evs[i]["members"].as_array_mut() {
                     ms.push(m);
                 }
@@ -1744,7 +1783,10 @@ pub fn into_events(events: &mut Value, bills: &Value) {
             if has(&evs[i], "record", id) {
                 continue;
             }
-            let m = json!({"record": id, "kind": "payment", "role": "payment", "rule": "B3", "confidence": "likely"});
+            let m = labelled(
+                json!({"record": id, "kind": "payment", "role": "payment", "rule": "B3", "confidence": "likely"}),
+                id,
+            );
             if let Some(ms) = evs[i]["members"].as_array_mut() {
                 ms.push(m);
             }
@@ -1759,11 +1801,17 @@ pub fn into_events(events: &mut Value, bills: &Value) {
     }
 }
 
+/// [`build`] of every item the person has, entered in error too: the bills
+/// that place a source's in the events with all of them (`events::Built::whole`).
+pub fn build_whole(p: &Person, idx: &PersonIndex, texts: &PersonText, events: &Value) -> Value {
+    table(p, idx, idx, texts, events, &[])
+}
+
 /// An event's expected bill, confidence and status once its members
 /// changed (`into_events`).
 fn settle_bill(ev: &mut Value) {
     let members = ev["members"].as_array().cloned().unwrap_or_default();
-    let billed = members.iter().any(|m| {
+    let billed = members.iter().filter(|m| m["cancelled"] != true).any(|m| {
         let kind = s(m, "kind");
         (m.get("document").is_some() && matches!(kind, Some("bill" | "receipt")))
             || (m.get("record").is_some() && kind == Some("bill"))
@@ -1850,7 +1898,7 @@ mod tests {
                 {"record": "r_selfpaidaaaaaaaaaaaa", "self_paid": true},
             ],
         });
-        into_events(&mut events, &bills);
+        into_events(&mut events, &bills, &index(), &BTreeSet::new());
         let first = &events["events"][0];
         let ids: Vec<(&str, &str)> = first["members"]
             .as_array()
@@ -1897,10 +1945,79 @@ mod tests {
                json!([])),
         ]});
         let bills = json!({"bills": {"r_sourcebillaaaaaaaaaa": {"papers": ["d_statementaaaaaaaaaaa"]}}, "payments": []});
-        into_events(&mut events, &bills);
+        into_events(&mut events, &bills, &index(), &BTreeSet::new());
         let second = &events["events"][0];
         assert_eq!(second["members"].as_array().unwrap().len(), 1, "{second}");
         assert_eq!(second["expected"], wanted("2024-09-17"));
+
+        // A paper a household decision names stays where it is; a paper
+        // folded into another as its copy moves with that member; a
+        // cancelled bill is no bill; a payment of the day joins its event.
+        let mut events = json!({"events": [
+            ev("e_firstaaaaaaaaaaaaaaa", "2024-09-03", json!([claim("r_firstclaimaaaaaaaaaa")]), wanted("2024-09-03")),
+            ev("e_secondaaaaaaaaaaaaaa", "2024-09-17",
+               json!([claim("r_secondclaimaaaaaaaaa"),
+                      {"document": "d_decidedaaaaaaaaaaaaa", "kind": "bill", "role": "paper", "rule": "household", "confidence": "sure"},
+                      {"document": "d_scanaaaaaaaaaaaaaaaa", "kind": "bill", "role": "paper", "rule": "D2", "confidence": "sure",
+                       "copies": ["d_sourcecopyaaaaaaaaaa"]}]),
+               json!([])),
+            ev("e_thirdaaaaaaaaaaaaaaa", "2024-10-01", json!([claim("r_thirdclaimaaaaaaaaaa")]), wanted("2024-10-01")),
+        ]});
+        let bills = json!({
+            "bills": {
+                "r_sourcebillaaaaaaaaaa": {"event": "e_firstaaaaaaaaaaaaaaa",
+                    "papers": ["d_decidedaaaaaaaaaaaaa", "d_sourcecopyaaaaaaaaaa"]},
+                "r_cancelledaaaaaaaaaaa": {"event": "e_thirdaaaaaaaaaaaaaaa", "status": "cancelled"},
+            },
+            "payments": [{"record": "r_deskpayaaaaaaaaaaaaa", "applied": [{"event": "e_thirdaaaaaaaaaaaaaaa", "amount": "5.00", "by": "day"}]}],
+        });
+        let decided: BTreeSet<String> = ["d_decidedaaaaaaaaaaaaa".to_string()].into();
+        into_events(&mut events, &bills, &index(), &decided);
+        let ids = |ev: &Value| -> Vec<String> {
+            ev["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| s(m, "record").or(s(m, "document")).unwrap().to_string())
+                .collect()
+        };
+        let first = &events["events"][0];
+        assert_eq!(
+            ids(first),
+            [
+                "r_firstclaimaaaaaaaaaa",
+                "d_scanaaaaaaaaaaaaaaaa",
+                "r_sourcebillaaaaaaaaaa"
+            ],
+            "{first}"
+        );
+        assert_eq!(
+            first["members"][1]["copies"],
+            json!(["d_sourcecopyaaaaaaaaaa"])
+        );
+        let second = &events["events"][1];
+        assert_eq!(
+            ids(second),
+            ["r_secondclaimaaaaaaaaa", "d_decidedaaaaaaaaaaaaa"],
+            "{second}"
+        );
+        assert_eq!(second["members"][1]["rule"], "household");
+        let third = &events["events"][2];
+        assert_eq!(
+            ids(third),
+            [
+                "r_thirdclaimaaaaaaaaaa",
+                "r_cancelledaaaaaaaaaaa",
+                "r_deskpayaaaaaaaaaaaaa"
+            ],
+            "{third}"
+        );
+        assert_eq!(third["members"][1]["cancelled"], true);
+        assert_eq!(
+            third["expected"],
+            wanted("2024-10-01"),
+            "a cancelled bill is no bill"
+        );
     }
 
     use super::*;
@@ -2048,6 +2165,19 @@ mod tests {
         }
         let talk = row(&v, "payments", "record", "r_talkpayaaaaaaaaaaaaa");
         assert_eq!(talk["applied"].as_array().unwrap().len(), 2);
+        // Each says how it was matched.
+        let by = |id: &str| {
+            row(&v, "payments", "record", id)["applied"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["by"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(by("r_bonepayaaaaaaaaaaaaa"), ["equal"]);
+        assert_eq!(by("r_talkpayaaaaaaaaaaaaa"), ["detail", "detail"]);
+        assert_eq!(by("r_deskpayaaaaaaaaaaaaa"), ["day"]);
+        assert_eq!(by("r_eyepayaaaaaaaaaaaaaa"), ["detail"]);
 
         // A bill part paid owes the rest of its share: what it asks in all is
         // what it owes and what was paid on it, so it asks no less.
