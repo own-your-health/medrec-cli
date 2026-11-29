@@ -1697,19 +1697,22 @@ pub fn into_events(
     let mut touched: BTreeSet<usize> = BTreeSet::new();
     // The papers a source's bill lists: none of them waits on a choice.
     let mut listed: Vec<String> = Vec::new();
-    let source_bills: Vec<(&String, &Value)> = bills["bills"]
+    let mut source_bills: Vec<(&String, &Value)> = bills["bills"]
         .as_object()
         .into_iter()
         .flatten()
         .filter(|(id, _)| id.starts_with("r_"))
         .collect();
+    source_bills.sort_by_key(|(id, _)| *id);
     // Each listed paper once, by the bill that places it: a live bill before
     // a cancelled one, then one with an event before one with none, then the
     // first by id. It is cancelled only when every bill listing it is.
-    let mut papers: BTreeMap<&str, (Option<usize>, &str, bool)> = BTreeMap::new();
-    let mut order: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
+    // Keyed by the member holding it: the paper itself, or the one it was
+    // folded into as a copy (D6), so two copies of one paper are one.
+    let mut papers: BTreeMap<String, (Option<usize>, &str, bool)> = BTreeMap::new();
+    let mut order: BTreeMap<String, (bool, bool)> = BTreeMap::new();
     // In the order the bills list them.
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
     for (_, row) in &source_bills {
         let i = s(row, "event").and_then(|e| at(evs, e));
         let conf = if row.get("claim").is_some() {
@@ -1725,17 +1728,25 @@ pub fn into_events(
             .flatten()
             .filter_map(Value::as_str)
         {
-            match papers.get_mut(d) {
+            listed.push(d.to_string());
+            let key = evs
+                .iter()
+                .flat_map(|ev| ev["members"].as_array().into_iter().flatten())
+                .find(|m| is(m, "document", d))
+                .and_then(|m| s(m, "document"))
+                .unwrap_or(d)
+                .to_string();
+            match papers.get_mut(&key) {
                 None => {
-                    seen.push(d);
-                    papers.insert(d, (i, conf, cancelled));
-                    order.insert(d, rank);
+                    seen.push(key.clone());
+                    papers.insert(key.clone(), (i, conf, cancelled));
+                    order.insert(key, rank);
                 }
                 Some(was) => {
                     let all_cancelled = was.2 && cancelled;
-                    if rank > order[d] {
+                    if rank > order[&key] {
                         *was = (i, conf, all_cancelled);
-                        order.insert(d, rank);
+                        order.insert(key, rank);
                     } else {
                         was.2 = all_cancelled;
                     }
@@ -1743,7 +1754,8 @@ pub fn into_events(
             }
         }
     }
-    for d in seen {
+    for d in &seen {
+        let d = d.as_str();
         let (i, conf, cancelled) = papers[d];
         let mark = |m: &mut Value| {
             if cancelled {
@@ -1776,7 +1788,6 @@ pub fn into_events(
             }
             continue;
         }
-        listed.push(d.to_string());
         if let Some(i) = i.filter(|&i| has(&evs[i], "document", d)) {
             // Already in the bill's event, by its date: it is the bill's
             // paper, cancelled when the bill is.
@@ -2217,6 +2228,70 @@ mod tests {
             ["r_thirdclaimaaaaaaaaaa", "r_paymentaaaaaaaaaaaaa"],
             "{third}"
         );
+
+        // Bills in different events that list one paper, or two copies of
+        // one: a live bill places it before a cancelled one, one in an event
+        // before one in none, and between equals the first by id.
+        let shared = |bills: Value| {
+            let mut events = json!({"events": [
+                ev("e_firstaaaaaaaaaaaaaaa", "2024-09-03", json!([claim("r_firstclaimaaaaaaaaaa")]), wanted("2024-09-03")),
+                ev("e_secondaaaaaaaaaaaaaa", "2024-09-17",
+                   json!([claim("r_secondclaimaaaaaaaaa"),
+                          {"document": "d_sharedaaaaaaaaaaaaaa", "kind": "bill", "role": "paper", "rule": "D2", "confidence": "sure",
+                           "copies": ["d_reissueaaaaaaaaaaaaa"]}]),
+                   json!([])),
+            ]});
+            into_events(
+                &mut events,
+                &json!({"bills": bills, "payments": []}),
+                &index(),
+                &BTreeSet::new(),
+            );
+            let at: Vec<(usize, Value)> = events["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .flat_map(|(i, ev)| {
+                    ev["members"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|m| s(m, "document") == Some("d_sharedaaaaaaaaaaaaaa"))
+                        .map(move |m| (i, m.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            at
+        };
+        // A cancelled bill sorts first by id; the live one places the copy.
+        let at = shared(json!({
+            "r_acancelledaaaaaaaaaa": {"event": "e_secondaaaaaaaaaaaaaa", "status": "cancelled", "papers": ["d_reissueaaaaaaaaaaaaa"]},
+            "r_blivebillaaaaaaaaaaa": {"event": "e_firstaaaaaaaaaaaaaaa", "claim": "r_firstclaimaaaaaaaaaa", "papers": ["d_sharedaaaaaaaaaaaaaa"]},
+        }));
+        assert_eq!(at.len(), 1, "{at:?}");
+        assert_eq!(at[0].0, 0, "{at:?}");
+        assert!(at[0].1.get("cancelled").is_none(), "{at:?}");
+        assert_eq!(at[0].1["confidence"], "sure");
+        // A bill in no event sorts first; the one in an event places it.
+        let at = shared(json!({
+            "r_anoeventaaaaaaaaaaaa": {"papers": ["d_sharedaaaaaaaaaaaaaa"]},
+            "r_bineventaaaaaaaaaaaa": {"event": "e_firstaaaaaaaaaaaaaaa", "papers": ["d_reissueaaaaaaaaaaaaa"]},
+        }));
+        assert_eq!((at.len(), at[0].0), (1, 0), "{at:?}");
+        assert_eq!(at[0].1["confidence"], "likely");
+        // Equals: the first by id, whatever order the rows come in.
+        let at = shared(json!({
+            "r_bsecondaaaaaaaaaaaaa": {"event": "e_firstaaaaaaaaaaaaaaa", "papers": ["d_sharedaaaaaaaaaaaaaa"]},
+            "r_afirstaaaaaaaaaaaaaa": {"event": "e_secondaaaaaaaaaaaaaa", "papers": ["d_sharedaaaaaaaaaaaaaa"]},
+        }));
+        assert_eq!((at.len(), at[0].0), (1, 1), "{at:?}");
+        // Every bill listing it cancelled: it is cancelled.
+        let at = shared(json!({
+            "r_acancelledaaaaaaaaaa": {"event": "e_secondaaaaaaaaaaaaaa", "status": "cancelled", "papers": ["d_sharedaaaaaaaaaaaaaa"]},
+            "r_bcancelledaaaaaaaaaa": {"event": "e_secondaaaaaaaaaaaaaa", "status": "cancelled", "papers": ["d_reissueaaaaaaaaaaaaa"]},
+        }));
+        assert_eq!(at[0].1["cancelled"], true, "{at:?}");
     }
 
     use super::*;

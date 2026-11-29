@@ -2476,7 +2476,8 @@ from CPT evaluation-and-management codes:
   nowhere. A cancelled bill's members
   carry `cancelled: true`, its paper too when its date had put it in the
   bill's event already or a decision keeps it elsewhere, and count as no
-  bill. A paper two of a source's bills list is placed once: by a live bill
+  bill. A paper two of a source's bills list, or two copies
+  of one paper (D6), is placed once: by a live bill
   before a cancelled one, then by one in an event, then by the first by id;
   it is cancelled only when every bill listing it is. An event they change
   expects a bill only when no live bill or receipt is in it, and its
