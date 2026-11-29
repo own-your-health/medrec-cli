@@ -603,8 +603,9 @@ their `marks.json`: those of the days it read are replaced, and those of
 other days stay. A charge two people's visits fit, or two people keep, pays
 neither; each write judges that again for everyone's kept charges. A
 refund takes the charge away from everyone who keeps it. So with
-`--person` a write may also change another person's `marks.json`, which
-the answer lists under `others`. `hh`'s output is never shown. When it fails, medrec reads only
+`--person` a write may also change another person's `marks.json`. The
+answer lists under `others` those whose kept charges change; one for whom
+only a refund is remembered is saved and not listed. `hh`'s output is never shown. When it fails, medrec reads only
 its `error` code and says it as its own exit: 3 for no sign-in (`hh login`)
 or a role Spending refuses, 4 for no such household (or none at all) or
 nothing by that name, 2 for an `hh` without the command, a household name

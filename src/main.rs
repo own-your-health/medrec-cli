@@ -805,8 +805,9 @@ enum BillsCmd {
         /// Keep the charges in each person's marks.json. With `--person`,
         /// other people's marks.json may change too: shared charges are
         /// judged again, a refund takes away their kept copy of the charge,
-        /// and the refunds are remembered. The answer lists them under
-        /// `others`.
+        /// and the refunds are remembered. The answer lists under `others`
+        /// those whose kept charges change; one for whom only a refund is
+        /// remembered is saved and not listed.
         #[arg(long)]
         write: bool,
     },
@@ -1930,12 +1931,17 @@ fn bills_cards(
     let mut refunds_of: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let mut refunded_of: std::collections::BTreeMap<String, usize> = Default::default();
     // A charge the read cancelled goes from everyone who kept it, asked for
-    // or not.
+    // or not. Who kept it is told by their marks.json: a day the read
+    // replaces has dropped it from the merged charges already.
     for (refund, c) in &spent {
         for (pid, cs) in kept_of.iter_mut() {
             let before = cs.len();
             cs.retain(|k| k.transaction != c.transaction);
-            if cs.len() < before {
+            let had = all_marks[pid]
+                .cards
+                .iter()
+                .any(|k| k.transaction == c.transaction);
+            if had || cs.len() < before {
                 refunds_of
                     .entry(pid.clone())
                     .or_default()
@@ -2106,11 +2112,15 @@ fn bills_cards(
         }
         for p in v["people"].as_array().into_iter().flatten() {
             println!(
-                "{}: {} kept, {} paid a visit, {} paid one claim, {} pending, {} conflicts, {} the same as a source's payment, {} paid none; {} claims met; {} gained, {} lost, {} moved{}",
+                "{}: {} kept, {} paid a visit, {} paid one claim, {} pending, {} conflicts, {} the same as a source's payment, {} paid none; {} claims met; {} gained, {} lost, {} moved{}{}",
                 medrec::printable(p["person_name"].as_str().unwrap_or("")),
                 p["kept"], p["matched"], p["partial"], p["pending"], p["conflict"],
                 p["same_as_payment"], p["unmatched"], p["claims_met"],
                 p["changed"]["gained"], p["changed"]["lost"], p["changed"]["moved"],
+                match p["refunded_kept"].as_u64().unwrap_or(0) {
+                    0 => String::new(),
+                    n => format!("; {n} taken away by a refund"),
+                },
                 if p["written"] == true { "; written" } else { "" },
             );
         }

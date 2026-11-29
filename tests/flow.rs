@@ -5192,6 +5192,29 @@ fn a_charge_two_people_fit_pays_neither() {
         "last4": "0000", "source": "statement", "pending": false, "category": "Medical",
         "counted": true, "url": "https://example.invalid"}]);
     std::fs::write(&empty_file, back.to_string()).unwrap();
+    // Read again with its refund, for Robin alone: both copies go, and
+    // each is counted.
+    let mut both = page.clone();
+    both["data"]["transactions"]
+        .as_array_mut()
+        .unwrap()
+        .push(back["data"]["transactions"][0].clone());
+    let both_file = e.root.join("both.json");
+    std::fs::write(&both_file, both.to_string()).unwrap();
+    let dry = e.ok(&[
+        "bills",
+        "cards",
+        "--since",
+        "2026-01-01",
+        "--transactions",
+        both_file.to_str().unwrap(),
+        "--person",
+        "Robin",
+    ]);
+    assert_eq!(dry["people"][0]["refunded_kept"], 1, "{dry}");
+    assert_eq!(dry["others"][0]["refunded_kept"], 1, "{dry}");
+    // Kept by both again, for the refund read alone.
+    write("2026-01-01", &file, false);
     // Asked for Robin alone: Alex's copy goes too, and the answer says so,
     // in a dry run first.
     let dry = e.ok(&[
