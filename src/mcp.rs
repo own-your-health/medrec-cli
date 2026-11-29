@@ -167,7 +167,7 @@ impl MedrecTools {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SummaryArgs {
-    /// Name, alias or id; omit for the people.
+    /// Name, alias, id. omit for the people.
     #[serde(default)]
     pub person: Option<String>,
 }
@@ -234,13 +234,13 @@ pub struct Line {
 pub struct SearchArgs {
     /// Words to find.
     pub query: String,
-    /// Name, alias or id.
+    /// Name, alias, id.
     #[serde(default)]
     pub person: Option<String>,
     /// YYYY-MM-DD.
     #[serde(default)]
     pub since: Option<String>,
-    /// YYYY-MM-DD, inclusive.
+    /// YYYY-MM-DD, included.
     #[serde(default)]
     pub until: Option<String>,
     #[serde(flatten)]
@@ -292,10 +292,11 @@ pub enum Kind {
     Timeline,
     Events,
     Schedule,
+    Changes,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 18] = [
+    pub const ALL: [Kind; 19] = [
         Kind::Medications,
         Kind::Conditions,
         Kind::Allergies,
@@ -314,6 +315,7 @@ impl Kind {
         Kind::Timeline,
         Kind::Events,
         Kind::Schedule,
+        Kind::Changes,
     ];
 
     /// Its name in calls, `medications`.
@@ -343,7 +345,8 @@ impl Kind {
             | Kind::Notes
             | Kind::Timeline
             | Kind::Events
-            | Kind::Schedule => return None,
+            | Kind::Schedule
+            | Kind::Changes => return None,
         })
     }
 }
@@ -351,24 +354,24 @@ impl Kind {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordsArgs {
     /// tests: each test's latest. bills: papers; kind bill: open fields.papers.
-    /// timeline: all. schedule: vaccines by age.
+    /// timeline: all. schedule: vaccines by age. changes: updates.
     pub kind: Kind,
-    /// Name, alias or id.
+    /// Name, alias, id.
     #[serde(default)]
     pub person: Option<String>,
     /// YYYY-MM-DD.
     #[serde(default)]
     pub since: Option<String>,
-    /// YYYY-MM-DD, inclusive.
+    /// YYYY-MM-DD, included.
     #[serde(default)]
     pub until: Option<String>,
-    /// Current ones only.
+    /// Current only.
     #[serde(default)]
     pub active: Option<bool>,
     /// A code (`4548-4`) or words.
     #[serde(default)]
     pub name: Option<String>,
-    /// `lab_report`, `bill`, `eob`... (`documents`).
+    /// `lab_report`, `bill`... (`documents`).
     #[serde(default)]
     pub doc_type: Option<String>,
     /// One event (`events`).
@@ -624,7 +627,7 @@ impl Toolset for MedrecTools {
                 RECORDS,
                 "List records",
                 "One kind, newest first. events: per visit, stay or fill, with \
-                 you_owe; id gives one. results with name: one test over time.",
+                 you_owe; id: one. results+name: one test over time.",
             )
             .input::<RecordsArgs>()
             .output::<Page<Item>>(),
@@ -1478,6 +1481,72 @@ impl MedrecTools {
                     }
                 }
             }
+            (Kind::Changes, None) => {
+                // An answer about the whole household names no private id
+                // and gives each update's open counts; an update of nothing
+                // open is left out.
+                let closed: BTreeSet<String> = private
+                    .areas
+                    .keys()
+                    .chain(private.held.iter())
+                    .cloned()
+                    .collect();
+                for p in &selected {
+                    let held = crate::history::read(&f, p)?;
+                    let hidden: BTreeSet<String> = crate::about::shown(p, f.index(p)?)
+                        .about_another
+                        .into_iter()
+                        .collect();
+                    let entries = held.months.iter().flat_map(|m| &m.entries);
+                    let entries = entries.map(|e| e.without(&hidden)).filter(|e| e.tells());
+                    for e in entries {
+                        let e = &e;
+                        let day = e.at.get(..10).unwrap_or_default().to_string();
+                        let before = r.since.as_deref().is_some_and(|s| day.as_str() < s);
+                        let after = r.until.as_deref().is_some_and(|u| day.as_str() > u);
+                        let title = crate::history::title(&e.by);
+                        if before || after || !named(&title) {
+                            continue;
+                        }
+                        let (fields, counts) = match person {
+                            Some(_) => {
+                                let v = serde_json::to_value(e).unwrap_or(Value::Null);
+                                let mut m = v.as_object().cloned().unwrap_or_default();
+                                for k in ["id", "at", "kinds"] {
+                                    m.remove(k);
+                                }
+                                (m, e.counts.clone())
+                            }
+                            None => {
+                                let o = crate::history::open(e, &closed);
+                                let c: crate::history::Counts =
+                                    serde_json::from_value(o["counts"].clone()).unwrap_or_default();
+                                if c.is_empty() {
+                                    continue;
+                                }
+                                let mut m = Map::new();
+                                m.insert(
+                                    "by".into(),
+                                    serde_json::to_value(&e.by).unwrap_or(Value::Null),
+                                );
+                                m.insert("open".into(), o);
+                                (m, c)
+                            }
+                        };
+                        items.push(Item {
+                            kind: "change".into(),
+                            person: p.name.clone(),
+                            person_id: p.id.clone(),
+                            date: Some(day),
+                            title: format!("Data update: {title}"),
+                            detail: Some(crate::history::said(&counts)),
+                            id: e.id.clone(),
+                            fields: Some(fields),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
             (Kind::Notes, None) => {
                 for n in views::notes(&f, &h, person, None, &r)? {
                     let text = n.note.text.trim();
@@ -2049,6 +2118,20 @@ fn sections(s: summary::Summary) -> PersonSummary {
             })
             .collect(),
     );
+    // The data updates of the last 30 days, in one line.
+    if let Some(c) = &s.changes {
+        let line = Line {
+            name: format!(
+                "{} data update{} since {}",
+                c.updates,
+                if c.updates == 1 { "" } else { "s" },
+                c.since
+            ),
+            detail: Some(crate::history::said(&c.counts)),
+            ..Line::default()
+        };
+        section("changes", 0, vec![line]);
+    }
     section(
         "latest_results",
         s.latest_results.more,

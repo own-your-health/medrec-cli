@@ -55,8 +55,10 @@ const BUILD: &str = env!("BUILD_COMMIT");
 /// keyed by record and not by document, with `payments`, `self_paid`, and
 /// `paid_total` on a `not_billed` row, which is then only what is left;
 /// 0.9.18 `medicines.json`, whose fills and prescriptions a reader holds
-/// back one by one, and whose `derived.open` it uses for the household.
-pub const READER: &str = "0.9.18";
+/// back one by one, and whose `derived.open` it uses for the household;
+/// 0.9.19 `changes-YYYY-MM.json`, whose entries name private ids, and whose
+/// `open` it uses for the household.
+pub const READER: &str = "0.9.19";
 
 /// The views every person has. A person whose `views.json` entry lacks
 /// one was written by an earlier build of the same version, before that
@@ -1344,7 +1346,8 @@ pub(crate) fn person(
         crate::medicines::FILE,
         json(&crate::medicines::build(&p.id, idx, &private)),
     );
-    let (history, months) = crate::history::views(&p.id, &from.history, &private);
+    let hidden: BTreeSet<String> = idx.about_another.iter().cloned().collect();
+    let (history, months) = crate::history::views(&p.id, &from.history, &private, &hidden);
     put(crate::history::FILE, json(&history));
     for (name, v) in months {
         put(&name, json(&v));

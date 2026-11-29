@@ -309,7 +309,7 @@ impl Counts {
             && self.derived.is_empty()
     }
 
-    fn add(&mut self, o: &Counts) {
+    pub fn add(&mut self, o: &Counts) {
         let sum = |a: &mut BTreeMap<String, usize>, b: &BTreeMap<String, usize>| {
             for (k, n) in b {
                 *a.entry(k.clone()).or_default() += n;
@@ -709,6 +709,66 @@ pub fn add(f: &Folder, p: &Person, e: Entry) -> Result<String, CliError> {
     Ok(rel)
 }
 
+impl Entry {
+    /// The entry without the ids in `hidden`, what is about another person:
+    /// no answer or view names them, and its counts are told again without
+    /// them. A backfilled entry names nothing and stays.
+    pub fn without(&self, hidden: &BTreeSet<String>) -> Entry {
+        let mut e = self.clone();
+        if e.kinds.is_empty() || !e.kinds.keys().any(|id| hidden.contains(id)) {
+            return e;
+        }
+        let keep = |id: &str| !hidden.contains(id);
+        for items in [&mut e.records, &mut e.documents].into_iter().flatten() {
+            items.added.retain(|id| keep(id));
+            items.changed.retain(|x| keep(&x.id));
+            items.removed.retain(|x| keep(&x.id));
+        }
+        e.records = e.records.filter(|i| !i.is_empty());
+        e.documents = e.documents.filter(|i| !i.is_empty());
+        e.derived.retain(|l| keep(&l.id));
+        e.kinds.retain(|id, _| keep(id));
+        let open = open(&e, &BTreeSet::new());
+        e.counts = serde_json::from_value(open["counts"].clone()).unwrap_or_default();
+        e
+    }
+
+    /// Whether it tells of anything: an entry of only hidden ids does not.
+    pub fn tells(&self) -> bool {
+        !self.counts.is_empty()
+    }
+}
+
+/// What made an entry, in words: `import by mychart`, `upgrade from
+/// 0.9.17, backfilled from a count`.
+pub fn title(by: &By) -> String {
+    let mut who = by.kind.clone();
+    if let Some(c) = &by.cli {
+        who = format!("{who} by {}", crate::printable(c));
+    }
+    if let Some(f) = &by.from {
+        who = format!("{who} from {}", crate::printable(f));
+    }
+    if by.backfilled.is_some() {
+        who = format!("{who}, backfilled from a count");
+    }
+    who
+}
+
+/// Counts in words: `2 added, 1 changed, 0 removed, 1 bill settled`.
+pub fn said(c: &Counts) -> String {
+    let sum = |m: &BTreeMap<String, usize>| -> usize { m.values().sum() };
+    let mut out = vec![
+        format!("{} added", sum(&c.added)),
+        format!("{} changed", sum(&c.changed)),
+        format!("{} removed", sum(&c.removed)),
+    ];
+    for (what, m) in &c.derived {
+        out.push(format!("{} {}", sum(m), what.replace('_', " ")));
+    }
+    out.join(", ")
+}
+
 /// An entry as the views give it: without `kinds`, with `open`, its counts
 /// and derived lines without the ids in `private`.
 fn shown(e: &Entry, private: &BTreeSet<String>) -> Value {
@@ -761,6 +821,7 @@ pub fn views(
     pid: &str,
     months: &[Month],
     private: &BTreeSet<String>,
+    hidden: &BTreeSet<String>,
 ) -> (Value, Vec<(String, Value)>) {
     let mut index = Vec::new();
     let mut files = Vec::new();
@@ -770,7 +831,10 @@ pub fn views(
         let entries: Vec<Value> = m
             .entries
             .iter()
+            .map(|e| e.without(hidden))
+            .filter(Entry::tells)
             .map(|e| {
+                let e = &e;
                 counts.add(&e.counts);
                 let v = shown(e, private);
                 if let Ok(c) = serde_json::from_value::<Counts>(v["open"]["counts"].clone()) {
@@ -887,7 +951,7 @@ mod tests {
             month: "2026-03".into(),
             entries: vec![e],
         };
-        let (index, files) = views("p_test", &[m], &private);
+        let (index, files) = views("p_test", &[m], &private, &BTreeSet::new());
         assert_eq!(index["months"][0]["counts"]["added"]["condition"], 2);
         assert_eq!(index["months"][0]["open"]["added"]["condition"], 1);
         assert_eq!(files[0].0, "changes-2026-03.json");

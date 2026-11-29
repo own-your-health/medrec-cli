@@ -5110,26 +5110,7 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
     let added = &first["people"][0]["entries"][0]["counts"]["added"];
     assert_eq!(added["condition"], 1, "{first}");
     // The source then says the condition resolved and the result is high.
-    let mut later = String::new();
-    for line in medrec::testdata::STREAM.lines() {
-        let mut v: Value = serde_json::from_str(line).unwrap();
-        match (v["resourceType"].as_str(), v["id"].as_str()) {
-            (Some("Condition"), Some("cond-0001")) => {
-                v["clinicalStatus"]["coding"][0]["code"] = "resolved".into();
-                v["meta"]["versionId"] = "2".into();
-                v["meta"]["lastUpdated"] = "2026-03-07T11:00:00Z".into();
-            }
-            (Some("Observation"), Some("obs-0001")) => {
-                v["interpretation"][0]["coding"][0]["code"] = "H".into();
-                v["interpretation"][0]["coding"][0]["display"] = "High".into();
-                v["meta"]["versionId"] = "2".into();
-                v["meta"]["lastUpdated"] = "2026-03-07T11:00:00Z".into();
-            }
-            _ => {}
-        }
-        later.push_str(&v.to_string());
-        later.push('\n');
-    }
+    let later = medrec::testdata::stream_later();
     let e = provider_env(&base, &later);
     import(&e);
     let out = e.ok(&["changes", "--person", "Robin"]);
@@ -5239,6 +5220,63 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
         none["people"][0]["entries"],
         serde_json::json!([]),
         "{none}"
+    );
+    // An update made before the history was kept: counts alone, once.
+    let counts = e.root.join("counts.json");
+    std::fs::write(
+        &counts,
+        r#"{"derived": {"no_longer_current": {"condition": 1}}}"#,
+    )
+    .unwrap();
+    let backfill = |write: bool| {
+        let mut a = vec![
+            "changes",
+            "backfill",
+            "--person",
+            "Robin",
+            "--at",
+            "2026-03-01T15:47:09Z",
+            "--from",
+            "0.9.5",
+            "--counts",
+        ];
+        a.push(counts.to_str().unwrap());
+        if write {
+            a.push("--write");
+        }
+        e.ok(&a)
+    };
+    let dry = backfill(false);
+    assert_eq!(
+        (&dry["written"], &dry["already"]),
+        (&false.into(), &false.into()),
+        "{dry}"
+    );
+    let done = backfill(true);
+    assert_eq!(done["written"], true, "{done}");
+    assert_eq!(backfill(true)["already"], true);
+    let all = e.ok(&["changes", "--person", "Robin"]);
+    let entries = all["people"][0]["entries"].as_array().unwrap();
+    let old = entries.last().unwrap();
+    assert_eq!(old["by"]["backfilled"], "the sitting's count", "{all}");
+    assert!(old.get("records").is_none(), "{old}");
+    std::fs::write(&counts, "{}").unwrap();
+    assert_eq!(
+        e.run(&[
+            "changes",
+            "backfill",
+            "--person",
+            "Robin",
+            "--at",
+            "2026-03-01T15:47:09Z",
+            "--from",
+            "0.9.5",
+            "--counts",
+            counts.to_str().unwrap()
+        ])
+        .status
+        .code(),
+        Some(2)
     );
     let _ = std::fs::remove_dir_all(&e.root);
 }

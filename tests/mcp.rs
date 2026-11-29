@@ -2726,6 +2726,9 @@ fn what_a_source_gave_is_private_everywhere() {
             }
         }
         let private = out.remove("private").unwrap();
+        // The history tells of each update, and a source's change is one
+        // the household's mark is not.
+        out.retain(|stem, _| !stem.starts_with("changes"));
         let of = ["records", "documents", "events"].iter();
         let ids = of.flat_map(|k| private[*k].as_object().into_iter().flatten());
         let ids = ids.map(|(id, _)| id.clone()).collect();
@@ -5733,4 +5736,82 @@ fn a_medicine_has_what_its_fills_work_out_to_and_private_fills_stay_out() {
         "{wide}"
     );
     assert!(!wide.to_string().contains("runs_out"), "{wide}");
+}
+
+#[test]
+fn the_changes_kind_lists_each_update_and_holds_back_what_is_private() {
+    let e = Env::new("changes");
+    e.ok(&["init", e.records().to_str().unwrap()]);
+    e.ok(&[
+        "people",
+        "add",
+        "Robin Testperson",
+        "--birth-date",
+        "2020-02-02",
+    ]);
+    let import = |stream: &str, tag: &str| {
+        e.with_provider(stream, tag).ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            "pat-0001",
+            "--person",
+            "Robin",
+        ]);
+    };
+    import(medrec::testdata::STREAM, "first");
+    import(&medrec::testdata::stream_later(), "later");
+    let t = e.tools();
+    let r = call(&t, RECORDS, json!({"kind": "changes", "person": "Robin"}));
+    let v = assert_fits(&t, RECORDS, &r).clone();
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{v}");
+    assert!(items.iter().all(|i| i["kind"] == "change"), "{v}");
+    let newest = &items[0];
+    assert_eq!(newest["fields"]["by"]["cli"], "fakeprov", "{newest}");
+    let condition = newest["fields"]["records"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| {
+            c["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f == "status")
+        })
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The summary of the person counts the month's updates.
+    let r = call(&t, SUMMARY, json!({"person": "Robin"}));
+    let s = assert_fits(&t, SUMMARY, &r).clone();
+    let section = s["summary"]["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["section"] == "changes")
+        .unwrap_or_else(|| panic!("{s}"))
+        .clone();
+    let name = section["items"][0]["name"].as_str().unwrap();
+    assert!(name.starts_with("2 data updates since "), "{section}");
+    // Marked private, the condition is named in no answer about the whole
+    // household, and its change is not counted there.
+    e.ok(&["private", "mark", &condition]);
+    let r = call(&t, RECORDS, json!({"kind": "changes"}));
+    let v = assert_fits(&t, RECORDS, &r).clone();
+    assert!(!v.to_string().contains(&condition), "{v}");
+    let newest = &v["items"][0];
+    assert!(newest["fields"].get("records").is_none(), "{newest}");
+    let open = &newest["fields"]["open"]["counts"];
+    assert!(open["changed"].get("condition").is_none(), "{newest}");
+    assert_eq!(open["changed"]["result"], 1, "{newest}");
+    // About the person, it is all there.
+    let r = call(&t, RECORDS, json!({"kind": "changes", "person": "Robin"}));
+    let v = assert_fits(&t, RECORDS, &r).clone();
+    assert!(v.to_string().contains(&condition), "{v}");
 }

@@ -3802,13 +3802,19 @@ fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), Cl
     let mut people = Vec::new();
     for p in medrec::people::selected(&h, a.person.as_deref())? {
         let held = history::read(&f, p)?;
+        let hidden: BTreeSet<String> = medrec::about::shown(p, f.index(p)?)
+            .about_another
+            .into_iter()
+            .collect();
         let entries: Vec<serde_json::Value> = held
             .months
             .iter()
             .flat_map(|m| &m.entries)
             .filter(|e| a.since.as_deref().is_none_or(|s| e.at.as_str() >= s))
+            .map(|e| e.without(&hidden))
+            .filter(history::Entry::tells)
             .map(|e| {
-                let mut v = to_value(e);
+                let mut v = to_value(&e);
                 if let Some(o) = v.as_object_mut() {
                     o.remove("kinds");
                 }
@@ -3848,37 +3854,14 @@ fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), Cl
 
 /// One entry's line: when, by what, and its counts.
 fn history_line(e: &serde_json::Value) -> String {
-    let by = &e["by"];
-    let mut who = by["kind"].as_str().unwrap_or("").to_string();
-    if let Some(c) = by["cli"].as_str() {
-        who = format!("{who} by {}", medrec::printable(c));
-    }
-    if let Some(f) = by["from"].as_str() {
-        who = format!("{who} from {}", medrec::printable(f));
-    }
-    if by["backfilled"].is_string() {
-        who = format!("{who}, backfilled from a count");
-    }
-    let sum = |m: &serde_json::Value| -> u64 {
-        m.as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(_, n)| n.as_u64())
-            .sum()
-    };
-    let c = &e["counts"];
-    let mut said = vec![
-        format!("{} added", sum(&c["added"])),
-        format!("{} changed", sum(&c["changed"])),
-        format!("{} removed", sum(&c["removed"])),
-    ];
-    for (what, m) in c["derived"].as_object().into_iter().flatten() {
-        said.push(format!("{} {}", sum(m), what.replace('_', " ")));
-    }
+    let by: medrec::history::By = serde_json::from_value(e["by"].clone()).unwrap_or_default();
+    let c: medrec::history::Counts =
+        serde_json::from_value(e["counts"].clone()).unwrap_or_default();
     format!(
-        "{} {who}: {}",
+        "{} {}: {}",
         e["at"].as_str().unwrap_or(""),
-        said.join(", ")
+        medrec::history::title(&by),
+        medrec::history::said(&c)
     )
 }
 
