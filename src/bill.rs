@@ -407,7 +407,7 @@ pub(crate) fn same_account(a: &str, b: &str) -> bool {
 /// and a receipt's, and only a receipt says what was paid (a bill's
 /// `Payment date` is an earlier payment's, not this paper's).
 fn statement_for(doc_type: Option<&str>, text: &str) -> Option<Statement> {
-    let mut st = read(text)?;
+    let mut st = read(text).unwrap_or_default();
     match doc_type {
         Some("receipt") => {}
         Some("bill") => {
@@ -419,6 +419,112 @@ fn statement_for(doc_type: Option<&str>, text: &str) -> Option<Statement> {
     (st != Statement::default()).then_some(st)
 }
 
+/// A document's statement ([`statement_for`]), and for an invoice no label
+/// gives an amount due, its only amount ([`only_amount`]).
+fn statement_of(d: &Document, text: &str) -> Option<Statement> {
+    let mut st = statement_for(d.doc_type.as_deref(), text).unwrap_or_default();
+    if d.doc_type.as_deref() == Some("bill") && st.amount_due.is_none() && is_invoice(d, text) {
+        if let Some(a) = only_amount(text) {
+            st.amount_due = Some(a);
+            st.amount_due_from = Some(ONLY_AMOUNT.into());
+        }
+    }
+    (st != Statement::default()).then_some(st)
+}
+
+/// `amount_due_from` of an amount due that is an invoice's only amount.
+pub const ONLY_AMOUNT: &str = "only_amount";
+
+/// What a reader says of an amount due no label gives: inferred, and from
+/// what. `None` for a labelled one.
+pub fn inferred(st: &Statement) -> Option<&'static str> {
+    st.amount_due_from.as_ref()?;
+    Some("inferred: the invoice's only amount")
+}
+
+/// Whether a bill is an invoice: its title, or its text's first line, says
+/// Invoice, and neither says statement or itemized (a statement or an
+/// itemized bill lists more than what is owed).
+fn is_invoice(d: &Document, text: &str) -> bool {
+    static RE: OnceLock<(Regex, Regex)> = OnceLock::new();
+    let (invoice, other) = RE.get_or_init(|| {
+        (
+            Regex::new(r"(?i)\binvoice\b").unwrap(),
+            Regex::new(r"(?i)\b(?:statements?|itemi[sz]ed)\b").unwrap(),
+        )
+    });
+    let heading = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let says = [d.title.as_deref().unwrap_or(""), heading];
+    says.iter().any(|s| invoice.is_match(s)) && !says.iter().any(|s| other.is_match(s))
+}
+
+/// The one amount an invoice prints, however often, when no line that names
+/// insurance, an adjustment, a payment, a credit or a prior balance also
+/// carries an amount: such a line means what is owed is not the one amount.
+/// Wording of those without an amount on its line ("payment due upon
+/// receipt") is no bar. `None` when the text prints no amount, two or more,
+/// a negative one (`-80.00`, `(80.00)`, `80.00-`, `80.00 CR`), or such a
+/// line. 0.00 is not counted.
+fn only_amount(text: &str) -> Option<Amount> {
+    static RE: OnceLock<(Regex, Regex)> = OnceLock::new();
+    let (number, applied) = RE.get_or_init(|| {
+        (
+            Regex::new(r"\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2}").unwrap(),
+            Regex::new(
+                r"(?i)\b(?:insurance|insurer|adjust\w*|payments?|paid|credits?|credited|(?:prior|previous) balance|balance forward)\b",
+            )
+            .unwrap(),
+        )
+    });
+    let mut found: Option<Amount> = None;
+    for line in text.lines() {
+        let chars: Vec<char> = line.chars().collect();
+        let mut on_line = false;
+        for m in number.find_iter(line) {
+            let start = line[..m.start()].chars().count();
+            let end = start + m.as_str().chars().count();
+            let before = start.checked_sub(1).map(|i| chars[i]);
+            let after = chars.get(end).copied();
+            let after2 = chars.get(end + 1).copied();
+            // Part of a longer number, a date (10.20.2024) or a phone.
+            if before.is_some_and(|c| c.is_ascii_digit() || c == '.' || c == ',')
+                || after.is_some_and(|c| c.is_ascii_digit())
+                || (after == Some('.') && after2.is_some_and(|c| c.is_ascii_digit()))
+            {
+                continue;
+            }
+            let lead: String = chars[..start].iter().rev().take(3).collect();
+            // A credit's marker after it, however far a column pads it.
+            let rest: String = chars[end..].iter().collect::<String>().to_lowercase();
+            let trail = rest.trim_start();
+            if lead.contains('-')
+                || lead.contains('(')
+                || after == Some('-')
+                || trail.starts_with("cr") && !trail[2..].starts_with(|c: char| c.is_alphabetic())
+            {
+                return None;
+            }
+            let a = amount(m.as_str())?;
+            if a.amount == "0.00" {
+                continue;
+            }
+            on_line = true;
+            match &found {
+                Some(f) if *f != a => return None,
+                _ => found = Some(a),
+            }
+        }
+        if on_line && applied.is_match(line) {
+            return None;
+        }
+    }
+    found
+}
+
 /// Give a bill or a receipt its statement, read from `text`, and point a
 /// bill at the bill filed before that is the same statement, if one is.
 /// The papers filed before it get theirs first ([`backfill`]).
@@ -427,7 +533,7 @@ pub fn annotate(doc: &mut Document, text: &str, index: &mut PersonIndex, texts: 
         return;
     }
     backfill(index, texts);
-    let Some(st) = statement_for(doc.doc_type.as_deref(), text) else {
+    let Some(st) = statement_of(doc, text) else {
         return;
     };
     if doc.doc_type.as_deref() == Some("bill") {
@@ -446,17 +552,23 @@ pub fn backfill(index: &mut PersonIndex, texts: &PersonText) -> usize {
     let mut changed = 0;
     for i in 0..index.documents.len() {
         let d = &index.documents[i];
-        let Some(st) = texts
-            .texts
-            .get(&d.id)
-            .and_then(|t| statement_for(d.doc_type.as_deref(), t))
-        else {
+        let Some(st) = texts.texts.get(&d.id).and_then(|t| statement_of(d, t)) else {
             continue;
         };
         let merged = match &d.statement {
             None => st,
             Some(old) => Statement {
                 statement_date: old.statement_date.clone().or(st.statement_date),
+                // An older medrec's save keeps `amount_due` and drops
+                // `amount_due_from`: the same amount read again as inferred
+                // is inferred still.
+                amount_due_from: match &old.amount_due {
+                    Some(a) if Some(a) == st.amount_due.as_ref() => {
+                        old.amount_due_from.clone().or(st.amount_due_from)
+                    }
+                    Some(_) => old.amount_due_from.clone(),
+                    None => st.amount_due_from,
+                },
                 amount_due: old.amount_due.clone().or(st.amount_due),
                 due_date: old.due_date.clone().or(st.due_date),
                 account: old.account.clone().or(st.account),
@@ -497,6 +609,105 @@ mod tests {
     const COLUMNS: &str = include_str!("../tests/fixtures/bills/statement-columns.txt");
     const INLINE: &str = include_str!("../tests/fixtures/bills/statement-inline.txt");
     const RECEIPT: &str = include_str!("../tests/fixtures/bills/receipt.txt");
+    const INVOICE: &str = include_str!("../tests/fixtures/bills/invoice-instructions.txt");
+    const INVOICE_APPLIED: &str = include_str!("../tests/fixtures/bills/invoice-applied.txt");
+
+    fn titled(title: Option<&str>) -> Document {
+        let mut d = bill("d_invoice");
+        d.title = title.map(str::to_string);
+        d
+    }
+
+    /// An invoice no label gives an amount due owes its only amount, read
+    /// as inferred; payment instructions without an amount are no bar.
+    #[test]
+    fn an_invoices_only_amount_is_its_amount_due_inferred() {
+        let st = statement_of(&titled(None), INVOICE).unwrap();
+        assert_eq!(st.amount_due, usd("80.00"));
+        assert_eq!(st.amount_due_from.as_deref(), Some(ONLY_AMOUNT));
+        assert_eq!(st.phone.as_deref(), Some("555-010-0177"));
+        // Filed with a title that says Invoice, its text need not.
+        let body = INVOICE.replacen("INVOICE", "Example Lab Services", 1);
+        let st = statement_of(&titled(Some("Invoice from Example Lab Services")), &body).unwrap();
+        assert_eq!(st.amount_due_from.as_deref(), Some(ONLY_AMOUNT));
+    }
+
+    /// A line that applies a payment with an amount, a second amount, a
+    /// paper that is a statement or itemized bill, or a paper that is no
+    /// invoice leaves the amount due unread.
+    #[test]
+    fn an_invoice_with_an_applied_payment_or_two_amounts_leaves_it_unread() {
+        let unread = |d: &Document, text: &str| {
+            let st = statement_of(d, text).unwrap_or_default();
+            assert_eq!((st.amount_due, st.amount_due_from), (None, None), "{text}");
+        };
+        unread(&titled(None), INVOICE_APPLIED);
+        unread(
+            &titled(None),
+            &INVOICE.replace(
+                "Total                                   80.00",
+                "Total 95.00",
+            ),
+        );
+        unread(
+            &titled(None),
+            &INVOICE.replace("80.00\nTotal", "-80.00\nTotal"),
+        );
+        unread(&titled(Some("Itemized invoice")), INVOICE);
+        unread(&titled(None), &INVOICE.replacen("INVOICE", "STATEMENT", 1));
+        unread(
+            &titled(None),
+            &INVOICE.replacen("INVOICE", "Example Lab Services", 1),
+        );
+        let mut receipt = titled(None);
+        receipt.doc_type = Some("receipt".into());
+        unread(&receipt, INVOICE);
+        for credit in ["80.00-", "80.00 CR", "80.00CR", "80.00        CR"] {
+            let text = INVOICE.replace("80.00\nTotal", &format!("{credit}\nTotal"));
+            unread(&titled(None), &text);
+        }
+    }
+
+    /// An inferred amount an older medrec saved without its marker gets the
+    /// marker back when its text gives the same amount; a different amount
+    /// kept is the paper's own.
+    #[test]
+    fn an_inferred_amount_saved_by_an_older_medrec_is_inferred_again() {
+        for (kept, marked) in [("80.00", true), ("75.00", false)] {
+            let mut index = PersonIndex::new("p_test");
+            let mut texts = no_texts();
+            let mut d = titled(None);
+            d.statement = Some(Statement {
+                amount_due: usd(kept),
+                ..Statement::default()
+            });
+            index.documents.push(d);
+            texts.texts.insert("d_invoice".into(), INVOICE.into());
+            backfill(&mut index, &texts);
+            let st = index.documents[0].statement.clone().unwrap();
+            assert_eq!(st.amount_due, usd(kept));
+            assert_eq!(st.amount_due_from.is_some(), marked, "{kept}");
+        }
+    }
+
+    /// A word after the amount that only begins with "cr" is no credit.
+    #[test]
+    fn a_word_after_the_amount_is_no_credit() {
+        let text = INVOICE.replace("80.00\nTotal", "80.00   Crossover visit\nTotal");
+        let st = statement_of(&titled(None), &text).unwrap();
+        assert_eq!(st.amount_due, usd("80.00"));
+    }
+
+    /// A label's amount due stays the paper's, not inferred.
+    #[test]
+    fn a_labelled_amount_due_is_not_inferred() {
+        let text = INVOICE.replace(
+            "Total                                   80.00",
+            "Amount due 80.00",
+        );
+        let st = statement_of(&titled(None), &text).unwrap();
+        assert_eq!((st.amount_due, st.amount_due_from), (usd("80.00"), None));
+    }
 
     fn usd(a: &str) -> Option<Amount> {
         Some(Amount {

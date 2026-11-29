@@ -1,0 +1,9 @@
+INVOICE
+Example Lab Services
+Invoice date 10.08.2024
+
+Specimen handling                       80.00
+Total                                   80.00
+
+Payment due upon receipt. Make payments to Example Lab Services.
+Questions? Call 555-010-0177

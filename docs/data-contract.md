@@ -193,8 +193,9 @@ Document types: `visit_summary`, `lab_report`, `imaging_report`,
 `other`.
 
 **A bill's statement** (0.2.9 and later). A `bill` carries `statement`:
-`{statement_date, amount_due: {amount, currency}, due_date, account}`, each
-only where its text labels it (`Statement date`, `Amount due` or `Balance
+`{statement_date, amount_due: {amount, currency}, due_date, account,
+amount_due_from}`, each only where its text labels it (but for an
+invoice's only amount, below, with `amount_due_from`) (`Statement date`, `Amount due` or `Balance
 due`, `Due date` or `Please pay by`, `Account number` or `Guarantor
 account #`), on the label's line or, under a column's header, on the next
 line. An amount is a plain decimal with two places, negative for a credit.
@@ -221,6 +222,23 @@ carries `amount_paid` or `paid_on`: a bill's payment lines are an earlier
 payment's. A bill or receipt filed before 0.9.1 gains the fields its
 stored text gives and its statement lacks, keeping those it has, the next
 time a bill or receipt is filed for that person, or at `medrec reindex`.
+
+**An invoice's only amount** (0.9.13 and later). A `bill` no label gives
+an `amount_due` for, whose title or first line of text says Invoice and
+neither says statement or itemized, takes the one amount its text prints
+(however often; 0.00 is not counted) as its `amount_due`, with
+`amount_due_from: "only_amount"`. It takes none when the text prints two
+amounts or more, a negative one, or a line that names insurance, an
+adjustment, a payment, a credit or a prior balance and carries an amount;
+such wording without an amount on its line ("payment due upon receipt")
+is no bar. A reader says the amount is inferred, the invoice's only
+amount; `bills.json` carries `amount_due_from` on the bill too, and
+`settled` compares what was paid with it. A labelled `amount_due` has no
+`amount_due_from`, and a reader treats a value it does not know as
+inferred. A bill filed before 0.9.13 gains it from its stored text the
+next time a bill or receipt is filed for that person, or at `medrec
+reindex`; one an older medrec saved since, keeping the amount and dropping
+the marker, gets the marker back when its text gives the same amount.
 
 **Fields of a paper** (0.9.12 and later). A paper of any type but `bill`,
 `receipt`, `eob` and `insurance_card`, or of none, carries `fields`: what its
@@ -2009,11 +2027,17 @@ say of an item it shows, without changing the layout: `heading` in
 not, or leaves out what it need not; and `from_claim` (0.9.11), of a fill in
 `standing.json` and of a vaccine in `records-immunization-<n>.json` and
 `summary.json`, with which a reader that ignores it shows a payer's claim as
-the pharmacy's fill or as a record of the vaccine.
+the pharmacy's fill or as a record of the vaccine; and (0.9.13)
+`amount_due_from`, of a bill's `statement` in `documents.json` and of a bill
+in `bills.json` and `summary.json`, with which a reader that ignores it shows
+an inferred amount due as one the paper labels, and `conflict` in
+`bills.json`, with which it shows a bill paid another visit's share as that
+visit's.
 `reader` (0.9.11 and later) is the oldest medrec version whose contract a
 reader must follow to read the views: medrec raises it, in the release that
 adds such a field, to that release's version, and its notes say so. It is
-`0.9.11` now (`0.9.10` in 0.9.10's views). It is `MAJOR.MINOR.PATCH`, three decimal integers, compared as
+`0.9.13` now (`0.9.11` in 0.9.11's and 0.9.12's views, `0.9.10` in
+0.9.10's). It is `MAJOR.MINOR.PATCH`, three decimal integers, compared as
 numbers part by part and never as text: `0.9.9` is older than `0.9.10`. Where
 `reader` is absent, a reader takes `medrec` (the version that wrote the views) in
 its place. A reader that follows an older version's contract than that, or that
@@ -2132,7 +2156,9 @@ order. Notes are not in it; a reader adds them from `notes.md`.
 items; `standing` is uncut. It is computed as of no day, so no
 bill is `past_due`; a reader works `past_due` out for the day it answers.
 It is made without the household's payments: a reader leaves out the
-bills `bills.json` has `settled` as it answers (0.9.1 and later). Each
+bills `bills.json` has `settled` as it answers (0.9.1 and later). A bill
+whose amount due is an invoice's only amount carries `amount_due_from`, as
+its statement does (0.9.13 and later): a reader says it is inferred. Each
 medicine, condition, allergy and visit carries its record's `id`, a
 vaccine its last dose's and a latest result its own (0.9.1 and later), so
 a reader finds them in `private.json`. A vaccine a claim tells of (Records,
@@ -2408,12 +2434,24 @@ when they have no bills. It is made from the person's documents, their
   id. `copies` lists the later copies of the same statement, and
   `copy_of` maps each copy to the bill it copies.
   `amount_due`, `due_date` and `phone` are the statement's, each absent
-  when it gives none.
+  when it gives none, and `amount_due_from` (0.9.13 and later) the
+  statement's, where `amount_due` is an invoice's only amount.
 - **Its event and claim.** `event` is the event holding the bill or one of
   its copies, and `rule` the rule that put it there. `claim` is the claim
-  it bills: the one D3s matched by amount, else the event's one claim from
-  the bill's organization, else the event's only claim. `claim_you_owe` is
-  that claim's share. Each is absent when there is none.
+  it bills: the one D3s matched by amount, else (0.9.13 and later) the
+  event's one claim whose share equals `paid_total`, when anything was
+  paid, else the event's one claim from the bill's organization, else the
+  event's only claim. `claim_you_owe` is that claim's share. Each is absent
+  when there is none.
+- **`conflict`** (0.9.13 and later): a bill D3 put in its event by its date
+  alone, whose `paid_total` equals neither the share of any of that event's
+  claims nor the event's whole share (its `money.you_owe`, in its currency),
+  but equals the share of exactly one claim of another event that ended in
+  the 183 days up to the bill's date. `{"reason": "paid_equals_another_claim", "claim":
+  "r_…", "event": "e_…"}` names that claim and its event. The bill keeps its
+  `event` and `claim`; a reader says the two disagree and lets the person
+  attach the bill (`medrec events together`). Absent otherwise, and a
+  `reason` a reader does not know is still a conflict.
 - **`paid`**, oldest first: receipts that pay it (`from: "receipt"`), and
   the household's payments on it or a copy (`from: "household"`, by its
   `o_…` id). A receipt pays the bill from its organization, or with its
@@ -3048,7 +3086,10 @@ readers ship with medrec:
     settled (0.9.1 and later), and is `past_due` when its `due_date` is
     before today and it is not settled. `medrec_records` with `kind:
     "bills"` adds `past due` to such a bill's `detail`, `paid` to a
-    settled bill's, and `<amount> left` to one partly paid. Each is worked
+    settled bill's, and `<amount> left` to one partly paid; and (0.9.13 and
+    later) `amount due inferred: the invoice's only amount` to one whose
+    amount due is inferred, and that what was paid equals a claim of
+    another visit to one with a `conflict`. Each is worked
     out as the call is answered, from `bills.json` and the day.
   - a document's text is its `text.json` entry. Pages are the form feeds
     between `pdftotext` pages, shown as `--- page N ---`.

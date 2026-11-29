@@ -524,7 +524,11 @@ pub struct DocumentOut {
 }
 
 /// A bill's amount due and its due date as a line.
-fn due_line(amount: Option<String>, due: Option<&str>) -> Option<String> {
+fn due_line(amount: Option<String>, due: Option<&str>, inferred: Option<&str>) -> Option<String> {
+    let amount = amount.map(|a| match inferred {
+        Some(how) => format!("{a} ({how})"),
+        None => a,
+    });
     match (amount, due) {
         (Some(a), Some(d)) => Some(format!("Amount due: {a}, by {d}")),
         (Some(a), None) => Some(format!("Amount due: {a}")),
@@ -1474,6 +1478,16 @@ impl MedrecTools {
                                 )
                             })
                             .collect();
+                    // A bill whose payment equals another visit's claim.
+                    let conflicts: std::collections::BTreeMap<String, String> = of_bills["bills"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(id, b)| {
+                            let event = b["conflict"]["event"].as_str()?;
+                            Some((id.clone(), event.to_string()))
+                        })
+                        .collect();
                     let lost = crate::bills::lost(&of_bills);
                     private.paid_errors.extend(
                         lost.iter()
@@ -1513,6 +1527,14 @@ impl MedrecTools {
                         let past_due =
                             !settled && due.as_deref().is_some_and(|d| d < today.as_str());
                         let mut detail = label(d.doc_type.as_deref()).to_string();
+                        if let Some(how) = s.and_then(crate::bill::inferred) {
+                            detail.push_str(&format!(", amount due {how}"));
+                        }
+                        if let Some(event) = conflicts.get(&d.id) {
+                            detail.push_str(&format!(
+                                ", what was paid equals a claim of another visit ({event}), not this one's"
+                            ));
+                        }
                         if past_due {
                             detail.push_str(", past due");
                         }
@@ -1823,8 +1845,11 @@ impl MedrecTools {
         let places = private.parts.places(&d.id);
         let shown = |lines: &[crate::parts::Place]| !crate::paper::left_out(lines, &places);
         let due = s.and_then(|s| s.amount_due.as_ref()).map(money);
-        out.labeled
-            .extend(due_line(due, s.and_then(|s| s.due_date.as_deref())));
+        out.labeled.extend(due_line(
+            due,
+            s.and_then(|s| s.due_date.as_deref()),
+            s.and_then(crate::bill::inferred),
+        ));
         if let Some(fields) = &d.fields {
             let follow = fields.follow_up.iter().filter(|x| shown(&x.lines));
             out.labeled.extend(follow.map(follow_up_line));
@@ -1947,8 +1972,13 @@ fn sections(s: summary::Summary) -> PersonSummary {
                 name: b.title.unwrap_or_else(|| "Bill".into()),
                 date: b.statement_date,
                 detail: Some(format!(
-                    "{} due{}{}",
+                    "{} due{}{}{}",
                     b.amount_due,
+                    if b.amount_due_from.is_some() {
+                        " (inferred: the invoice's only amount)"
+                    } else {
+                        ""
+                    },
                     b.due_date.map(|d| format!(" {d}")).unwrap_or_default(),
                     if b.past_due { ", past due" } else { "" }
                 )),

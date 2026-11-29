@@ -426,6 +426,11 @@ pub struct Statement {
     /// `NNN-NNN-NNNN` (0.9.1 and later).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<String>,
+    /// Where `amount_due` was read from when no label gives it:
+    /// `only_amount`, an invoice's only amount (0.9.13 and later). Absent
+    /// when a label gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_due_from: Option<String>,
 }
 
 /// An amount as printed: a plain decimal with two places (`1234.56`,

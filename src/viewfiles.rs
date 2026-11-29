@@ -47,8 +47,10 @@ const BUILD: &str = env!("BUILD_COMMIT");
 /// reader must leave out or hold back, or must say of what it shows: such a
 /// field cannot be ignored, yet it changes no layout. 0.9.10 gave
 /// `private.json` `heading`; 0.9.11 `from_claim`, of a fill in `standing.json`
-/// and of a vaccine in `records-immunization-<n>.json` and `summary.json`.
-pub const READER: &str = "0.9.11";
+/// and of a vaccine in `records-immunization-<n>.json` and `summary.json`;
+/// 0.9.13 `amount_due_from`, of a bill's statement in `documents.json`,
+/// `bills.json` and `summary.json`, and `conflict` in `bills.json`.
+pub const READER: &str = "0.9.13";
 
 /// The views every person has. A person whose `views.json` entry lacks
 /// one was written by an earlier build of the same version, before that

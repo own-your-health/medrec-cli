@@ -271,6 +271,8 @@ any other CLI on that profile is added with `medrec config set providers
 | [`peryourhealth`](https://github.com/own-your-health/peryourhealth-cli) | PerYourHealth (Optum) | Medical bills | None: a member site ([README](https://github.com/own-your-health/peryourhealth-cli#readme)) |
 | [`flywire`](https://github.com/own-your-health/flywire-cli) | Flywire patient portals | Medical bills | None: a member site ([README](https://github.com/own-your-health/flywire-cli#readme)) |
 | [`embryooptions`](https://github.com/own-your-health/embryooptions-cli) | Embryo Options | Embryo and egg storage bills | None: a member site ([README](https://github.com/own-your-health/embryooptions-cli#readme)) |
+| [`ecw`](https://github.com/own-your-health/ecw-cli) | eClinicalWorks practices' patient portals | The health record (a C-CDA, kept as a document) and published documents | None: a member site ([README](https://github.com/own-your-health/ecw-cli#readme)) |
+| [`mycareplan`](https://github.com/own-your-health/mycareplan-cli) | Qure4u MyCarePlan patient app | Documents, forms, consents and messages | None: a member site ([README](https://github.com/own-your-health/mycareplan-cli#readme)) |
 
 A developer app is free and registered once, by the person who uses the
 CLI; each registration doc walks through the vendor's form, and the CLI's
@@ -538,7 +540,12 @@ medrec bills payments --person Robin                          # the payments mar
 medrec bills undo <payment id>
 ```
 
-`bills list` also shows the bills and desk payments worth a call: a bill
+`bills list` notes a bill joined to a visit by its date alone whose
+payment equals the share of a claim of another visit and not what its own
+visit says is owed, with the `medrec
+events together` command that attaches it there, and a bill whose amount
+due is inferred (0.9.13 and later). It also shows the bills and desk
+payments worth a call: a bill
 that asks more or less than its claim says is owed, a bill with no claim
 behind it, a copay paid at the desk that the claims say was not owed. A
 settled bill is not among them, nor one that says it charges for storage or
@@ -915,7 +922,11 @@ needs no download. Re-scans of the same page are linked as near-duplicates,
 by text similarity.
 
 A bill also keeps what its statement says, where the text labels it: the
-statement date, amount due, due date and account number. A paper statement
+statement date, amount due, due date and account number. An invoice that
+labels no amount due and prints one amount only, not a negative one, owes
+that amount, unless a line with an amount names insurance, an adjustment,
+a payment, a credit or a prior balance; medrec says it is inferred (0.9.13
+and later). A paper statement
 you file and the same statement a billing CLI exports later are one
 statement (the same statement date, and the same account number or amount
 due), so the later one points at the first (`same_statement_as`). A

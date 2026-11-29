@@ -1,0 +1,38 @@
+{
+  "papers": [
+    {"id": "d_twoclaimbillaaaaaaaa", "type": "bill", "org": "Example Front Desk", "date": "2024-10-20",
+     "statement": {"statement_date": "2024-10-20", "amount_due": {"amount": "45.00", "currency": "USD"},
+                   "amount_due_from": "only_amount"}},
+    {"id": "d_dayonlybillaaaaaaaaa", "type": "bill", "org": "Example Walk-in Desk", "date": "2024-11-05",
+     "statement": {"statement_date": "2024-11-05", "amount_due": {"amount": "60.00", "currency": "USD"}}}
+  ],
+  "events": {
+    "schema": "medrec-events/v1",
+    "person": "p_test",
+    "events": [
+      {"id": "e_twoclaimsaaaaaaaaaaa", "kind": "office", "start": "2024-10-20", "end": "2024-10-20",
+       "money": {"currency": "USD", "you_owe": "75.00"},
+       "members": [
+         {"record": "r_officeoneaaaaaaaaaaa", "kind": "claim", "role": "office", "rule": "C1",
+          "provider": "Sample Office Group", "you_owe": "30.00"},
+         {"record": "r_officetwoaaaaaaaaaaa", "kind": "claim", "role": "office", "rule": "C1",
+          "provider": "Sample Office Group", "you_owe": "45.00"},
+         {"document": "d_twoclaimbillaaaaaaaa", "kind": "bill", "role": "paper", "rule": "D3"}
+       ]},
+      {"id": "e_dayonlyaaaaaaaaaaaaa", "kind": "office", "start": "2024-11-05", "end": "2024-11-05",
+       "money": {"currency": "USD", "you_owe": "20.00"},
+       "members": [
+         {"record": "r_dayonlyclaimaaaaaaaa", "kind": "claim", "role": "office", "rule": "C1",
+          "provider": "Example Family Practice", "you_owe": "20.00"},
+         {"document": "d_dayonlybillaaaaaaaaa", "kind": "bill", "role": "paper", "rule": "D3"}
+       ]},
+      {"id": "e_earliervisitaaaaaaaa", "kind": "office", "start": "2024-09-10", "end": "2024-09-10",
+       "money": {"currency": "USD", "you_owe": "60.00"},
+       "members": [
+         {"record": "r_earlierclaimaaaaaaaa", "kind": "claim", "role": "office", "rule": "C1",
+          "provider": "Example Family Practice", "you_owe": "60.00"}
+       ]}
+    ],
+    "pending": [], "aliases": [], "undated": [], "overrides": []
+  }
+}
