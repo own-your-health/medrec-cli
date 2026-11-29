@@ -462,7 +462,10 @@ when it is not due or a request waits its guard, reads the portal once
 when the next pass would come within a minute of 20 minutes since the
 source's last sign-in read, import or keepalive. The read is `fertemr auth
 status --json --check --profile <LOGIN>`, with the same 30-second limit,
-about every 15 minutes: some 96 small requests a day. It runs for a source
+about every 15 minutes: some 96 small requests a day. It needs a `fertemr`
+whose `info` lists `auth-status-check` (0.1.3 and later): with an older one
+nothing is read, the pass report says so, and it is asked again a day
+later. It runs for a source
 imported only on request too, but not for a paused one, nor one
 `household.json` no longer gives with that CLI.
 

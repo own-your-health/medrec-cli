@@ -125,6 +125,10 @@ pub struct Kept {
     pub failures: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// When its CLI last listed no `auth-status-check`: asked again a day
+    /// later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<i64>,
 }
 
 fn is_zero(n: &u32) -> bool {

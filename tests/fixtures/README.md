@@ -34,7 +34,8 @@ real record, document, study or provider response.
   share an id, and numbers XML writes and JSON does not (`.5`, `+0140.`).
 - `stream/fakeprov-info.json` is the `info --json` of `fakeprov`, the fake
   `health-records/v1` provider that `medrec::testdata::write_provider` writes.
-  It lists the `login-profiles` capability. `fakeprov-info-unprofiled.json` is
+  It lists the `login-profiles` capability, and `fakeprov-info-check.json`
+  also `auth-status-check`. `fakeprov-info-unprofiled.json` is
   the same from before login profiles, `fakeprov-info-no-login.json` one
   that needs no login, `fakeprov-info-files.json` one that also reads
   downloaded files (`records-files`), and `fakeprov-info-files-only.json` one

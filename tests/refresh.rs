@@ -970,7 +970,10 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
         "--provider-profile",
         "adult1",
     ]);
-    let keep = [("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov")];
+    let keep = [
+        ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
+        ("FAKEPROV_CHECK_CAP", "1"),
+    ];
     let checks = || {
         std::fs::read_to_string(e.root.join("provider/auth-calls"))
             .map(|t| t.lines().filter(|l| l.contains("--check")).count())
@@ -1010,6 +1013,23 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     assert_eq!(v["status"], "idle", "{v}");
     assert_eq!(checks(), 0);
 
+    // A CLI that lists no `auth-status-check` is not read, and is asked
+    // again only a day later.
+    let older = [("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov")];
+    let v = e.ok_env(&["refresh", "--scheduled"], &older);
+    assert_eq!(v["kept_alive"][0]["outcome"], "unsupported", "{v}");
+    let error = v["kept_alive"][0]["error"].as_str().unwrap();
+    assert!(error.contains("auth-status-check"), "{error}");
+    assert_eq!(v["status_written"], false, "{v}");
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep);
+    assert_eq!(v["status"], "idle", "{v}");
+    assert_eq!(checks(), 0);
+    e.local(&mut |l| {
+        for k in l["kept_alive"].as_object_mut().unwrap().values_mut() {
+            k.as_object_mut().unwrap().remove("unsupported");
+        }
+    });
+
     // Under 15 minutes idle, a pass every 5 and a minute's slack: the next
     // would come too near 20, so this one reads the site.
     idle(850);
@@ -1037,6 +1057,7 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     // in a row the status says why; one that works clears it.
     let failing = [
         ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
+        ("FAKEPROV_CHECK_CAP", "1"),
         ("FAKEPROV_CHECK", "fail"),
     ];
     idle(900);
@@ -1077,6 +1098,7 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     // source waits on nobody and the next pass tries again.
     let slow = [
         ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
+        ("FAKEPROV_CHECK_CAP", "1"),
         ("FAKEPROV_CHECK", "hang"),
     ];
     idle(900);
@@ -1121,6 +1143,7 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     idle(900);
     let refused = [
         ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
+        ("FAKEPROV_CHECK_CAP", "1"),
         ("FAKEPROV_CHECK", "expired"),
     ];
     let v = e.ok_env(&["refresh", "--scheduled"], &refused);

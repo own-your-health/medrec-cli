@@ -461,6 +461,12 @@ fn keep_alive_due(
     if b.paused.is_some() || e.sign_in.needs_person.is_some() || !signin::usable(&e.sign_in.state) {
         return false;
     }
+    if kept
+        .and_then(|k| k.unsupported)
+        .is_some_and(|at| now - at < policy::DAY as i64)
+    {
+        return false;
+    }
     if kept.is_some_and(|k| (1..KEEP_ALIVE_RETRIES).contains(&k.failures)) {
         return true;
     }
@@ -539,7 +545,21 @@ fn keep_alive(
             "`{}` cannot be kept signed in ({})",
             b.cli, provider.status
         ))
+    } else if !provider.auth_status_check {
+        // An older CLI: nothing to run, and nothing to fix but an upgrade.
+        // Asked again a day later.
+        row.outcome = "unsupported".into();
+        row.error = Some(format!(
+            "`{}` {} lists no `{}`; its session is not kept",
+            b.cli,
+            provider.version.as_deref().unwrap_or("of unknown version"),
+            import::AUTH_STATUS_CHECK
+        ));
+        kept.unsupported = Some(now);
+        report.kept_alive.push(row);
+        return false;
     } else {
+        kept.unsupported = None;
         kept.read = Some(now);
         e.sign_in.checked_at = Some(time::fmt(now));
         match signin::read_with(&provider, profile, wait, &policy::KEEP_ALIVE_ARGS) {
