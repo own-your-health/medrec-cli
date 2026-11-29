@@ -952,6 +952,124 @@ fn a_request_file_medrec_cannot_remove_is_handled_once() {
     let _ = std::fs::remove_dir_all(&e.root);
 }
 
+/// A site kept signed in between imports: one read of it when the next pass
+/// would come past its idle limit, none while an import or a read is recent
+/// or for a site medrec keeps no session of, and none once it is refused or
+/// its read hangs.
+#[test]
+fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
+    let e = Env::new("keepalive");
+    let src = setup(&e);
+    e.ok(&[
+        "--profile",
+        "home",
+        "refresh",
+        "add",
+        "--source",
+        &src,
+        "--provider-profile",
+        "adult1",
+    ]);
+    let keep = [("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov")];
+    let checks = || {
+        std::fs::read_to_string(e.root.join("provider/auth-calls"))
+            .map(|t| t.lines().filter(|l| l.contains("--check")).count())
+            .unwrap_or(0)
+    };
+    // Its last read, import and keepalive, `secs` ago.
+    let idle = |secs: i64| {
+        let at = medrec::refresh::time::now() - secs;
+        e.local(&mut |l| {
+            if let Some(m) = l.get_mut("ran_at").and_then(Value::as_object_mut) {
+                for t in m.values_mut() {
+                    *t = json!(at);
+                }
+            }
+            if let Some(m) = l.get_mut("kept_alive").and_then(Value::as_object_mut) {
+                for k in m.values_mut() {
+                    k["tried"] = json!(at);
+                }
+            }
+            for s in l["status"]["sources"].as_array_mut().unwrap() {
+                s["sign_in"]["checked_at"] = json!(medrec::refresh::time::fmt(at));
+            }
+        });
+    };
+
+    e.age_imports();
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep);
+    assert_eq!(v["attempts"][0]["outcome"], "ok", "{v}");
+    assert!(
+        v.get("kept_alive").is_none(),
+        "an import needs no keepalive: {v}"
+    );
+
+    // A site medrec keeps no session of is not read.
+    idle(900);
+    let v = e.ok(&["refresh", "--scheduled"]);
+    assert_eq!(v["status"], "idle", "{v}");
+    assert_eq!(checks(), 0);
+
+    // 15 minutes idle, a pass every 5: the next would come at 20, so this
+    // one reads the site.
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep);
+    assert_eq!(
+        v["kept_alive"],
+        json!([{"source": src, "cli": "fakeprov", "outcome": "ok"}]),
+        "{v}"
+    );
+    assert!(v["attempts"].as_array().unwrap().is_empty(), "{v}");
+    assert_eq!(checks(), 1);
+
+    // 10 minutes idle: the next pass is still in time.
+    idle(600);
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep);
+    assert!(v.get("kept_alive").is_none(), "{v}");
+    assert_eq!(checks(), 1);
+
+    // The site refuses the session: the source waits on a person, the
+    // status says so at once, and its site is read no more.
+    idle(900);
+    let refused = [
+        ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
+        ("FAKEPROV_CHECK", "expired"),
+    ];
+    let v = e.ok_env(&["refresh", "--scheduled"], &refused);
+    assert_eq!(v["kept_alive"][0]["outcome"], "expired", "{v}");
+    assert_eq!(v["status_written"], true, "{v}");
+    let st = e.json_at("_status/status.json");
+    let s0 = &st["sources"][0];
+    assert_eq!(s0["sign_in"]["state"], "expired", "{st}");
+    assert_eq!(s0["sign_in"]["needs_person"]["reason"], "sign_in");
+    assert!(s0["sign_in"]["kept_alive_at"].is_string(), "{st}");
+    assert!(s0["next_run_at"].is_null(), "{st}");
+    idle(900);
+    let v = e.ok_env(&["refresh", "--scheduled"], &refused);
+    assert!(v.get("kept_alive").is_none(), "{v}");
+    assert_eq!(checks(), 2);
+
+    // Signed in again, a read that hangs on an approval is tried once.
+    let (code, v) = e.doc(&["refresh", "sign-in", &src], &[]);
+    assert_eq!(code, Some(0), "{v}");
+    idle(900);
+    let hang = [
+        ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
+        ("FAKEPROV_CHECK", "hang"),
+    ];
+    let v = e.ok_env(&["refresh", "--scheduled"], &hang);
+    assert_eq!(v["kept_alive"][0]["outcome"], "timeout", "{v}");
+    let st = e.json_at("_status/status.json");
+    assert_eq!(
+        st["sources"][0]["sign_in"]["needs_person"]["reason"], "keychain",
+        "{st}"
+    );
+    idle(900);
+    let v = e.ok_env(&["refresh", "--scheduled"], &hang);
+    assert!(v.get("kept_alive").is_none(), "{v}");
+    assert_eq!(checks(), 3);
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
 #[test]
 fn a_refused_export_signs_in_again_with_the_providers_own_command_and_names_no_profile() {
     let e = Env::new("refused");

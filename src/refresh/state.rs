@@ -103,6 +103,18 @@ pub struct Local {
     /// sign-in's life (`signin::Declared`), over medrec's table.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub declared: std::collections::BTreeMap<String, super::signin::Declared>,
+    /// When each source's keepalive last ran, and last found its session
+    /// accepted (Unix seconds), by source: a quiet pass writes no
+    /// `status.json`, so the times are kept here.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub kept_alive: std::collections::BTreeMap<String, Kept>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub tried: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<i64>,
 }
 
 fn local_path(location: &Location) -> Result<PathBuf, CliError> {

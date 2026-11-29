@@ -98,6 +98,10 @@ pub struct SignIn {
     /// (`policy::lasts_secs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lasts_secs: Option<u64>,
+    /// When the keepalive last found the session accepted
+    /// (`policy::keep_alive_within`); missing for a source kept by none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_alive_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

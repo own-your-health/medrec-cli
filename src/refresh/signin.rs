@@ -88,8 +88,19 @@ pub fn usable(state: &str) -> bool {
 
 /// `<cli> auth status --json [--profile <p>]`, waiting at most `wait`.
 pub fn read(provider: &Provider, profile: Option<&str>, wait: Duration) -> Read {
+    read_with(provider, profile, wait, &[])
+}
+
+/// [`read`] with `extra` arguments after `--json`.
+pub fn read_with(
+    provider: &Provider,
+    profile: Option<&str>,
+    wait: Duration,
+    extra: &[&str],
+) -> Read {
     let mut cmd = Bounded::new(&provider.path)
         .args(["auth", "status", "--json"])
+        .args(extra.iter().copied())
         .timeout(wait)
         .max_stdout(1024 * 1024);
     if let Some(p) = profile {

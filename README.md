@@ -454,6 +454,19 @@ session `auth status` still reads as valid. `medrec refresh` at the terminal
 waits up to 10 minutes for an approval. `--scheduled` runs a pass as the
 LaunchAgent does.
 
+One site is kept signed in between imports (0.9.17 and later): `fertemr`,
+whose portal ends a session after 20 to 40 minutes idle (fertemr's own
+README). When a scheduled pass does not import a `fertemr`
+source and the next pass would come more than 20 minutes after its last
+sign-in read, import or keepalive, it runs `fertemr auth status --json
+--check --profile <LOGIN>` once, a single read of the portal, with the
+same 30-second limit. That is about 72 small requests a day. A refused
+session or a read that waits on an approval marks the source as needing a
+person, as above, and no keepalive runs until `medrec refresh sign-in <id>`
+has. Every other site's session ends when it ends. The keepalive counts on a
+pass every 5 minutes, the default. With a longer `--pass-every`, a session can go
+idle past 20 minutes.
+
 medrec's own Drive sign-in is held to a stricter rule: a scheduled pass
 raises no Keychain dialog for it. It reads the key first, with macOS's
 dialogs turned off and nothing sent to Google. A key that macOS would ask a

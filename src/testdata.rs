@@ -501,6 +501,7 @@ case "$1" in
       status)
         mode="${{FAKEPROV_AUTH:-ok}}"
         [ -f "$d/auth-state" ] && mode=$(cat "$d/auth-state")
+        case " $* " in *" --check "*) [ -n "$FAKEPROV_CHECK" ] && mode="$FAKEPROV_CHECK" ;; esac
         case "$mode" in
           hang) sleep 600 ;;
           expired) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":true,"session_valid":false}}' ;;
