@@ -3080,7 +3080,7 @@ records and the pharmacy claims a fill is joined from ("Standing",
   and one dispense of its day, in order of their records. A claim left over
   on a day with a dispense (a second payer's) is in the day's last
   dispense's `also_claims`: it makes the fill private as `claim` does, and
-  gives it no money. A fill with no
+  gives it no money. A private fill has `private: true`. A fill with no
   whole day (`YYYY-MM-DD`) is left out. A cancelled, declined or entered-in-error dispense is no fill, nor is a
   claim reversed, or denied with none of it paid ("Standing", `filled`).
   - `date`: `whenHandedOver`, else `whenPrepared`; a claim's service day.
@@ -3139,9 +3139,12 @@ records and the pharmacy claims a fill is joined from ("Standing",
   A product change between two fills with `brand` carries `brand: {from,
   to}`.
 - **Private** (`private.json`): a fill or a prescription is a record, judged
-  as any is. A fill is private when its `record` or its `claim` is (a fill
-  only a claim tells of has the claim's id as both). A reader leaves a
-  private one out of `fills`, `prescriptions` and a prescription's `fills`,
+  as any is. A fill is private when its `record`, its `claim` or any claim
+  in its `also_claims` is (a fill only a claim tells of has the claim's id
+  as `record` and `claim`); the view marks it `private: true`, as of the
+  `private.json` it was written with, and a reader checks the ids too for a
+  mark made since. A reader leaves a private one out of `fills`,
+  `prescriptions` and a prescription's `fills`,
   a prescription with `private: true` and a fill's `prescription` that names
   one, and a gap or a change that names one. It uses `derived.open` and each
   prescription's `open` in an answer about the whole household. A medicine

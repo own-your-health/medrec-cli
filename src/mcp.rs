@@ -2251,11 +2251,15 @@ fn medicine_fields(
                 .filter(|p| p["private"] == true)
                 .filter_map(|p| p["record"].as_str().map(str::to_string))
                 .collect();
+            // The view marks a private fill; its ids are checked too, for a
+            // fill a mark made private since the view was written.
             let shown = |x: &Value| {
-                !household
-                    || ["record", "claim"]
-                        .iter()
-                        .all(|k| x[*k].as_str().is_none_or(|id| !held.contains(id)))
+                let more = x["also_claims"].as_array().into_iter().flatten();
+                let mut ids = ["record", "claim"]
+                    .iter()
+                    .filter_map(|k| x[*k].as_str())
+                    .chain(more.filter_map(Value::as_str));
+                !household || (x["private"] != true && ids.all(|id| !held.contains(id)))
             };
             let fills: Vec<Value> = m["fills"]
                 .as_array()

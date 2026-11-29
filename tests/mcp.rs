@@ -5650,9 +5650,77 @@ fn a_medicine_has_what_its_fills_work_out_to_and_private_fills_stay_out() {
     let m = one(&short);
     assert!(m["fields"].get("fills").is_none(), "{m}");
 
+    // Two claims on the first fill's day, the second private: the fill is
+    // private by it, and an answer about the household lists it not.
+    let index = dir.join("index.json");
+    let mut idx: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    let records = idx["records"].as_array_mut().unwrap();
+    let day = records
+        .iter()
+        .find(|r| r["id"] == "r_fillfirstaaaaaaaaaa")
+        .unwrap()["date"]
+        .clone();
+    let claim = records
+        .iter()
+        .find(|r| r["id"] == "r_claimfillaaaaaaaaaa")
+        .unwrap()
+        .clone();
+    for id in ["r_claimdayaaaaaaaaaaa", "r_claimdaybaaaaaaaaaa"] {
+        let mut c = claim.clone();
+        c["id"] = id.into();
+        c["date"] = day.clone();
+        records.push(c);
+    }
+    std::fs::write(&index, serde_json::to_vec(&idx).unwrap()).unwrap();
+    let marks = dir.join("marks.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&marks).unwrap()).unwrap();
+    v["private"].as_array_mut().unwrap().push(json!({
+        "id": "o_hidesecondclaimaaaa", "item": "r_claimdaybaaaaaaaaaa",
+        "private": true, "at": "2024-07-05T12:00:00Z"}));
+    std::fs::write(&marks, serde_json::to_vec(&v).unwrap()).unwrap();
+    let own = ask(json!({"kind": "medications", "person": "Alex Testperson",
+                         "response_format": "detailed"}));
+    let m = one(&own);
+    let first = m["fields"]["fills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["record"] == "r_fillfirstaaaaaaaaaa")
+        .unwrap_or_else(|| panic!("{m}"))
+        .clone();
+    assert_eq!(
+        first["also_claims"],
+        json!(["r_claimdaybaaaaaaaaaa"]),
+        "{first}"
+    );
+    assert_eq!(first["private"], true, "{first}");
+    let wide = ask(json!({"kind": "medications", "response_format": "detailed"}));
+    let m = one(&wide);
+    assert!(
+        !fills(&m).contains(&"r_fillfirstaaaaaaaaaa".to_string()),
+        "{m}"
+    );
+    assert!(
+        !wide.to_string().contains("r_claimdaybaaaaaaaaaa"),
+        "{wide}"
+    );
+    // The fixture as it was, for the next step.
+    std::fs::write(
+        &index,
+        serde_json::to_vec(&{
+            let mut i = idx.clone();
+            i["records"].as_array_mut().unwrap().retain(|r| {
+                r["id"] != "r_claimdayaaaaaaaaaaa" && r["id"] != "r_claimdaybaaaaaaaaaa"
+            });
+            i
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
     // Its request private: the medicine is private whole, so an answer about
     // the household says nothing of it.
-    let marks = dir.join("marks.json");
+
     let mut v: Value = serde_json::from_slice(&std::fs::read(&marks).unwrap()).unwrap();
     v["private"].as_array_mut().unwrap().push(json!({
         "id": "o_hiderequestaaaaaaaa", "item": "r_prescriptionaaaaaaa",

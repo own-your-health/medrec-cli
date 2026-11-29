@@ -305,6 +305,11 @@ fn medicine(
         }
     }
 
+    for f in &mut fills {
+        if private_fills.contains(f.record) {
+            f.v["private"] = json!(true);
+        }
+    }
     let all: Vec<&Fill> = fills.iter().collect();
     let open: Vec<&Fill> = fills
         .iter()
