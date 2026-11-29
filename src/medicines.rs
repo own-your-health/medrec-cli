@@ -775,8 +775,12 @@ fn changes(fills: &[&Fill]) -> Vec<Value> {
                 .and_then(|n| n.get(..9))
                 .map(str::to_string)
         };
-        let texts_differ =
-            product_of(a).is_some() && product_of(b).is_some() && product_of(a) != product_of(b);
+        // One NDC is one product, whatever words a claim gives it.
+        let same_ndc = a.ndc.is_some() && a.ndc == b.ndc;
+        let texts_differ = !same_ndc
+            && product_of(a).is_some()
+            && product_of(b).is_some()
+            && product_of(a) != product_of(b);
         let ndcs_differ = labeler(a).is_some() && labeler(b).is_some() && labeler(a) != labeler(b);
         if texts_differ || ndcs_differ {
             let from = a.product.as_deref().or(a.ndc.as_deref()).unwrap_or("");
@@ -1318,5 +1322,22 @@ mod tests {
             .collect();
         assert!(lines.len() >= 2, "{v}");
         assert_eq!(with.len(), 1, "{v}");
+    }
+
+    /// A claim's words for a fill of the same NDC are no change of product.
+    #[test]
+    fn the_same_ndc_in_other_words_is_no_change() {
+        let mut idx = two();
+        edit(&mut idx, "r_fillfirstaaaaaaaaaa", |r| {
+            r.fields["ndc"] = json!("00000000101");
+            r.fields["product"] = json!("Examplomycin 10 mg tablet, 30 days");
+        });
+        let mut second = record(&idx, "r_fillfirstaaaaaaaaaa");
+        second.id = "r_fillsecondaaaaaaaaa".into();
+        second.date = Some("2024-02-05".into());
+        second.fields["product"] = json!("Examplomycin 10 mg tablet");
+        idx.records.push(second);
+        let m = med(&idx, &[]);
+        assert!(m.get("changes").is_none(), "{m}");
     }
 }
