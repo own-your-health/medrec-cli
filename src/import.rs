@@ -78,6 +78,7 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "mycareplan",
     "cerner",
     "artemis",
+    "cordblood",
 ];
 const INFO_TIMEOUT: Duration = Duration::from_secs(10);
 
