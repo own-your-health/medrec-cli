@@ -1594,7 +1594,8 @@ with `event` in place of `scope`:
 - Its `done/` file keeps `event` where a refresh's keeps `scope`.
   `handled.outcome` is `ok` once recorded (a decision already recorded is
   `ok` too), `invalid` when a member is not one of that person's records or
-  documents, or when it would open something the rules hold private (Private
+  documents, or (0.9.17 and later) is a source's `bill` or `payment` record
+  (its event follows its bill), or when it would open something the rules hold private (Private
   requests, below), and `failed` when the folder could not be read or written.
   `sources` is empty.
 - A `failed` decision (an event, paid, unpaid or private request) is answered
@@ -2418,8 +2419,8 @@ matching rules), then the household's decisions (`overrides.json`).
 | `confidence` | The lowest of its members': `sure`, `likely` or `unsure`. |
 | `status` | `unsure` when the confidence is; else `waiting` when something is `expected`; else `complete`. |
 | `money` | The claim members' claim-level amounts, summed, as decimal strings: `billed`, `allowed`, `plan_paid`, `you_owe`, `discount` (`billed` − `allowed`) and `share`, the reasons for `you_owe` that the claims give (`deductible`, `copay`, `coinsurance`, `not_covered`). An amount some claim lacks is left out and named in `partial`. A claim with no `you_owe` of its own counts its share's parts added up, and `you_owe_added` is then `true`. A claim whose `allowed` is below zero counts `plan_paid` + `you_owe` as its allowed, and one with neither leaves `allowed` out. Absent with no claim. |
-| `members` | Every record and document in the event, each with `record` or `document`, its `kind` (a record kind, or a document type), its `title` (at most 120 characters) and `date`, its `role`, the `rule` that placed it and that placement's `confidence`. A claim adds `provider` and its amounts. A portal visit adds (0.9.14 and later) `same_visit`, the ids of the other members that are the same visit from another source: two visits at one place on one local day from different sources whose times are at most 60 minutes apart, or of which one has no time and each is the only visit there that day from its source; each names the other. A reader counts them as one visit, and one that leaves a member out takes its id out of the others' `same_visit`. A bill joined by its amount due (D3s) adds `matches`, the claim whose share it bills. `person` marks another person's paper (X2). `differs` is `true` of one whose sources differ on whether it is entered in error (0.9.9 and later), and absent otherwise. `role` is `facility`, `hospital`, `ancillary`, `office`, `dental`, `fill`, `vaccine`, `portal`, `contact`, `satellite`, `paper` or (0.9.14 and later) `message`; a reader ignores one it does not know. |
-| `expected` | What has not arrived: `doctor_claims`, `facility_claim`, `claim` or `bill`, with `why` in words and `since`, the day it was first expected. `doctor_claims` is expected of an `er` or `inpatient` event that has a facility claim and no other; `claim`, of a portal visit with no claim, whatever its `kind`. A fill or a vaccine expects no bill. |
+| `members` | Every record and document in the event, each with `record` or `document`, its `kind` (a record kind, or a document type), its `title` (at most 120 characters) and `date`, its `role`, the `rule` that placed it and that placement's `confidence`. A claim adds `provider` and its amounts. A portal visit adds (0.9.14 and later) `same_visit`, the ids of the other members that are the same visit from another source: two visits at one place on one local day from different sources whose times are at most 60 minutes apart, or of which one has no time and each is the only visit there that day from its source; each names the other. A reader counts them as one visit, and one that leaves a member out takes its id out of the others' `same_visit`. A bill joined by its amount due (D3s) adds `matches`, the claim whose share it bills. `person` marks another person's paper (X2). `differs` is `true` of one whose sources differ on whether it is entered in error (0.9.9 and later), and absent otherwise. `role` is `facility`, `hospital`, `ancillary`, `office`, `dental`, `fill`, `vaccine`, `portal`, `contact`, `satellite`, `paper`, (0.9.14 and later) `message`, or (0.9.17 and later) `bill` or `payment` (a source's bill or payment record, rules B1 and B3; one with `cancelled: true` is a cancelled bill's); a reader ignores one it does not know. |
+| `expected` | What has not arrived: `doctor_claims`, `facility_claim`, `claim` or `bill`, with `why` in words and `since`, the day it was first expected. `doctor_claims` is expected of an `er` or `inpatient` event that has a facility claim and no other; `claim`, of a portal visit with no claim, whatever its `kind`. A fill or a vaccine expects no bill, and (0.9.17 and later) neither does an event with a source's bill that is not cancelled (rule B1). |
 | `differences` | Where the sources disagree (a clinician's name, a date), each source's value, and the rule. From 0.9.14, `field: "place"` (rule `E2`) keeps two wordings of one place: E2 groups a day's visits at one place, and two places are one when their names are one organization's by the name rule (the same distinctive words, or two or more of one's inside the other's), not only when they are spelled alike. Each of its `values` names the member it is from (`record`); a reader that leaves that member out leaves out its value, and the difference with fewer than two. |
 | `links` | Related events of a linked person: `newborn` (from a parent's stay to the child's care in it) and `born_during` (back). A reader ignores a relation it does not know. |
 | `could_join` | For an `unsure` event, the events it may belong to. |
@@ -2454,6 +2455,34 @@ from CPT evaluation-and-management codes:
  "you_owe_added": true, "share": {"deductible": "20.00"}, "partial": ["allowed"]}
 ```
 
+- **A source's bills and payments** (0.9.17 and later). They join events
+  once `bills.json` has placed them, by three rules. B1: a source's `bill`
+  record (`role` `bill`) is in the event its `bills.json` row names, `sure`
+  when the row has a `claim`, else `likely`. B2: each paper that bill lists
+  (its row's `papers`) is in the same event, and in no other, whichever one
+  its date gave it (D2), and not `pending`; with no event, the paper is in
+  none. A listed paper folded into another as its copy (D6) moves with the
+  member that holds it. B3: a `payment` record (`role` `payment`,
+  `likely`) is in each event its `applied` reaches: its bill's, the event it
+  names, or the one with the visit it names. These members have a `title`
+  and `date` as the others do. A paper a household decision names stays
+  where the decisions put it, as does the member holding it as a copy when
+  a decision placed that member or names any of its papers. `events apart`
+  or `events together` on a source's bill or payment record is refused
+  (exit 2): it is where its bill is, so decide on its claim or paper
+  instead. A decision recorded before 0.9.17 that names one gives way: the
+  record is in its bill's event (or the events its payment reaches) and no
+  other, and stays where the decision put it only when its bill places it
+  nowhere. A cancelled bill's members
+  carry `cancelled: true`, its paper too when its date had put it in the
+  bill's event already or a decision keeps it elsewhere, and count as no
+  bill. A paper two of a source's bills list, or two copies
+  of one paper (D6), is placed once: by a live bill
+  before a cancelled one, then by one in an event, then by the first by id;
+  it is cancelled only when every bill listing it is. An event they change
+  expects a bill only when no live bill or receipt is in it, and its
+  `confidence` and `status` follow its members: one that lost its only
+  paper to B2 expects a bill again.
 - **Every claim is in exactly one event**, but those entered in error. A portal
   visit, a result or a paper joins at most one.
 - **Entered in error** (0.9.9 and later). The events are made of what is not:
@@ -2661,7 +2690,10 @@ when they have no bills. It is made from the person's documents, their
 - **`payments`** (0.9.15 and later), the `payment` records in order of date,
   each with `record`, `provider`, `on`, `amount`, `currency`, and `applied`:
   what it paid, each `{bill, amount}`, `{visit, claims, amount}` or `{event,
-  amount}`. A payment pays:
+  amount}`, and (0.9.17 and later) `by`, how it was matched: `detail` (a
+  detail of the payment names the bill or visit), `equal` (it equals what the
+  bill owes or says the patient paid) or `day` (the only event of its
+  organization that day). A payment pays:
   - each `detail` that names a visit, by the detail's amount (or the
     payment's, when it has one detail): it meets that visit's claims when it
     is at least their share; less is paid toward them, and only the rest is

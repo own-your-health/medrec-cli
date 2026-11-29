@@ -727,13 +727,15 @@ enum EventsCmd {
     /// "Not the same visit": two members never in one event. The one that
     /// is not the event's anchor leaves it.
     Apart {
-        /// A record or document id.
+        /// A record or document id; not a source's bill or payment, which
+        /// is where its bill is.
         a: String,
         /// Another of the same person's.
         b: String,
     },
     /// "Attach to this visit": the second member joins the event holding
-    /// the first.
+    /// the first. A source's bill or payment is refused: it is where its
+    /// bill is.
     Together { a: String, b: String },
     /// The household's decisions, which outrank the rules.
     Decisions {

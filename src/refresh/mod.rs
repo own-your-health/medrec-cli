@@ -906,7 +906,11 @@ fn decision_request(
                     Decided::new("ok", format!("{kind} was already recorded as {}", d.id))
                 }
                 Err(Failed::KeptPrivate) => Decided::kept_private(),
-                Err(Failed::Refused(_) | Failed::FromSource(_)) => Decided::new(
+                Err(Failed::FromSource(_)) => Decided::new(
+                    "invalid",
+                    "a member it names is a source's bill or payment, whose event follows its bill",
+                ),
+                Err(Failed::Refused(_)) => Decided::new(
                     "invalid",
                     "a member it names is not one of the person's records or documents",
                 ),
