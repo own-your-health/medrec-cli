@@ -1,0 +1,121 @@
+{
+  "resourceType": "MedicationDispense",
+  "id": "rx0000202-2024-03-25",
+  "identifier": [
+    {
+      "system": "urn:example:store-rx",
+      "value": "0000202"
+    }
+  ],
+  "contained": [
+    {
+      "resourceType": "MedicationRequest",
+      "id": "rx",
+      "status": "active",
+      "intent": "order",
+      "identifier": [
+        {
+          "system": "urn:example:store-rx",
+          "value": "0000202"
+        }
+      ],
+      "authoredOn": "2024-03-20",
+      "requester": {
+        "display": "Example Prescriber"
+      },
+      "dosageInstruction": [
+        {
+          "text": "1 tablet daily"
+        }
+      ],
+      "dispenseRequest": {
+        "numberOfRepeatsAllowed": 2,
+        "validityPeriod": {
+          "start": "2024-03-20",
+          "end": "2025-03-20"
+        }
+      }
+    }
+  ],
+  "status": "completed",
+  "type": {
+    "coding": [
+      {
+        "system": "http://terminology.hl7.org/CodeSystem/v3-ActPharmacySupplyType",
+        "code": "RF",
+        "display": "Refill"
+      }
+    ]
+  },
+  "medicationCodeableConcept": {
+    "coding": [
+      {
+        "system": "http://hl7.org/fhir/sid/ndc",
+        "code": "00000-0002-01"
+      }
+    ],
+    "text": "Examplomycin 20 mg tablet"
+  },
+  "subject": {
+    "reference": "Patient/pat-0001"
+  },
+  "performer": [
+    {
+      "actor": {
+        "reference": "Organization/store-1",
+        "display": "Example Store Pharmacy"
+      }
+    },
+    {
+      "function": {
+        "coding": [
+          {
+            "code": "finalchecker"
+          }
+        ]
+      },
+      "actor": {
+        "display": "Example Pharmacist"
+      }
+    }
+  ],
+  "authorizingPrescription": [
+    {
+      "reference": "#rx"
+    }
+  ],
+  "quantity": {
+    "value": 14,
+    "unit": "TAB"
+  },
+  "daysSupply": {
+    "value": 14,
+    "unit": "day"
+  },
+  "whenHandedOver": "2024-03-25",
+  "dosageInstruction": [
+    {
+      "text": "1 tablet daily"
+    }
+  ],
+  "extension": [
+    {
+      "url": "https://own-your-health.github.io/medrec-cli/fhir/patient-paid",
+      "valueMoney": {
+        "value": 4.25,
+        "currency": "USD"
+      }
+    },
+    {
+      "url": "https://own-your-health.github.io/medrec-cli/fhir/plan-paid",
+      "valueMoney": {
+        "value": 11.5,
+        "currency": "USD"
+      }
+    },
+    {
+      "url": "https://own-your-health.github.io/medrec-cli/fhir/plan",
+      "valueString": "Example Plan"
+    }
+  ]
+}

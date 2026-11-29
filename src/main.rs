@@ -140,6 +140,12 @@ enum Command {
     /// those ages fall on for each person, beside the doses on file. It says
     /// nothing of what is due. Needs `medrec tables fetch cdsi`.
     Schedule(ScheduleArgs),
+    /// Each medicine with its prescriptions and fills, and what they work
+    /// out to: when it runs out, the next refill, refills left, gaps
+    /// between fills, changes of product or dose, and what was paid this
+    /// year (`--json`: every year). The numbers are worked out by medrec,
+    /// not said by a source.
+    Medicines(ScheduleArgs),
     /// One record by its id, and the ids of what is in a chart and about
     /// somebody else.
     #[command(subcommand)]
@@ -1435,6 +1441,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         )),
         Command::Messages(a) => records_cmd(cli, &store, a, &["message"], "message"),
         Command::Schedule(a) => schedule_cmd(cli, &store, a),
+        Command::Medicines(a) => medicines_cmd(cli, &store, a),
         Command::Records(cmd) => one_record_cmd(cli, cmd, &store),
         Command::Documents(cmd) => documents_cmd(cli, cmd, &store),
         Command::Events(cmd) => events_cmd(cli, cmd, &store),
@@ -3639,6 +3646,130 @@ fn print_import(r: &import::Report) {
             }
         }
     }
+}
+
+fn medicines_cmd(cli: &Cli, store: &ConfigStore, a: &ScheduleArgs) -> Result<(), CliError> {
+    let (f, h) = read(store, cli)?;
+    let mut people = Vec::new();
+    for p in medrec::people::selected(&h, a.person.as_deref())? {
+        let idx = f.index(p)?;
+        let (private, _) = medrec::private::with_events(&f, &h, p, &idx)?;
+        let held = medrec::private::Private::of(&private)
+            .items
+            .into_keys()
+            .collect();
+        let mut v = medrec::medicines::build(&p.id, &idx, &held);
+        v["person_name"] = p.name.clone().into();
+        people.push(v);
+    }
+    let year = medrec::model::today().get(..4).unwrap_or("").to_string();
+    let out = serde_json::json!({ "people": people });
+    output::emit(cli.common.json, "medicines", out, |v| {
+        for p in v["people"].as_array().into_iter().flatten() {
+            println!(
+                "{}",
+                medrec::printable(p["person_name"].as_str().unwrap_or(""))
+            );
+            for m in p["medicines"].as_array().into_iter().flatten() {
+                println!("  {}", medrec::printable(m["name"].as_str().unwrap_or("")));
+                let d = &m["derived"];
+                let mut said = Vec::new();
+                if let Some(r) = d["runs_out"].as_str() {
+                    said.push(format!("runs out {r}"));
+                }
+                if let Some(r) = d["next_refill"].as_str() {
+                    said.push(format!("next refill around {r}"));
+                }
+                // The newest fill's prescription.
+                let newest = m["fills"].as_array().and_then(|f| f.last());
+                let rx = newest
+                    .and_then(|f| f["prescription"].as_str())
+                    .and_then(|id| {
+                        m["prescriptions"]
+                            .as_array()?
+                            .iter()
+                            .find(|p| p["record"] == id)
+                    });
+                if let Some(left) = rx.and_then(|p| p["refills_left"].as_u64()) {
+                    said.push(format!("{left} refills left"));
+                }
+                for paid in d["paid_by_year"][year.as_str()]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
+                    said.push(format!(
+                        "{} {} paid in {year} ({} fills)",
+                        paid["amount"].as_str().unwrap_or(""),
+                        paid["currency"].as_str().unwrap_or(""),
+                        paid["fills"]
+                    ));
+                }
+                if !said.is_empty() {
+                    println!("    worked out by medrec: {}", said.join(", "));
+                }
+                for p in m["prescriptions"].as_array().into_iter().flatten() {
+                    let mut about = Vec::new();
+                    if let Some(w) = p["prescriber"].as_str() {
+                        about.push(format!("by {}", medrec::printable(w)));
+                    }
+                    if let Some(a) = p["refills_allowed"].as_u64() {
+                        about.push(format!("{a} refills allowed"));
+                    }
+                    if let Some(e) = p["valid"]["end"].as_str() {
+                        about.push(format!("valid until {e}"));
+                    }
+                    let fills = p["fills"].as_array().map_or(0, Vec::len);
+                    about.push(format!("{fills} fills"));
+                    println!(
+                        "    prescribed {}: {} ({})",
+                        p["date"].as_str().unwrap_or("undated"),
+                        about.join(", "),
+                        p["record"].as_str().unwrap_or("")
+                    );
+                }
+                for f in m["fills"].as_array().into_iter().flatten() {
+                    let paid = f["paid"]["amount"]
+                        .as_str()
+                        .map(|a| format!(", paid {a}"))
+                        .unwrap_or_default();
+                    let supply = f["days_supply"]
+                        .as_i64()
+                        .map(|d| format!(", {d} days"))
+                        .unwrap_or_default();
+                    println!(
+                        "    filled {}{}{}{} ({})",
+                        f["date"].as_str().unwrap_or(""),
+                        f["pharmacy"]
+                            .as_str()
+                            .map(|p| format!(" at {}", medrec::printable(p)))
+                            .unwrap_or_default(),
+                        supply,
+                        paid,
+                        f["record"].as_str().unwrap_or("")
+                    );
+                }
+                for g in d["gaps"].as_array().into_iter().flatten() {
+                    println!(
+                        "    worked out by medrec: {} days without supply, from {} to {}",
+                        g["days"],
+                        g["runs_out"].as_str().unwrap_or(""),
+                        g["next"].as_str().unwrap_or("")
+                    );
+                }
+                for c in m["changes"].as_array().into_iter().flatten() {
+                    println!(
+                        "    {} {} changed: {} to {}",
+                        c["date"].as_str().unwrap_or(""),
+                        c["what"].as_str().unwrap_or(""),
+                        medrec::printable(c["from"].as_str().unwrap_or("")),
+                        medrec::printable(c["to"].as_str().unwrap_or(""))
+                    );
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
 fn schedule_cmd(cli: &Cli, store: &ConfigStore, a: &ScheduleArgs) -> Result<(), CliError> {
