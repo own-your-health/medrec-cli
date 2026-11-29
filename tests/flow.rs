@@ -2650,6 +2650,60 @@ fn a_sources_bill_and_payments_are_records_its_statement_is_the_bills_paper() {
         !items.iter().any(|i| i["document"] == statement["id"]),
         "the statement is not a bill of its own: {list}"
     );
+    // The bill, its statement and both payments are in the bill's event,
+    // by the rules that put them there, and it expects no bill.
+    let events = e.ok(&["events", "list"]);
+    let of_bill: Vec<&Value> = events["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|ev| {
+            ev["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["record"] == bill["id"])
+        })
+        .collect();
+    assert_eq!(of_bill.len(), 1, "{events}");
+    let rules: Vec<(String, String)> = of_bill[0]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["rule"].as_str().is_some_and(|r| r.starts_with('B')))
+        .map(|m| {
+            let id = m["record"].as_str().or(m["document"].as_str()).unwrap();
+            (id.to_string(), m["rule"].as_str().unwrap().to_string())
+        })
+        .collect();
+    let id = |v: &Value| v["id"].as_str().unwrap().to_string();
+    let mut want = vec![
+        (id(statement), "B2".to_string()),
+        (id(bill), "B1".to_string()),
+        (id(by("20.0")), "B3".to_string()),
+        (id(by("10.0")), "B3".to_string()),
+    ];
+    let mut got = rules.clone();
+    want.sort();
+    got.sort();
+    assert_eq!(got, want, "{}", of_bill[0]);
+    let expected = of_bill[0]["expected"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        !expected.iter().any(|x| x["what"] == "bill"),
+        "{}",
+        of_bill[0]
+    );
+    let statements = events["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|ev| ev["members"].as_array().unwrap())
+        .filter(|m| m["document"] == statement["id"])
+        .count();
+    assert_eq!(statements, 1, "the statement is in one event: {events}");
     let timeline = e.ok(&["timeline", "--kind", "bill", "--kind", "payment"]);
     let mut details: Vec<String> = timeline["items"]
         .as_array()

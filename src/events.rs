@@ -3436,8 +3436,18 @@ pub fn build_both(inp: &Input) -> Built {
     if !in_error.is_empty() {
         doc.insert("in_error".into(), json!(in_error));
     }
+    // A source's bills and payments, which the bills place (0.9.17 and
+    // later): built here without the household's marks, which place none.
+    let mut events = Value::Object(doc);
+    let bills = crate::bills::build(inp.person, inp.index, inp.texts, &events, &[]);
+    crate::bills::into_events(&mut events, &bills);
+    let whole = whole.map(|mut w| {
+        let bills = crate::bills::build(inp.person, inp.index, inp.texts, &w, &[]);
+        crate::bills::into_events(&mut w, &bills);
+        w
+    });
     Built {
-        events: Value::Object(doc),
+        events,
         whole,
         given,
         drawn: Drawn {
