@@ -53,8 +53,12 @@ const BUILD: &str = env!("BUILD_COMMIT");
 /// `same_visit` and `place` differences in `events.json`, which name other
 /// members, and `message` records; 0.9.15 a source's bills in `bills.json`,
 /// keyed by record and not by document, with `payments`, `self_paid`, and
-/// `paid_total` on a `not_billed` row, which is then only what is left.
-pub const READER: &str = "0.9.15";
+/// `paid_total` on a `not_billed` row, which is then only what is left;
+/// 0.9.18 `medicines.json`, whose fills and prescriptions a reader holds
+/// back one by one, and whose `derived.open` it uses for the household;
+/// 0.9.20 the card charges of `bills.json` and `private.json` (`cards`,
+/// `unjudged_cards`), which a reader holds back from the household.
+pub const READER: &str = "0.9.20";
 
 /// The views every person has. A person whose `views.json` entry lacks
 /// one was written by an earlier build of the same version, before that
@@ -67,6 +71,7 @@ const EVERY_PERSON: &[&str] = &[
     "bills.json",
     "private.json",
     crate::standing::FILE,
+    crate::medicines::FILE,
     SEARCH_PARTS,
 ];
 
@@ -1317,6 +1322,14 @@ pub(crate) fn person(
     put("private.json", json(&from.private));
     let st = crate::standing::Standings::of(&h.sources, p, idx);
     put(crate::standing::FILE, json(&st));
+    let private: BTreeSet<String> = crate::private::Private::of(&from.private)
+        .items
+        .into_keys()
+        .collect();
+    put(
+        crate::medicines::FILE,
+        json(&crate::medicines::build(&p.id, idx, &private)),
+    );
     if let Some(v) = &from.code_names {
         put(crate::code_names::FILE, json(v));
     }

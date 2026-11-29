@@ -595,7 +595,10 @@ impl Toolset for MedrecTools {
                  and give its evidence, and say where a phone is from. standing is what a \
                  condition, an allergy or a medicine is by all of its sources, and says has each \
                  source's word and the day it was read: where sources differ, give each word and \
-                 choose none. For decisions about care, suggest the user ask their clinician.",
+                 choose none. A medicine's fields.derived (runs_out, next_refill, gaps, \
+                 paid_by_year) is worked out by medrec from its fills, not said by a pharmacy: \
+                 say so, and never call a refill due or overdue. For decisions about care, \
+                 suggest the user ask their clinician.",
             )
     }
 
@@ -1409,6 +1412,10 @@ impl MedrecTools {
                     let shows =
                         |x: &Record| person.is_some() || !private.held_back(&x.id) || listed(x);
                     let list = st.list(&idx, kind, active, &today, &asked, &shows);
+                    let medicines = (kind == "medication").then(|| {
+                        medicine_fields(&p.id, &idx, &private, person.is_none(), detailed)
+                    });
+                    let first = items.len();
                     items.extend(list.rows.into_iter().map(|row| {
                         let mut one = item(row.record);
                         one.group = row.group;
@@ -1420,6 +1427,16 @@ impl MedrecTools {
                         }
                         one
                     }));
+                    if let Some(by_id) = &medicines {
+                        for one in &mut items[first..] {
+                            let Some(m) = by_id.get(&one.id) else {
+                                continue;
+                            };
+                            one.fields
+                                .get_or_insert_with(Map::new)
+                                .extend(m.iter().map(|(k, v)| (k.clone(), v.clone())));
+                        }
+                    }
                     notes.extend(list.notes.into_iter().map(|n| match person {
                         Some(_) => n,
                         None => format!("{}: {n}", crate::printable(&p.name)),
@@ -2248,6 +2265,99 @@ fn marked(chars: &[char], first: u32) -> String {
             out.push_str(&format!("--- page {page} ---"));
         } else {
             out.push(c);
+        }
+    }
+    out
+}
+
+/// What the medicine view says of each medicine, by the id of each of its
+/// records and fills: `derived` always, `fills` and `changes` in a detailed
+/// answer. An answer about the whole household has what the view works out
+/// without private fills and prescriptions (`derived.open`), lists none of
+/// them, and says nothing of a medicine that is private whole.
+fn medicine_fields(
+    person: &str,
+    idx: &crate::model::PersonIndex,
+    private: &PrivateItems,
+    household: bool,
+    detailed: bool,
+) -> BTreeMap<String, Map<String, Value>> {
+    let held: BTreeSet<String> = private.areas.keys().chain(&private.held).cloned().collect();
+    let v = crate::medicines::build(person, idx, &held);
+    let mut out = BTreeMap::new();
+    for m in v["medicines"].as_array().into_iter().flatten() {
+        if household && m["private"] == true {
+            continue;
+        }
+        let mut derived = m["derived"].clone();
+        let mut changes = m["changes"].clone();
+        if household {
+            let open = derived.get("open").cloned().unwrap_or(Value::Null);
+            changes = open.get("changes").cloned().unwrap_or(Value::Null);
+            derived = open;
+            if let Some(d) = derived.as_object_mut() {
+                d.remove("changes");
+                d.remove("name");
+            }
+        } else if let Some(d) = derived.as_object_mut() {
+            d.remove("open");
+        }
+        let mut f = Map::new();
+        if derived.as_object().is_some_and(|o| !o.is_empty()) {
+            f.insert("derived".into(), derived);
+        }
+        if detailed {
+            // A prescription the view marks private, as one a private fill
+            // contains, is named by no fill of the household's answer.
+            let private_rx: BTreeSet<String> = m["prescriptions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| p["private"] == true)
+                .filter_map(|p| p["record"].as_str().map(str::to_string))
+                .collect();
+            // The view marks a private fill; its ids are checked too, for a
+            // fill a mark made private since the view was written.
+            let shown = |x: &Value| {
+                let more = x["also_claims"].as_array().into_iter().flatten();
+                let mut ids = ["record", "claim"]
+                    .iter()
+                    .filter_map(|k| x[*k].as_str())
+                    .chain(more.filter_map(Value::as_str));
+                !household || (x["private"] != true && ids.all(|id| !held.contains(id)))
+            };
+            let fills: Vec<Value> = m["fills"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|x| shown(x))
+                .map(|x| {
+                    let mut x = x.clone();
+                    let named = x["prescription"].as_str().map(str::to_string);
+                    if household
+                        && named.is_some_and(|p| held.contains(&p) || private_rx.contains(&p))
+                    {
+                        x.as_object_mut().map(|o| o.remove("prescription"));
+                    }
+                    x
+                })
+                .collect();
+            f.insert("fills".into(), Value::Array(fills));
+            if changes.as_array().is_some_and(|c| !c.is_empty()) {
+                f.insert("changes".into(), changes);
+            }
+        }
+        if f.is_empty() {
+            continue;
+        }
+        let fills = m["fills"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| &x["record"]);
+        let ids = m["records"].as_array().into_iter().flatten().chain(fills);
+        for id in ids.filter_map(Value::as_str) {
+            out.insert(id.to_string(), f.clone());
         }
     }
     out

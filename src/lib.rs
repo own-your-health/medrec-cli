@@ -30,6 +30,7 @@ pub mod labels;
 pub mod maint;
 pub mod marks;
 pub mod mcp;
+pub mod medicines;
 pub mod messages;
 pub mod model;
 pub mod normalize;

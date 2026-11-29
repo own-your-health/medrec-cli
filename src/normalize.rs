@@ -102,6 +102,16 @@ pub const FIELDS: &[(&str, &[&str])] = &[
             "pharmacy",
             "type",
             "ndc",
+            "product",
+            "refill",
+            "refills_allowed",
+            "valid",
+            "identifiers",
+            "prescription_ref",
+            "prescription",
+            "paid",
+            "plan_paid",
+            "plan",
             "source",
         ],
     ),
@@ -373,6 +383,7 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
             );
             put_str(&mut fields, "prescriber", printed(r, "prescriber"));
             put_str(&mut fields, "intent", path_str(r, "intent"));
+            prescription(&mut fields, r);
             put(&mut fields, "source", Some(json!("request")));
         }
         "MedicationStatement" => {
@@ -406,6 +417,50 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
             put(&mut fields, "type", r.get("type").map(concept_text));
             put(&mut fields, "ndc", ndc(r.get("medicationCodeableConcept")));
             put_str(&mut fields, "prescriber", contained_prescriber(r));
+            put_str(
+                &mut fields,
+                "product",
+                path_str(r, "medicationCodeableConcept.text"),
+            );
+            put(&mut fields, "refill", supply_refill(r.get("type")));
+            put_str(
+                &mut fields,
+                "prescription_ref",
+                path_str(r, "authorizingPrescription.0.reference"),
+            );
+            put(&mut fields, "identifiers", identifiers(r));
+            if let Some(request) = contained_request(r) {
+                let mut of = Map::new();
+                put_str(&mut of, "prescriber", printed(request, "prescriber"));
+                put_str(
+                    &mut of,
+                    "dosage",
+                    path_str(request, "dosageInstruction.0.text"),
+                );
+                put_str(
+                    &mut of,
+                    "date",
+                    path_str(request, "authoredOn").and_then(|d| d.get(..10)),
+                );
+                prescription(&mut of, request);
+                if !of.is_empty() {
+                    fields.insert("prescription".into(), Value::Object(of));
+                }
+            }
+            for (key, ext) in [("paid", "patient-paid"), ("plan_paid", "plan-paid")] {
+                put(
+                    &mut fields,
+                    key,
+                    money(extension(r, ext).and_then(|e| e.get("valueMoney"))),
+                );
+            }
+            put_str(
+                &mut fields,
+                "plan",
+                extension(r, "plan")
+                    .and_then(|e| e.get("valueString"))
+                    .and_then(Value::as_str),
+            );
             put(&mut fields, "source", Some(json!("dispense")));
         }
         "AllergyIntolerance" => {
@@ -1450,12 +1505,81 @@ fn first_or_one<'a>(r: &'a Value, key: &str) -> Option<&'a Value> {
 /// A fill's prescriber: the `requester` of the contained MedicationRequest
 /// its `authorizingPrescription` points at (medical-common DESIGN).
 fn contained_prescriber(r: &Value) -> Option<&str> {
+    printed(contained_request(r)?, "prescriber")
+}
+
+/// The MedicationRequest a dispense contains and names
+/// (`authorizingPrescription` to `#…`).
+fn contained_request(r: &Value) -> Option<&Value> {
     let id = path_str(r, "authorizingPrescription.0.reference")?.strip_prefix('#')?;
-    let request = r.get("contained")?.as_array()?.iter().find(|c| {
+    r.get("contained")?.as_array()?.iter().find(|c| {
         c.get("resourceType").and_then(Value::as_str) == Some("MedicationRequest")
             && c.get("id").and_then(Value::as_str) == Some(id)
-    })?;
-    printed(request, "prescriber")
+    })
+}
+
+/// What a prescription allows: refills (`numberOfRepeatsAllowed`), the
+/// period it is valid, and its identifiers (0.9.18 and later).
+fn prescription(fields: &mut Map<String, Value>, r: &Value) {
+    put(
+        fields,
+        "refills_allowed",
+        path(r, "dispenseRequest.numberOfRepeatsAllowed")
+            .filter(|n| n.as_u64().is_some())
+            .cloned(),
+    );
+    let valid = |k: &str| path_str(r, &format!("dispenseRequest.validityPeriod.{k}"));
+    let mut v = Map::new();
+    put_str(&mut v, "start", valid("start").and_then(|d| d.get(..10)));
+    put_str(&mut v, "end", valid("end").and_then(|d| d.get(..10)));
+    if !v.is_empty() {
+        fields.insert("valid".into(), Value::Object(v));
+    }
+    put(fields, "identifiers", identifiers(r));
+}
+
+/// The values of a resource's identifiers, as `system|value`.
+fn identifiers(r: &Value) -> Option<Value> {
+    let all: Vec<Value> = r
+        .get("identifier")?
+        .as_array()?
+        .iter()
+        .filter_map(|i| {
+            let value = i.get("value")?.as_str()?;
+            let system = i.get("system").and_then(Value::as_str).unwrap_or("");
+            Some(json!(format!("{system}|{value}")))
+        })
+        .collect();
+    (!all.is_empty()).then_some(Value::Array(all))
+}
+
+/// Whether a dispense is a refill, by its `type` (v3 ActPharmacySupplyType):
+/// the `RF` codes are refills, the `FF` codes and a trial fill (`TF`) first
+/// fills.
+fn supply_refill(t: Option<&Value>) -> Option<Value> {
+    let codes = t?.get("coding")?.as_array()?;
+    codes.iter().find_map(|c| {
+        let code = c.get("code")?.as_str()?.to_ascii_uppercase();
+        if code.starts_with("RF") {
+            Some(json!(true))
+        } else if code.starts_with("FF") || code == "TF" {
+            Some(json!(false))
+        } else {
+            None
+        }
+    })
+}
+
+/// The extensions medrec reads on a dispense (0.9.18 and later):
+/// `https://own-your-health.github.io/medrec-cli/fhir/<name>`.
+pub const EXTENSIONS: &str = "https://own-your-health.github.io/medrec-cli/fhir/";
+
+fn extension<'a>(r: &'a Value, name: &str) -> Option<&'a Value> {
+    let url = format!("{EXTENSIONS}{name}");
+    r.get("extension")?
+        .as_array()?
+        .iter()
+        .find(|e| e.get("url").and_then(Value::as_str) == Some(url.as_str()))
 }
 
 /// A status served as a CodeableConcept (R4) or a plain code (STU3).
@@ -1577,6 +1701,42 @@ mod tests {
     const READINGS: &str = include_str!("../tests/fixtures/fhir/readings.json");
     const DISPENSE_CONTAINED: &str =
         include_str!("../tests/fixtures/fhir/medication-dispense-contained.json");
+
+    /// A store's fill: the store as its pharmacy (not the pharmacist), a
+    /// refill by its type, what the patient and the plan paid, and the
+    /// prescription it contains with its refills and period.
+    #[test]
+    fn a_fill_reads_its_refill_what_was_paid_and_its_prescription() {
+        let r: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/medicines/dispense-store.json"
+        ))
+        .unwrap();
+        let f = record(&r, prov()).unwrap().fields;
+        assert_eq!(f["pharmacy"], "Example Store Pharmacy");
+        assert_eq!(f["refill"], true);
+        assert_eq!(f["product"], "Examplomycin 20 mg tablet");
+        assert_eq!(f["paid"], json!({"amount": "4.25", "currency": "USD"}));
+        assert_eq!(f["plan_paid"], json!({"amount": "11.5", "currency": "USD"}));
+        assert_eq!(f["plan"], "Example Plan");
+        assert_eq!(f["prescription_ref"], "#rx");
+        assert_eq!(f["identifiers"], json!(["urn:example:store-rx|0000202"]));
+        assert_eq!(
+            f["prescription"],
+            json!({"prescriber": "Example Prescriber", "dosage": "1 tablet daily",
+                   "date": "2024-03-20", "refills_allowed": 2,
+                   "valid": {"start": "2024-03-20", "end": "2025-03-20"},
+                   "identifiers": ["urn:example:store-rx|0000202"]})
+        );
+        let r: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/medicines/request.json")).unwrap();
+        let f = record(&r, prov()).unwrap().fields;
+        assert_eq!(f["refills_allowed"], 3);
+        assert_eq!(
+            f["valid"],
+            json!({"start": "2024-01-05", "end": "2025-01-05"})
+        );
+        assert_eq!(f["identifiers"], json!(["urn:example:rx|0000101"]));
+    }
 
     #[test]
     fn a_fill_names_the_prescriber_of_its_contained_request() {

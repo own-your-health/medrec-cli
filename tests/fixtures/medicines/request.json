@@ -1,0 +1,40 @@
+{
+  "resourceType": "MedicationRequest",
+  "id": "rx-1",
+  "status": "active",
+  "intent": "order",
+  "identifier": [
+    {
+      "system": "urn:example:rx",
+      "value": "0000101"
+    }
+  ],
+  "medicationCodeableConcept": {
+    "coding": [
+      {
+        "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+        "code": "000001"
+      }
+    ],
+    "text": "Examplomycin 10 mg tablet"
+  },
+  "subject": {
+    "reference": "Patient/pat-0001"
+  },
+  "authoredOn": "2024-01-05",
+  "requester": {
+    "display": "Example Prescriber"
+  },
+  "dosageInstruction": [
+    {
+      "text": "1 tablet daily"
+    }
+  ],
+  "dispenseRequest": {
+    "numberOfRepeatsAllowed": 3,
+    "validityPeriod": {
+      "start": "2024-01-05",
+      "end": "2025-01-05"
+    }
+  }
+}

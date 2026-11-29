@@ -127,9 +127,44 @@ fn of_claim(r: &Record) -> impl Iterator<Item = Drug> + '_ {
     codes.filter_map(|(system, code)| coded(Some(system), Some(code)))
 }
 
+/// The NDC of the drug a pharmacy claim is for: of the first line its
+/// totals count that has one, as eleven digits.
+pub fn claim_ndc(r: &Record) -> Option<String> {
+    of_claim(r).find_map(|d| match d {
+        Drug::Ndc(n) => Some(n),
+        _ => None,
+    })
+}
+
 /// The fills that claims tell of, by the line of the medicine (`series_key`)
-/// each is of: by an equal code, else by an equal name.
+/// each is of: by an equal code, else by an equal name. A claim of a day a
+/// dispense of the line has is that dispense's, and no fill of its own.
 pub fn of_claims(idx: &PersonIndex) -> BTreeMap<String, Vec<Filled>> {
+    let mut out: BTreeMap<String, Vec<Filled>> = BTreeMap::new();
+    for (line, claims) in claims_by_line(idx) {
+        for c in claims.into_iter().filter(|c| !c.dispensed) {
+            out.entry(line.clone()).or_default().push(Filled {
+                record: c.claim,
+                date: c.date,
+                from_claim: true,
+            });
+        }
+    }
+    out
+}
+
+/// A pharmacy claim of a medicine's line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineClaim {
+    pub claim: String,
+    pub date: String,
+    /// A dispense of the line has its day: the claim is of that fill.
+    pub dispensed: bool,
+}
+
+/// Every claim that gave a fill, by the line it is of (as [`of_claims`]
+/// joins them), with whether a dispense of the line has its day.
+pub fn claims_by_line(idx: &PersonIndex) -> BTreeMap<String, Vec<LineClaim>> {
     let mut lines: BTreeMap<Drug, BTreeSet<String>> = BTreeMap::new();
     let mut dispensed: BTreeSet<(String, String)> = BTreeSet::new();
     for r in idx.records.iter().filter(|r| r.kind == "medication") {
@@ -144,7 +179,7 @@ pub fn of_claims(idx: &PersonIndex) -> BTreeMap<String, Vec<Filled>> {
             dispensed.insert((line, day));
         }
     }
-    let mut out: BTreeMap<String, Vec<Filled>> = BTreeMap::new();
+    let mut out: BTreeMap<String, Vec<LineClaim>> = BTreeMap::new();
     for r in idx.records.iter().filter(|r| r.kind == "claim") {
         let (Some(name), Some(day)) = (crate::private::dispensed(r), day(r.date.as_deref())) else {
             continue;
@@ -161,13 +196,11 @@ pub fn of_claims(idx: &PersonIndex) -> BTreeMap<String, Vec<Filled>> {
             of.extend(by_name.into_iter().flatten());
         }
         for line in of {
-            if !dispensed.contains(&(line.clone(), day.clone())) {
-                out.entry(line.clone()).or_default().push(Filled {
-                    record: r.id.clone(),
-                    date: day.clone(),
-                    from_claim: true,
-                });
-            }
+            out.entry(line.clone()).or_default().push(LineClaim {
+                claim: r.id.clone(),
+                date: day.clone(),
+                dispensed: dispensed.contains(&(line.clone(), day.clone())),
+            });
         }
     }
     out

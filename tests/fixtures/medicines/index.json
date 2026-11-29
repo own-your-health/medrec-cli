@@ -1,0 +1,247 @@
+{
+ "schema": "medrec-index/v1",
+ "person": "p_robinaaaaaaaaaaaaaaa",
+ "rev": 1,
+ "documents": [],
+ "records": [
+  {
+   "id": "r_prescriptionaaaaaaa",
+   "kind": "medication",
+   "key": "medication|rx-1|2024-01-05",
+   "date": "2024-01-05",
+   "display": "Examplomycin 10 mg tablet",
+   "status": "active",
+   "code": {
+    "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+    "code": "000001"
+   },
+   "fields": {
+    "source": "request",
+    "prescriber": "Example Prescriber",
+    "dosage": "1 tablet daily",
+    "refills_allowed": 3,
+    "valid": {
+     "start": "2024-01-05",
+     "end": "2025-01-05"
+    },
+    "identifiers": [
+     "urn:example:rx|0000101"
+    ]
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "fakeprov",
+      "organization_id": "north",
+      "fhir_base": "https://north.example.test/fhir"
+     },
+     "method": "fhir-api",
+     "source_resource": {
+      "type": "MedicationRequest",
+      "id": "rx-1"
+     },
+     "fetched_at": "2024-12-02T10:00:00Z",
+     "filed_at": "2024-12-04T10:00:00Z",
+     "filed_by": "medrec 0.9.18",
+     "raw_path": "Robin Example/Records/north/MedicationRequest/rx-1.json"
+    }
+   ]
+  },
+  {
+   "id": "r_fillfirstaaaaaaaaaa",
+   "kind": "medication",
+   "key": "medication|fill-1|2024-01-06",
+   "date": "2024-01-06",
+   "display": "Examplomycin 10 mg tablet",
+   "status": "completed",
+   "code": {
+    "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+    "code": "000001"
+   },
+   "fields": {
+    "source": "dispense",
+    "pharmacy": "Example Pharmacy",
+    "product": "Examplomycin 10 mg tablet",
+    "ndc": "00000-0001-01",
+    "quantity": {
+     "value": 30,
+     "unit": "TAB"
+    },
+    "days_supply": 30,
+    "refill": false,
+    "prescription_ref": "MedicationRequest/rx-1",
+    "paid": {
+     "amount": "5.00",
+     "currency": "USD"
+    },
+    "plan_paid": {
+     "amount": "20.00",
+     "currency": "USD"
+    },
+    "plan": "Example Plan"
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "fakeprov",
+      "organization_id": "north",
+      "fhir_base": "https://north.example.test/fhir"
+     },
+     "method": "fhir-api",
+     "source_resource": {
+      "type": "MedicationDispense",
+      "id": "fill-1"
+     },
+     "fetched_at": "2024-12-02T10:00:00Z",
+     "filed_at": "2024-12-04T10:00:00Z",
+     "filed_by": "medrec 0.9.18",
+     "raw_path": "Robin Example/Records/north/MedicationDispense/fill-1.json"
+    }
+   ]
+  },
+  {
+   "id": "r_claimfillaaaaaaaaaa",
+   "kind": "claim",
+   "key": "claim|claim-2|2024-02-14",
+   "date": "2024-02-14",
+   "display": "Examplomycin 20 mg tablet · Example Pharmacy",
+   "status": "active",
+   "fields": {
+    "provider": "Example Pharmacy",
+    "insurer": "Example Health Plan",
+    "type": "pharmacy",
+    "category": "pharmacy",
+    "items": [
+     {
+      "sequence": 1,
+      "service": {
+       "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+       "code": "000001"
+      }
+     }
+    ],
+    "days_supply": 30,
+    "refill_number": 1,
+    "brand_generic": "Generic",
+    "amounts": {
+     "you_owe": {
+      "amount": "5.00",
+      "currency": "USD"
+     },
+     "plan_paid": {
+      "amount": "18.00",
+      "currency": "USD"
+     }
+    }
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "fakeprov",
+      "organization_id": "north",
+      "fhir_base": "https://north.example.test/fhir"
+     },
+     "method": "fhir-api",
+     "source_resource": {
+      "type": "ExplanationOfBenefit",
+      "id": "claim-2"
+     },
+     "fetched_at": "2024-12-02T10:00:00Z",
+     "filed_at": "2024-12-04T10:00:00Z",
+     "filed_by": "medrec 0.9.18",
+     "raw_path": "Robin Example/Records/north/ExplanationOfBenefit/claim-2.json"
+    }
+   ]
+  },
+  {
+   "id": "r_fillcontainedaaaaaa",
+   "kind": "medication",
+   "key": "medication|fill-3|2024-03-25",
+   "date": "2024-03-25",
+   "display": "Examplomycin 20 mg tablet",
+   "status": "completed",
+   "code": {
+    "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+    "code": "000001"
+   },
+   "fields": {
+    "source": "dispense",
+    "pharmacy": "Example Store Pharmacy",
+    "product": "Examplomycin 20 mg tablet",
+    "quantity": {
+     "value": 14,
+     "unit": "TAB"
+    },
+    "days_supply": 14,
+    "refill": true,
+    "prescription_ref": "#rx",
+    "prescriber": "Example Prescriber",
+    "prescription": {
+     "prescriber": "Example Prescriber",
+     "refills_allowed": 1,
+     "identifiers": [
+      "urn:example:rx|0000202"
+     ],
+     "date": "2024-03-20"
+    }
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "fakeprov",
+      "organization_id": "north",
+      "fhir_base": "https://north.example.test/fhir"
+     },
+     "method": "fhir-api",
+     "source_resource": {
+      "type": "MedicationDispense",
+      "id": "fill-3"
+     },
+     "fetched_at": "2024-12-02T10:00:00Z",
+     "filed_at": "2024-12-04T10:00:00Z",
+     "filed_by": "medrec 0.9.18",
+     "raw_path": "Robin Example/Records/north/MedicationDispense/fill-3.json"
+    }
+   ]
+  },
+  {
+   "id": "r_fillcancelledaaaaaa",
+   "kind": "medication",
+   "key": "medication|fill-4|2024-04-01",
+   "date": "2024-04-01",
+   "display": "Examplomycin 20 mg tablet",
+   "status": "cancelled",
+   "code": {
+    "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+    "code": "000001"
+   },
+   "fields": {
+    "source": "dispense",
+    "days_supply": 30
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "fakeprov",
+      "organization_id": "north",
+      "fhir_base": "https://north.example.test/fhir"
+     },
+     "method": "fhir-api",
+     "source_resource": {
+      "type": "MedicationDispense",
+      "id": "fill-4"
+     },
+     "fetched_at": "2024-12-02T10:00:00Z",
+     "filed_at": "2024-12-04T10:00:00Z",
+     "filed_by": "medrec 0.9.18",
+     "raw_path": "Robin Example/Records/north/MedicationDispense/fill-4.json"
+    }
+   ]
+  }
+ ]
+}
