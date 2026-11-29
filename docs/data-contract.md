@@ -1243,7 +1243,10 @@ fields it knows, never drops a mark. It is absent until the first mark.
 - A payment is the household saying a bill (`document`, a `bill` of this
   person's) was paid `amount` on `on`, as a receipt never filed would. A
   bill may have several. The same bill, day and amount again changes
-  nothing.
+  nothing. `document` is always a document id: a source's bill, and a
+  statement it lists, take no payment (0.9.15 and later); one marked on the
+  paper before is kept and not applied (`marked_on_source` in `bills.json`).
+  An older medrec applies it to the paper.
 - `payments_undone` (`[{request, at}]`, 0.9.7 and later, absent when empty) is
   the requests whose payments were taken back, for 90 days. A request in it
   that is served again records no payment; a new request does.
@@ -1608,7 +1611,9 @@ The app's "Mark paid" is a request with `paid` in place of `scope`:
   `marks.json` `payments`, pending while another writer holds the
   folder. Its `done/` file keeps `paid`, with `amount` as two places.
   `handled.outcome` is `invalid` when the document is not one of that
-  person's, or not a `bill`, and `skipped` when it is served again after the
+  person's, or not a `bill`, or (0.9.15 and later) a statement a source's
+  bill lists ("the bill it names is its source's, which gives its
+  payments"), and `skipped` when it is served again after the
   payment it recorded was taken back (0.9.7 and later).
 
 ### Unpaid requests (0.9.7 and later)
@@ -2235,8 +2240,8 @@ bills `bills.json` has `settled` as it answers (0.9.1 and later). A bill
 whose amount due is an invoice's only amount carries `amount_due_from`, as
 its statement does (0.9.13 and later): a reader says it is inferred. A
 source's bill (0.9.15 and later) is listed by what it says is still owed,
-with `record`, its record id, and `document`, its first statement's id, else
-its record id; a reader leaves it out when `bills.json` has it `settled`
+with `record`, its record id, and `document`, its first statement's id,
+absent when it has none; a reader leaves it out when `bills.json` has it `settled`
 under `record`. A statement a source's bill lists is not listed itself. Each
 medicine, condition, allergy and visit carries its record's `id`, a
 vaccine its last dose's and a latest result its own (0.9.1 and later), so
@@ -2620,12 +2625,18 @@ when they have no bills. It is made from the person's documents, their
   event's one claim whose share equals `amount_due`, else its one claim from
   the bill's organization, else its only claim. It meets that claim and the
   event's claims from its organization, as a paper bill does. `paid` lists
-  the `payment` records that pay it (`from: "payment"`, by `record`) and the
-  household's payments marked on it, by its record id or a statement it
-  lists (`from: "household"`). `left` is `amount_due`, the source's own
-  figure net of the payments it knows, less what the household marked, and
-  `settled` is `true` when its status is `balanced`, nothing is left, or it
-  is `cancelled`. `asks_more` and `asks_less` are as for a paper bill.
+  the `payment` records that pay it (`from: "payment"`, by `record`). `left`
+  is `amount_due`, the source's own figure net of the payments it knows, and
+  `settled` is `true` when its status is `balanced` or `cancelled`. The
+  household marks no payment on a source's bill or a statement it lists
+  (`bills paid` refuses them), since the source would net it again; a
+  payment shows when the source gives it. `asks_more` and `asks_less` are as
+  for a paper bill.
+- **`marked_on_source`** (0.9.15 and later): each payment the household
+  marked on a paper before it became a statement a source's bill lists, as
+  the `paid` row it was, with `document` (the paper) and `bill` (the source's
+  bill's record id). It is not applied (`bills payments` has `applied:
+  false`).
 - **`payments`** (0.9.15 and later), the `payment` records in order of date,
   each with `record`, `provider`, `on`, `amount`, `currency`, and `applied`:
   what it paid, each `{bill, amount}`, `{visit, claims, amount}` or `{event,
@@ -2644,9 +2655,9 @@ when they have no bills. It is made from the person's documents, their
   names a payment's `identifier`, and on that payment: neither pays anything.
   `refund` is `true` on a refund of no payment there. `self_paid` is `true`
   on one in the next list.
-- **`self_paid`** (0.9.15 and later): each payment for a `period` that
-  prices no visit (a subscription), as `{payment, provider, period, amount,
-  currency}`. It meets no claim. A claim with a share above zero from its
+- **`self_paid`** (0.9.15 and later): each payment for a `period` no
+  `detail` of which names a visit or a bill with an amount (a subscription),
+  as `{payment, provider, period, amount, currency}`. It meets no claim. A claim with a share above zero from its
   organization in that period, or of a visit it names, is worth a call
   (`subscription_and_share`, with `payment`): the person may have paid for
   it already.
@@ -2944,7 +2955,7 @@ nothing is private.
   | `members` | is an event with a private claim or portal visit, or whose own members are all private, or (0.9.10 and later) a panel or a report all of what one source lists of which (Panels, above), now or before, is private, with what is entered in error or without it |
   | `event` | is a member of a private event |
   | `words` | is a bill or receipt whose first page that has any text says an area, by a service, a medicine or a test, or any document whose title does (0.9.6 and later), or whose title is a questionnaire's, or with an `original_name` that says either (0.9.9 and later; `_`, `.` and `-` read as spaces); or (0.9.10 and later) a condition with no ICD-10 code whose name, or its code's, is of a condition of an area, or a visit whose name or `reason` is, or says one as a paper's title does |
-  | `record` | is a document that a private record links (`documents` in `records`), whatever else links it (0.9.5 and later); or (0.9.14 and later) a message whose `visit` is private, unless the household marked the message not private; or (0.9.15 and later) a payment a `detail` of which names a private `bill` or `visit`, unless the household marked it not |
+  | `record` | is a document that a private record links (`documents` in `records`), whatever else links it (0.9.5 and later); or (0.9.14 and later) a message whose `visit` is private, unless the household marked the message not private; or (0.9.15 and later) a source's `bill` a statement of which, the claim it bills or whose event is private, and a payment a `detail` of which names a private `bill` or `visit`, or that `bills.json` applies to a private bill or event, unless the household marked it not |
   | `report` | is an imaging study whose `report`, a document or record, is private (0.9.5 and later) |
   | `paper` | is a document tied to a private one, either way: its copy (`same_statement_as`, `near_duplicates`), the bill that supersedes it or one it supersedes (`superseded_by` in `bills.json`), or the receipt that pays it or the bill it pays (0.9.6 and later) |
   | `household` | was marked private by the household; its `area` is the one the rules give it, else `household` |
@@ -3224,7 +3235,9 @@ readers ship with medrec:
     results is (0.9.3 and later; see the private items below). In `kind: "tests"`
     and `tests.json` headings are in none, and make none private.
   - a bill is a `bill` document with a `statement`, not `same_statement_as`
-    another. The newest statement per organization and account is shown
+    another, or (0.9.15 and later) a source's `bill` record that owes and is
+    not `balanced`, `cancelled` or settled, in place of the statements it
+    lists. The newest statement per organization and account is shown
     when its `amount_due` is over zero and `bills.json` does not have it
     settled (0.9.1 and later), and is `past_due` when its `due_date` is
     before today and it is not settled. `medrec_records` with `kind:
@@ -3234,7 +3247,10 @@ readers ship with medrec:
     amount due is inferred, and that what was paid equals a claim of
     another visit to one with a `conflict` (0.9.14 and later: the share of
     that visit's claim, naming its event, except in an answer about the
-    whole household when that event is private). Each is worked
+    whole household when that event is private). A source's bill (0.9.15
+    and later) is an item of kind `bill` with its record id, `detail`
+    `bill` and `, cancelled`, `, paid` or `, <amount> <currency> left`, and
+    `fields.papers`, the statements it lists. Each is worked
     out as the call is answered, from `bills.json` and the day.
   - a document's text is its `text.json` entry. Pages are the form feeds
     between `pdftotext` pages, shown as `--- page N ---`.

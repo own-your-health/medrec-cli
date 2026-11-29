@@ -747,8 +747,9 @@ enum EventsCmd {
 #[derive(Subcommand, Debug)]
 enum BillsCmd {
     /// Bills, newest first, with what is paid and left; then those worth
-    /// a call and the shares not billed yet. `--limit` bounds the bills;
-    /// the other two lists are given whole.
+    /// a call, a source's self-paid subscriptions and the shares not billed
+    /// yet. `--limit` bounds the bills; the other lists are given whole.
+    /// `--json` also has a source's `payments`.
     List {
         #[arg(long)]
         person: Option<String>,
@@ -757,7 +758,7 @@ enum BillsCmd {
     },
     /// Mark a bill paid, as on a receipt that was never filed.
     Paid {
-        /// The bill's document id (d_…), or a source's bill's record id (r_…).
+        /// The bill's document id (d_…).
         document: String,
         /// The day it was paid (YYYY-MM-DD).
         #[arg(long)]
@@ -1805,6 +1806,14 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                     1 => n,
                     _ => format!("{}: {n}", medrec::printable(&p.name)),
                 };
+                for pm in v["marked_on_source"].as_array().into_iter().flatten() {
+                    notes.push(whose(format!(
+                        "payment {} marked on {} is not applied: {} is a bill its source gives with its payments",
+                        pm["id"].as_str().unwrap_or(""),
+                        pm["document"].as_str().unwrap_or(""),
+                        pm["bill"].as_str().unwrap_or("")
+                    )));
+                }
                 for (id, b) in v["bills"].as_object().into_iter().flatten() {
                     if b["amount_due_from"].is_string() {
                         notes.push(whose(format!(
@@ -1923,9 +1932,9 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             on,
             amount,
         } => {
-            if !medrec::ids::is_valid("d", document) && !medrec::ids::is_valid("r", document) {
+            if !medrec::ids::is_valid("d", document) {
                 return Err(CliError::Usage(format!(
-                    "`{}` is not a bill's document id (d_…) or a source's bill's record id (r_…)",
+                    "`{}` is not a document id (d_…)",
                     medrec::printable(document)
                 )));
             }

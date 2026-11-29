@@ -634,6 +634,14 @@ fn decision_request(
                 Ok(Marked::TakenBack) => {
                     Decided::new("skipped", "the payment it recorded was taken back")
                 }
+                Err(Failed::Refused(CliError::Usage(m)))
+                    if m.contains(crate::bills::FROM_SOURCE) =>
+                {
+                    Decided::new(
+                        "invalid",
+                        "the bill it names is its source's, which gives its payments",
+                    )
+                }
                 Err(Failed::Refused(CliError::Usage(_))) => {
                     Decided::new("invalid", "the document it names is not a bill")
                 }

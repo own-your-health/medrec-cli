@@ -567,9 +567,11 @@ settled bill is not among them, nor one that says it charges for storage or
 is self-pay for want of a claim, since no insurer is billed for those. It
 then lists the shares the claims say are owed that no bill has asked for
 yet, with pharmacy fills marked, since those are usually paid at the
-counter. `--limit` bounds the bills; the other two lists are shown whole.
-`paid` takes a `bill` document's id (`d_…`), or (0.9.15 and later) a
-source's bill's record id (`r_…`) or a statement it lists, and `undo` a payment id
+counter. A source's self-paid subscriptions follow, and `--json` also has
+its `payments`. `--limit` bounds the bills; the other lists are shown whole.
+`paid` takes a `bill` document's id (`d_…`): a source's bill, and a
+statement it lists, give their payments from the source, so neither takes
+one. `undo` takes a payment id
 (`o_…`) that `bills payments` lists. Payments are kept in the person's
 `marks.json`, apart from the event decisions in `overrides.json`.
 Receipts give what was paid and

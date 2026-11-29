@@ -650,14 +650,7 @@ fn table(
     }
 
     // A source's own bills and payments (`bill` and `payment` records).
-    let from_records = from_records(
-        &now.records,
-        &evs,
-        payments,
-        &mut met,
-        &mut partial,
-        &mut calls,
-    );
+    let from_records = from_records(&now.records, &evs, &mut met, &mut partial, &mut calls);
     if !from_records.bills.is_empty() {
         // Newest first by date, then by id, as the paper bills are.
         let mut all_bills: Vec<(String, Value)> = std::mem::take(&mut out_bills)
@@ -833,6 +826,21 @@ fn table(
         in_error.insert(&d.id, gone);
     }
 
+    // A payment the household marked on a paper before it was a source's
+    // bill's statement: the source gives its payments, so it is not applied.
+    let mut marked_on_source: Vec<Value> = payments
+        .iter()
+        .filter_map(|pm| {
+            let bill = paper_of.get(pm.document.as_str())?;
+            let (u, c) = amount_units(&pm.amount)?;
+            let mut row = of_household(pm, u, &c);
+            row["document"] = json!(pm.document);
+            row["bill"] = json!(bill);
+            Some(row)
+        })
+        .collect();
+    in_order(&mut marked_on_source);
+
     let mut out = json!({
         "schema": SCHEMA,
         "person": p.id,
@@ -845,6 +853,7 @@ fn table(
         "receipts": out_receipts,
         "payments": from_records.payments,
         "self_paid": from_records.self_paid,
+        "marked_on_source": marked_on_source,
         "worth_a_call": calls,
         "not_billed": not_billed,
     });
@@ -968,7 +977,6 @@ fn meet(
 fn from_records(
     records: &[Record],
     evs: &[&Value],
-    household: &[Payment],
     met: &mut BTreeSet<String>,
     partial: &mut Vec<Partial>,
     calls: &mut Vec<Value>,
@@ -1270,28 +1278,9 @@ fn from_records(
             }
         }
         let mut paid = on_bill.remove(r.id.as_str()).unwrap_or_default();
-        // What the household marked paid on it or a statement it lists, which
-        // its source may not show yet.
-        let mut marked_u: i128 = 0;
-        for pm in household
-            .iter()
-            .filter(|pm| pm.document == r.id || r.documents.contains(&pm.document))
-        {
-            let Some((u, c)) = amount_units(&pm.amount) else {
-                continue;
-            };
-            let mut row = of_household(pm, u, &c);
-            if c == currency {
-                marked_u += u;
-            } else {
-                row["counted"] = json!(false);
-            }
-            paid.push(row);
-        }
         in_order(&mut paid);
         let paid_u: i128 = paid
             .iter()
-            .filter(|p| p.get("counted") != Some(&json!(false)))
             .filter(|p| s(p, "currency") == Some(currency.as_str()))
             .filter_map(|p| s(p, "amount").and_then(units))
             .sum();
@@ -1307,10 +1296,27 @@ fn from_records(
         if let Some((u, _)) = &b.owed {
             row.insert("amount_due".into(), json!(money(*u)));
         }
-        for k in ["account", "service_period", "lines", "insurer_claim"] {
+        for k in ["account", "service_period", "insurer_claim"] {
             if let Some(v) = r.fields.get(k) {
                 row.insert(k.into(), v.clone());
             }
+        }
+        // Its lines' amounts with two places, as every amount here has.
+        if let Some(lines) = r.fields.get("lines").and_then(Value::as_array) {
+            let lines: Vec<Value> = lines
+                .iter()
+                .map(|l| {
+                    let mut l = l.clone();
+                    for a in l.as_object_mut().into_iter().flat_map(|o| o.values_mut()) {
+                        let u = a.get("amount").and_then(Value::as_str).and_then(units);
+                        if let (Some(u), Some(o)) = (u, a.as_object_mut()) {
+                            o.insert("amount".into(), json!(money(u)));
+                        }
+                    }
+                    l
+                })
+                .collect();
+            row.insert("lines".into(), json!(lines));
         }
         if !r.documents.is_empty() {
             row.insert("papers".into(), json!(r.documents));
@@ -1326,15 +1332,14 @@ fn from_records(
         }
         row.insert("paid".into(), json!(paid));
         row.insert("paid_total".into(), json!(money(paid_u)));
-        // What the source says is still owed is its own figure, net of the
-        // payments it knows; less what the household marked paid.
+        // What is still owed is the source's own figure, net of the payments
+        // it knows: the household marks none on it (`mark_paid`).
         let left = if b.settled || b.cancelled {
             0
         } else {
-            b.owed.as_ref().map_or(0, |(u, _)| *u) - marked_u
-        }
-        .max(0);
-        let settled = b.settled || b.cancelled || (b.owed.is_some() && left == 0);
+            b.owed.as_ref().map_or(0, |(u, _)| *u).max(0)
+        };
+        let settled = b.settled || b.cancelled;
         row.insert("left".into(), json!(money(left)));
         row.insert("settled".into(), json!(settled));
         let due = b
@@ -1380,11 +1385,13 @@ pub fn lost(bills: &Value) -> BTreeMap<&str, bool> {
         .collect()
 }
 
-/// The payments the household marked that are kept on a bill entered in
-/// error and not applied, by id.
+/// The payments the household marked that are not applied, by id: kept on
+/// a bill entered in error, or marked on a source's bill's statement.
 pub fn not_applied(bills: &Value) -> BTreeSet<&str> {
     let gone = bills["in_error"].as_object().into_iter().flatten();
+    let on_source = bills["marked_on_source"].as_array().into_iter().flatten();
     gone.flat_map(|(_, g)| g["not_applied"].as_array().into_iter().flatten())
+        .chain(on_source)
         .filter_map(|x| s(x, "id"))
         .collect()
 }
@@ -1438,9 +1445,20 @@ pub fn ties(bills: &Value) -> Vec<(String, String)> {
 }
 
 /// What a source's bill (a row keyed by its `record`) is of, as `(of, bill)`:
-/// the claim it bills and its event. Privacy follows each to the bill.
+/// the claim it bills and its event; and what a payment paid, as `(of,
+/// payment)`: the bill or event it was matched to. Privacy follows each.
 pub fn record_ties(bills: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
+    for p in bills["payments"].as_array().into_iter().flatten() {
+        let Some(id) = s(p, "record") else { continue };
+        for a in p["applied"].as_array().into_iter().flatten() {
+            for k in ["bill", "event"] {
+                if let Some(of) = s(a, k) {
+                    out.push((of.to_string(), id.to_string()));
+                }
+            }
+        }
+    }
     for (id, b) in bills["bills"].as_object().into_iter().flatten() {
         if b.get("record").is_none() {
             continue;
@@ -1491,6 +1509,9 @@ pub fn of_person(
     Ok(v)
 }
 
+/// Why a source's bill, or a statement it lists, takes no payment marked.
+pub const FROM_SOURCE: &str = "is a bill its source gives with its payments";
+
 /// Mark a bill paid: `amount` on `on`. The same payment again (the same
 /// bill, day and amount) changes nothing, and neither does a request whose
 /// payment was taken back.
@@ -1519,31 +1540,30 @@ pub fn mark_paid(
         ))));
     }
     let idx = folder.index(p).map_err(failed(RECORDS))?;
-    // A paper bill by its document id, or a source's bill by its record id
-    // or a statement it lists.
-    let source_bill = idx.records.iter().any(|r| {
+    // A source's bill gives its own payments: the household marks none on
+    // it or a statement it lists, which the source would net again.
+    let source = idx.records.iter().find(|r| {
         r.kind == "bill" && (r.id == document || r.documents.iter().any(|d| d == document))
     });
-    if !source_bill && crate::ids::is_valid("r", document) {
+    if let Some(r) = source {
         return Err(Failed::Refused(CliError::Usage(format!(
-            "{} is not a source's bill",
-            crate::printable(document)
+            "{} {FROM_SOURCE} ({}): import from it again for a payment it has",
+            crate::printable(document),
+            crate::printable(&r.id)
         ))));
     }
-    if !source_bill {
-        let Some(d) = idx.documents.iter().find(|d| d.id == document) else {
-            return Err(Failed::Refused(CliError::NotFound(format!(
-                "{} has no bill {}",
-                crate::printable(&p.name),
-                crate::printable(document)
-            ))));
-        };
-        if d.doc_type.as_deref() != Some("bill") {
-            return Err(Failed::Refused(CliError::Usage(format!(
-                "{} is not a bill",
-                crate::printable(document)
-            ))));
-        }
+    let Some(d) = idx.documents.iter().find(|d| d.id == document) else {
+        return Err(Failed::Refused(CliError::NotFound(format!(
+            "{} has no document {}",
+            crate::printable(&p.name),
+            crate::printable(document)
+        ))));
+    };
+    if d.doc_type.as_deref() != Some("bill") {
+        return Err(Failed::Refused(CliError::Usage(format!(
+            "{} is not a bill",
+            crate::printable(document)
+        ))));
     }
     let amount = Amount {
         amount: decimal(units(&amount.amount).unwrap_or(0)),
@@ -1662,13 +1682,31 @@ mod tests {
         let f: Value = serde_json::from_str(FROM_SOURCES).unwrap();
         let mut idx = index_of(serde_json::from_value(f["papers"].clone()).unwrap());
         idx.records = serde_json::from_value(f["records"].clone()).unwrap();
+        // Marked on the statement before the source gave the bill.
+        let marked = Payment {
+            id: "o_markedaaaaaaaaaaaaaa".into(),
+            document: "d_bonestatementaaaaaaa".into(),
+            on: "2024-03-19".into(),
+            amount: Amount {
+                amount: "40.00".into(),
+                currency: "USD".into(),
+            },
+            at: "2024-03-19T12:00:00Z".into(),
+            by: None,
+            request: None,
+        };
         let v = build(
             &person(),
             &idx,
             &PersonText::new("p_test"),
             &f["events"],
-            &[],
+            &[marked],
         );
+        assert_eq!(
+            v["marked_on_source"][0]["bill"], "r_bonebillaaaaaaaaaaaa",
+            "{v}"
+        );
+        assert!(not_applied(&v).contains("o_markedaaaaaaaaaaaaaa"));
 
         // The statement the bill names is its paper, not a bill of its own.
         assert!(v["bills"].get("d_bonestatementaaaaaaa").is_none(), "{v}");

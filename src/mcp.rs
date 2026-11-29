@@ -350,7 +350,7 @@ impl Kind {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordsArgs {
-    /// tests: each test's latest result. bills: statements, kind bill.
+    /// tests: each test's latest. bills: papers; kind bill: open fields.papers.
     /// timeline: all. schedule: vaccines by age.
     pub kind: Kind,
     /// Name, alias or id.
@@ -620,7 +620,7 @@ impl Toolset for MedrecTools {
             ToolDef::read(
                 RECORDS,
                 "List records",
-                "One kind, newest first. events: one per visit, stay or fill, with \
+                "One kind, newest first. events: per visit, stay or fill, with \
                  you_owe; id gives one. results with name: one test over time.",
             )
             .input::<RecordsArgs>()
@@ -2074,7 +2074,7 @@ fn sections(s: summary::Summary) -> PersonSummary {
                     if b.past_due { ", past due" } else { "" }
                 )),
                 source: b.organization,
-                id: Some(b.document),
+                id: b.document.or(b.record),
                 ..Line::default()
             })
             .collect(),

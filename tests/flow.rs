@@ -2664,16 +2664,22 @@ fn a_sources_bill_and_payments_are_records_its_statement_is_the_bills_paper() {
         "{timeline}"
     );
 
-    // A mark on its statement is a payment of the bill.
-    e.ok(&[
-        "bills",
-        "paid",
+    // Its source gives its payments: the household marks none on it.
+    for id in [
         statement["id"].as_str().unwrap(),
-        "--on",
-        "2026-03-25",
-        "--amount",
-        "30.00",
-    ]);
+        bill["id"].as_str().unwrap(),
+    ] {
+        let out = e.run(&[
+            "bills",
+            "paid",
+            id,
+            "--on",
+            "2026-03-25",
+            "--amount",
+            "30.00",
+        ]);
+        assert_eq!(out.status.code(), Some(2), "{id}");
+    }
     let list = e.ok(&["bills", "list"]);
     let row = list["items"]
         .as_array()
@@ -2684,12 +2690,14 @@ fn a_sources_bill_and_payments_are_records_its_statement_is_the_bills_paper() {
     assert_eq!(
         (&row["paid_total"], &row["left"], &row["settled"]),
         (
-            &serde_json::json!("50.00"),
-            &serde_json::json!("0.00"),
-            &serde_json::json!(true)
+            &serde_json::json!("20.00"),
+            &serde_json::json!("30.00"),
+            &serde_json::json!(false)
         ),
         "{row}"
     );
+    // Its lines' amounts have two places, as the source's did not.
+    assert_eq!(row["lines"][0]["billed"]["amount"], "120.00", "{row}");
 
     // A later export that changes the bill and not its account keeps the
     // account.

@@ -344,7 +344,11 @@ pub(crate) fn record_detail(r: &Record) -> Option<String> {
                 .unwrap_or_else(|| amount.to_string());
             let currency = a.get("currency").and_then(Value::as_str).unwrap_or("USD");
             let word = if r.kind == "bill" { "owes" } else { "paid" };
-            Some(format!("{word} {shown} {currency}"))
+            let line = format!("{word} {shown} {currency}");
+            Some(match r.status.as_deref() {
+                Some("cancelled") => format!("cancelled: {line}"),
+                _ => line,
+            })
         }
         "immunization" if f.get("from_claim") == Some(&Value::Bool(true)) => {
             Some("from a claim".into())
@@ -1281,6 +1285,33 @@ pub fn notes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A source's bill says what it owes and a payment what it paid; a
+    /// cancelled one says so.
+    #[test]
+    fn a_bill_or_payment_says_its_amount_and_whether_cancelled() {
+        let rec = |kind: &str, status: &str, fields: Value| -> Record {
+            serde_json::from_value(serde_json::json!({"id": "r_example", "kind": kind,
+                "key": "k", "display": "Example", "status": status, "fields": fields,
+                "provenance": []}))
+            .unwrap()
+        };
+        let owed = serde_json::json!({"owed": {"amount": "30.0", "currency": "USD"}});
+        let paid = serde_json::json!({"amount": {"amount": "12", "currency": "USD"}});
+        let detail = |r: Record| record_detail(&r);
+        assert_eq!(
+            detail(rec("bill", "issued", owed.clone())).as_deref(),
+            Some("owes 30.00 USD")
+        );
+        assert_eq!(
+            detail(rec("bill", "cancelled", owed)).as_deref(),
+            Some("cancelled: owes 30.00 USD")
+        );
+        assert_eq!(
+            detail(rec("payment", "cancelled", paid)).as_deref(),
+            Some("cancelled: paid 12.00 USD")
+        );
+    }
 
     /// What is left of an item by cuts that are not of its text is nothing.
     #[test]

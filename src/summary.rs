@@ -156,9 +156,10 @@ pub struct ResultRow {
 /// medrec does not know whether it was paid.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Bill {
-    /// The document's id; of a source's bill, its first statement's, else
-    /// its record id.
-    pub document: String,
+    /// The document's id; of a source's bill, its first statement's, absent
+    /// when it has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
     /// A source's bill's record id (0.9.15 and later).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<String>,
@@ -611,7 +612,7 @@ fn bills(
         out.push((
             account,
             Bill {
-                document: d.id.clone(),
+                document: Some(d.id.clone()),
                 record: None,
                 title: d.title.clone().map(|t| clip(&t, CLIP)),
                 organization: d.organization.clone(),
@@ -627,7 +628,9 @@ fn bills(
     let mut out: Vec<Bill> = out
         .into_iter()
         .map(|(_, b)| b)
-        .filter(|b| owes(&b.amount_due) && !settled.contains(&b.document))
+        .filter(|b| {
+            owes(&b.amount_due) && !b.document.as_ref().is_some_and(|d| settled.contains(d))
+        })
         .collect();
     // A source's own bills, by what each says is still owed.
     for r in idx.records.iter().filter(|r| r.kind == "bill") {
@@ -646,7 +649,7 @@ fn bills(
         }
         when_of.insert(r.id.clone(), r.date.clone());
         out.push(Bill {
-            document: r.documents.first().cloned().unwrap_or_else(|| r.id.clone()),
+            document: r.documents.first().cloned(),
             record: Some(r.id.clone()),
             title: Some(clip(&r.display, CLIP)),
             organization: r
@@ -664,10 +667,8 @@ fn bills(
     }
     // Newest first, as the statements are; a sort that keeps their order.
     let key = |b: &Bill| {
-        when_of
-            .get(b.record.as_ref().unwrap_or(&b.document))
-            .cloned()
-            .flatten()
+        let id = b.record.as_ref().or(b.document.as_ref())?;
+        when_of.get(id).cloned().flatten()
     };
     out.sort_by_key(|b| std::cmp::Reverse(key(b)));
     out
@@ -677,7 +678,7 @@ fn bills(
 /// statement of the account is not shown in its place, then dropped.
 fn unpaid_unknown(d: &crate::model::Document) -> Bill {
     Bill {
-        document: d.id.clone(),
+        document: Some(d.id.clone()),
         record: None,
         title: None,
         organization: None,
@@ -755,7 +756,7 @@ mod bill_tests {
             .iter()
             .map(|b| {
                 (
-                    b.document.as_str(),
+                    b.document.as_deref().unwrap_or(""),
                     b.amount_due.as_str(),
                     b.past_due,
                     b.statements,

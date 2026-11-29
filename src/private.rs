@@ -2958,6 +2958,13 @@ mod tests {
             "Payment",
             json!({"provider": "Example Clinic", "detail": [{"visit": visit}]}),
         );
+        // Paid at the desk that day, naming nothing.
+        let desk = record(
+            "r_deskpayaaaaaaaaaaaaa",
+            "payment",
+            "Payment",
+            json!({"provider": "Example Clinic", "amount": {"amount": "15.00", "currency": "USD"}}),
+        );
         let c = record(
             claim,
             "claim",
@@ -2970,14 +2977,18 @@ mod tests {
             "schema": "medrec-index/v1", "person": "p_test", "rev": 1,
             "records": [
                 record(visit, "encounter", "Visit", json!({"service_provider": "Example Clinic"})),
-                c, b, pay,
+                c, b, pay, desk,
             ],
             "documents": [d],
         }))
         .unwrap();
         let member = |id: &str, kind: &str| json!({"record": id, "kind": kind, "role": "office"});
+        let mut claim_member = member(claim, "claim");
+        claim_member["provider"] = json!("Example Clinic");
+        claim_member["you_owe"] = json!("15.00");
         let events = json!({"events": [{"id": "e_visitaaaaaaaaaaaaaaa",
-            "members": [member(claim, "claim"), member(visit, "encounter")]}]});
+            "start": "2024-08-13", "end": "2024-08-13", "place": "Example Clinic",
+            "members": [claim_member, member(visit, "encounter")]}]});
         let v = built(&person(), &idx, &no_text(), &events, &[]);
         assert_eq!(v["records"][visit]["from"], "event", "{v}");
         assert_eq!(
@@ -2985,6 +2996,10 @@ mod tests {
             "{v}"
         );
         assert_eq!(v["records"][bill]["area"], REPRODUCTIVE, "{v}");
+        assert_eq!(
+            v["records"]["r_deskpayaaaaaaaaaaaaa"]["from"], "record",
+            "{v}"
+        );
     }
 
     #[test]
