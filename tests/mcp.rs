@@ -316,6 +316,54 @@ fn the_tools_answer_from_the_folder_within_their_schemas() {
     let _ = std::fs::remove_dir_all(&e.root);
 }
 
+/// A source's own bill is listed with the bills, by its record id, with what
+/// is left on it; its statement is not a bill of its own.
+#[test]
+fn a_sources_bill_is_listed_with_the_bills() {
+    let e = Env::new("source-bills");
+    e.ok(&["init", e.records().to_str().unwrap()]);
+    e.ok(&[
+        "people",
+        "add",
+        "Robin Testperson",
+        "--birth-date",
+        "2020-02-02",
+    ]);
+    e.with_provider(&medrec::testdata::stream_with_payments(), "provider")
+        .ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            "pat-0001",
+            "--person",
+            "Robin",
+        ]);
+    let t = e.tools();
+    let r = call(&t, RECORDS, json!({"kind": "bills", "person": "Robin"}));
+    let v = assert_fits(&t, RECORDS, &r).clone();
+    let items = v["items"].as_array().unwrap();
+    let bills: Vec<&Value> = items.iter().filter(|i| i["kind"] == "bill").collect();
+    assert_eq!(bills.len(), 1, "{v}");
+    let b = bills[0];
+    assert!(b["id"].as_str().unwrap().starts_with("r_"), "{b}");
+    assert_eq!(
+        (&b["detail"], &b["amount_due"], &b["source"]),
+        (
+            &json!("bill, 30.00 USD left"),
+            &json!("30.00 USD"),
+            &json!("Example Health")
+        ),
+        "{b}"
+    );
+    assert!(
+        !items.iter().any(|i| i["kind"] == "document"),
+        "the statement is the bill's paper: {v}"
+    );
+}
+
 #[test]
 fn events_answer_what_happened_with_each_members_title_and_date() {
     let e = Env::new("events");

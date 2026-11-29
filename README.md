@@ -537,6 +537,15 @@ Each bill is matched to the claim it bills and the event it belongs to,
 and to the receipts that pay it. A bill the household paid with no
 receipt filed can be marked paid.
 
+A billing site that gives its own bills and payments as FHIR (0.9.15 and
+later) gives each bill as a record, with its lines and account, and its
+statement as that bill's paper. Each payment pays the visit or bill it
+names by its amount, or the one bill of its organization it equals. A
+payment below a claim's share leaves the rest owed, and a subscription for
+a period is listed apart as self-paid, meeting no claim
+([docs/data-contract.md](docs/data-contract.md), "Bills and payments from a
+source").
+
 ```sh
 medrec bills list --person Robin                              # newest first: asked, paid, left
 medrec bills paid <bill document id> --on 2026-11-20 --amount 120.00
@@ -972,7 +981,7 @@ supported.
 |---|---|
 | `medrec_summary` | The household's people. With `person`: their current medicines (and those on hold or ended by their date), conditions and allergies, immunizations, the latest result of each test with the lab's range and flag, recent visits, and bills with an amount due |
 | `medrec_search` | Documents, records, imaging studies and notes holding every word of a query; a query naming lab tests (`blood tests`, `labs`) also finds every lab result, report and lab claim |
-| `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills`, `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due); `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended), and conditions, allergies and medicines say what each source says of them ("What is current") |
+| `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills` (statements, and from 0.9.15 a source's own bills, kind `bill`), `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due); `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended), and conditions, allergies and medicines say what each source says of them ("What is current") |
 | `medrec_document` | A filed document's extracted text, in parts of up to 16,000 characters, with page breaks marked, and its `labeled` lines, a line each and at most 20: a bill's amount due, and (0.9.12 and later) the follow-ups and drugs its labeled lines give, a drug "from a paper" |
 
 Private items (above) are left out of an answer about the whole household,

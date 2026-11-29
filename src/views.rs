@@ -84,6 +84,8 @@ pub const TIMELINE_KINDS: &[&str] = &[
     "coverage",
     "claim",
     "message",
+    "bill",
+    "payment",
 ];
 
 /// Refuse a kind `timeline` does not know, so a typo is a usage error and
@@ -331,6 +333,18 @@ pub(crate) fn record_detail(r: &Record) -> Option<String> {
                 (Some(from), None) => Some(format!("from {from}")),
                 (None, said) => said,
             }
+        }
+        // What a source's bill says is owed, and what a payment paid.
+        "bill" | "payment" => {
+            let key = if r.kind == "bill" { "owed" } else { "amount" };
+            let a = f.get(key)?;
+            let amount = a.get("amount")?.as_str()?;
+            let shown = crate::claims::units(amount)
+                .map(crate::claims::decimal)
+                .unwrap_or_else(|| amount.to_string());
+            let currency = a.get("currency").and_then(Value::as_str).unwrap_or("USD");
+            let word = if r.kind == "bill" { "owes" } else { "paid" };
+            Some(format!("{word} {shown} {currency}"))
         }
         "immunization" if f.get("from_claim") == Some(&Value::Bool(true)) => {
             Some("from a claim".into())

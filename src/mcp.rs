@@ -1617,6 +1617,40 @@ impl MedrecTools {
                             ..Default::default()
                         });
                     }
+                    // A source's own bills (`bill` records), by their rows.
+                    let of_records = of_bills["bills"].as_object().into_iter().flatten();
+                    for (id, b) in of_records.filter(|(_, b)| b.get("record").is_some()) {
+                        let date = b["date"].as_str().map(str::to_string);
+                        let organization = b["organization"].as_str().map(str::to_string);
+                        let title = b["title"].as_str().unwrap_or("Bill").to_string();
+                        if doc_type.is_some_and(|t| t != "bill")
+                            || !r.holds(date.as_deref())
+                            || !named(&title)
+                        {
+                            continue;
+                        }
+                        let currency = b["currency"].as_str().unwrap_or("USD");
+                        let mut detail = "bill".to_string();
+                        if b["settled"] == true {
+                            detail.push_str(", paid");
+                        } else if let Some(left) = b["left"].as_str() {
+                            detail.push_str(&format!(", {left} {currency} left"));
+                        }
+                        items.push(Item {
+                            kind: "bill".into(),
+                            person: p.name.clone(),
+                            date,
+                            title: clip(&title, CLIP),
+                            detail: Some(detail),
+                            source: organization.clone(),
+                            id: id.clone(),
+                            amount_due: b["amount_due"].as_str().map(|a| format!("{a} {currency}")),
+                            doc_type: Some("bill".into()),
+                            person_id: p.id.clone(),
+                            printed: Printed::of_document(organization.as_deref()),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
         }

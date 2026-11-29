@@ -651,8 +651,14 @@ fn table(
 
     // A source's own bills and payments (`bill` and `payment` records).
     let from_records = from_records(&now.records, &evs, &mut met, &mut partial, &mut calls);
-    for (id, row) in from_records.bills {
-        out_bills.insert(id, row);
+    if !from_records.bills.is_empty() {
+        // Newest first by date, then by id, as the paper bills are.
+        let mut all_bills: Vec<(String, Value)> = std::mem::take(&mut out_bills)
+            .into_iter()
+            .chain(from_records.bills)
+            .collect();
+        all_bills.sort_by(|(a, x), (b, y)| s(y, "date").cmp(&s(x, "date")).then(a.cmp(b)));
+        out_bills = all_bills.into_iter().collect();
     }
 
     // Desk payments: paid at a visit, and more than its claims say is owed.

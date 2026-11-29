@@ -51,8 +51,10 @@ const BUILD: &str = env!("BUILD_COMMIT");
 /// 0.9.13 `amount_due_from`, of a bill's statement in `documents.json`,
 /// `bills.json` and `summary.json`, and `conflict` in `bills.json`; 0.9.14
 /// `same_visit` and `place` differences in `events.json`, which name other
-/// members, and `message` records.
-pub const READER: &str = "0.9.14";
+/// members, and `message` records; 0.9.15 a source's bills in `bills.json`,
+/// keyed by record and not by document, with `payments`, `self_paid`, and
+/// `paid` on a `not_billed` row, which is then only what is left.
+pub const READER: &str = "0.9.15";
 
 /// The views every person has. A person whose `views.json` entry lacks
 /// one was written by an earlier build of the same version, before that

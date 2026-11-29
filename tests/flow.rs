@@ -2650,6 +2650,19 @@ fn a_sources_bill_and_payments_are_records_its_statement_is_the_bills_paper() {
         !items.iter().any(|i| i["document"] == statement["id"]),
         "the statement is not a bill of its own: {list}"
     );
+    let timeline = e.ok(&["timeline", "--kind", "bill", "--kind", "payment"]);
+    let mut details: Vec<String> = timeline["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["detail"].as_str().unwrap_or("").to_string())
+        .collect();
+    details.sort();
+    assert_eq!(
+        details,
+        ["owes 30.00 USD", "paid 10.00 USD", "paid 20.00 USD"],
+        "{timeline}"
+    );
     let _ = std::fs::remove_dir_all(&e.root);
 }
 
