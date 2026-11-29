@@ -603,6 +603,12 @@ fn entry_key(doc: &Doc, n: &Node) -> String {
     format!("{}|{says}", id.unwrap_or_default())
 }
 
+/// Text as a JSON string: quoted the same way in every build, unlike `Debug`,
+/// since the ids it goes into name files.
+fn quoted(t: &str) -> String {
+    Value::from(t).to_string()
+}
+
 /// An element as what it says: its name, its attributes in order of name,
 /// its words and its elements, without the spaces between them. An original
 /// text is the words it points at, not where they are, which a rendering
@@ -611,7 +617,7 @@ fn canon(doc: &Doc, n: &Node, out: &mut String) {
     if n.name == "originalText" {
         let words = doc.text_of(n).unwrap_or_default();
         let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-        out.push_str(&format!("<originalText>{words:?}</>"));
+        out.push_str(&format!("<originalText>{}</>", quoted(&words)));
         return;
     }
     if matches!(n.name.as_str(), "text" | "reference") {
@@ -622,7 +628,7 @@ fn canon(doc: &Doc, n: &Node, out: &mut String) {
     let mut attrs: Vec<&(String, String)> = n.attrs.iter().collect();
     attrs.sort();
     for (k, v) in attrs {
-        out.push_str(&format!(" {k}={v:?}"));
+        out.push_str(&format!(" {k}={}", quoted(v)));
     }
     out.push('>');
     for p in &n.order {
@@ -630,7 +636,7 @@ fn canon(doc: &Doc, n: &Node, out: &mut String) {
             Piece::Text(t) => {
                 let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
                 if !t.is_empty() {
-                    out.push_str(&format!("{t:?}"));
+                    out.push_str(&quoted(&t));
                 }
             }
             Piece::Child(i) => canon(doc, &n.children[*i], out),
@@ -648,9 +654,12 @@ struct Base<'a> {
 impl Base<'_> {
     fn resource(&self, ty: &str, loinc: &str, entry: &Node, mut body: Map<String, Value>) -> Value {
         // A result's time can be its panel's, which the entry does not hold.
-        let when = ["effectiveDateTime", "effectivePeriod"].map(|k| body.get(k).cloned());
+        // As JSON text, which is the same from one build to the next.
+        let when = ["effectiveDateTime", "effectivePeriod"]
+            .map(|k| body.get(k).map(Value::to_string).unwrap_or_default())
+            .join("|");
         let key = format!(
-            "{}|{loinc}|{ty}|{}|{when:?}",
+            "{}|{loinc}|{ty}|{}|{when}",
             self.patient,
             entry_key(self.doc, entry)
         );
