@@ -2242,6 +2242,15 @@ fn medicine_fields(
             f.insert("derived".into(), derived);
         }
         if detailed {
+            // A prescription the view marks private, as one a private fill
+            // contains, is named by no fill of the household's answer.
+            let private_rx: BTreeSet<String> = m["prescriptions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| p["private"] == true)
+                .filter_map(|p| p["record"].as_str().map(str::to_string))
+                .collect();
             let shown = |x: &Value| {
                 !household
                     || ["record", "claim"]
@@ -2256,7 +2265,9 @@ fn medicine_fields(
                 .map(|x| {
                     let mut x = x.clone();
                     let named = x["prescription"].as_str().map(str::to_string);
-                    if household && named.is_some_and(|p| held.contains(&p)) {
+                    if household
+                        && named.is_some_and(|p| held.contains(&p) || private_rx.contains(&p))
+                    {
                         x.as_object_mut().map(|o| o.remove("prescription"));
                     }
                     x

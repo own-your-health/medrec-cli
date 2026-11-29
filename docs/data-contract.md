@@ -3011,7 +3011,7 @@ records and the pharmacy claims a fill is joined from ("Standing",
      "product": "Examplomycin 10 mg tablet", "ndc": "00000000001",
      "quantity": {"value": 30, "unit": "TAB"}, "days_supply": 30,
      "refill": false, "refill_of": "type",
-     "brand": "generic", "brand_of": "claim",
+     "brand": "generic", "brand_of": "claim", "claim": "r_5…",
      "paid": {"amount": "5.00", "currency": "USD"}, "paid_of": "dispense",
      "plan_paid": {"amount": "20.00", "currency": "USD"},
      "prescription": "r_1…"},
@@ -3027,7 +3027,12 @@ records and the pharmacy claims a fill is joined from ("Standing",
      "gaps": [{"after": "r_2…", "before": "r_3…", "runs_out": "2024-02-05",
                "next": "2024-02-14", "days": 9}],
      "open": {"runs_out": "2024-03-15", "next_refill": "2024-03-08",
-              "paid_by_year": {"2024": [{"amount": "10.00", "currency": "USD", "fills": 2}]}}},
+              "next_refill_rule": "runs_out_less_7",
+              "paid_by_year": {"2024": [{"amount": "10.00", "currency": "USD", "fills": 2}]},
+              "gaps": [{"after": "r_2…", "before": "r_3…", "runs_out": "2024-02-05",
+                        "next": "2024-02-14", "days": 9}],
+              "changes": [{"after": "r_2…", "before": "r_3…", "date": "2024-02-14",
+                           "what": "dose", "from": "10 mg", "to": "20 mg"}]}},
    "changes": [{"after": "r_2…", "before": "r_3…", "date": "2024-02-14",
                 "what": "dose", "from": "10 mg", "to": "20 mg"}]}]}
 ```
@@ -3039,7 +3044,8 @@ records and the pharmacy claims a fill is joined from ("Standing",
   its generic of different RxNorm codes are two lines: medrec keeps no
   RxNorm table to join them. A line with only fills is listed too.
   `private: true` when the medicine is private whole: one of its `records`
-  is private, or it has no `records` and every fill is private. A reader
+  is private, or something of it is private and none of its medication
+  records is open (a fill private by its claim counts as private). A reader
   leaves such a medicine out of an answer about the whole household.
 - **`prescriptions`**, newest first: each MedicationRequest of the line, and
   each MedicationRequest a fill contains (`authorizingPrescription` naming a
@@ -3061,6 +3067,8 @@ records and the pharmacy claims a fill is joined from ("Standing",
     absent without `refills_allowed`. Whether a prescription can still be
     filled is `valid.end` against the day the reader shows it: the view says
     no day's word.
+  - `private: true` when the prescription is private: its record is, or it
+    is one a fill contains and that fill is private (by its claim too).
   - `open`, when one of its fills is private: `fills`, `refills_used` and
     `refills_left` without them. A reader shows these in an answer about
     the whole household, so the counts tell of no fill it leaves out.
@@ -3069,15 +3077,19 @@ records and the pharmacy claims a fill is joined from ("Standing",
   stands for (`from_claim: true`, `record` and `claim` the claim's id). A
   claim joins one line only: the first, in `line` order, with a dispense of
   its day, else the first it matches, so its money and supply count once;
-  and one dispense of its day, in order of their records. A fill with no
+  and one dispense of its day, in order of their records. A claim left over
+  on a day with a dispense (a second payer's) is in the day's last
+  dispense's `also_claims`: it makes the fill private as `claim` does, and
+  gives it no money. A fill with no
   whole day (`YYYY-MM-DD`) is left out. A cancelled, declined or entered-in-error dispense is no fill, nor is a
   claim reversed, or denied with none of it paid ("Standing", `filled`).
   - `date`: `whenHandedOver`, else `whenPrepared`; a claim's service day.
   - `pharmacy` (the first `performer` that is no person, else `location`),
     `product` (the dispensed `medicationCodeableConcept.text`, else the
-    record's `display`), `ndc` (eleven digits for a hyphenated code, as
-    `fills` reads one; ten as given), `quantity`, and `days_supply` (1 to
-    3650; another is none), each absent when not given.
+    record's `display`), `ndc` (eleven digits when the code reads as an
+    NDC: a hyphenated one padded, as `fills` reads it, and ten or eleven
+    digits as given; other text as given), `quantity`, and `days_supply` (1
+    to 3650; another is none), each absent when not given.
   - `refill`: `true` or `false` from the dispense's `type` (v3
     ActPharmacySupplyType: `RF` and the refill codes `true`, `FF` and the
     first-fill codes `false`), else from a claim's CARIN `refillnum` (0 is a
@@ -3108,10 +3120,13 @@ records and the pharmacy claims a fill is joined from ("Standing",
     `paid` is not counted. Absent when no fill has `paid`.
   - `gaps`: between two fills in order, the days from the first's runs-out
     (its `date` plus `days_supply`) to the second's `date`, listed when over 7.
-  - `open`: `runs_out`, `next_refill`, `next_refill_rule`, `paid_by_year`,
-    `gaps` and `changes` worked out without the private fills, and without
-    the private prescriptions in whether refills are left; and `name`, the
-    newest open record's `display`, when it differs from `name`. A reader
+  - `open`: `runs_out`, `next_refill`, `next_refill_rule` and
+    `paid_by_year` worked out without the private fills, and without the
+    private prescriptions in whether refills are left; `gaps` and `changes`,
+    those of the medicine that name no private fill (never paired across a
+    hidden fill, which would tell of a gap that was not); and `name`, the
+    newest open record's `display` (no private record, no fill private by
+    its claim), when it differs from `name`. A reader
     uses these in an answer about the whole household; they equal the rest
     when nothing is private.
 - **`changes`**: between two fills in order, `what: "product"` when the
@@ -3127,11 +3142,12 @@ records and the pharmacy claims a fill is joined from ("Standing",
   as any is. A fill is private when its `record` or its `claim` is (a fill
   only a claim tells of has the claim's id as both). A reader leaves a
   private one out of `fills`, `prescriptions` and a prescription's `fills`,
-  a fill's `prescription` that names a private one, and a gap or a change
-  that names one. It uses `derived.open` and each prescription's `open` in
-  an answer about the whole household. A medicine whose
-  `records` has a private one is private whole, and left out of such an
-  answer. A reader of medrec 0.9.18's contract must do this; the views'
+  a prescription with `private: true` and a fill's `prescription` that names
+  one, and a gap or a change that names one. It uses `derived.open` and each
+  prescription's `open` in an answer about the whole household. A medicine
+  with `private: true` (one of its `records` is private, or something of it
+  is private and none of its medication records is open) is private whole,
+  and left out of such an answer. A reader of medrec 0.9.18's contract must do this; the views'
   `reader` is 0.9.18.
 - **Upgrading.** The fields a fill and a request give (`product`,
   `refill`, `refills_allowed`, `valid`, `identifiers`, `prescription_ref`,
@@ -3139,7 +3155,10 @@ records and the pharmacy claims a fill is joined from ("Standing",
   filed. Records filed before 0.9.18 have them after `medrec reindex`,
   which reads each record again from its raw file; until then the view
   lacks refills left, periods, contained prescriptions and payments a
-  dispense gives.
+  dispense gives. As with each release that adds fields, every machine that
+  writes the folder runs 0.9.18 or later: a record an older medrec files
+  again has none of them, and its prescription can show a next refill when
+  none is left.
 - **Where else it shows.** `medrec medicines [--person P] [--json]` gives
   the same per person (`--json`: `schema: "medicines/v1"`, `people` of
   these with `person_name`), private fills included, since it is the
