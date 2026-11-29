@@ -1353,7 +1353,7 @@ dependencies = [
 
 [[package]]
 name = "medrec-cli"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "assert_cmd",
  "base64 0.22.1",

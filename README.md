@@ -274,6 +274,7 @@ any other CLI on that profile is added with `medrec config set providers
 | [`ecw`](https://github.com/own-your-health/ecw-cli) | eClinicalWorks practices' patient portals | The health record (a C-CDA, kept as a document and read into records) and published documents | None: a member site ([README](https://github.com/own-your-health/ecw-cli#readme)) |
 | [`mycareplan`](https://github.com/own-your-health/mycareplan-cli) | Qure4u MyCarePlan patient app | Documents, forms, consents and messages | None: a member site ([README](https://github.com/own-your-health/mycareplan-cli#readme)) |
 | [`cerner`](https://github.com/own-your-health/cerner-cli) | Oracle Health (Cerner) health systems | Health records and documents | A patient app registered with Oracle Health ([README](https://github.com/own-your-health/cerner-cli#readme)) |
+| [`artemis`](https://github.com/own-your-health/artemis-cli) | Artemis fertility patient portals | Cycle lab values, reports, messages and medications | None: a member site ([README](https://github.com/own-your-health/artemis-cli#readme)) |
 
 A developer app is free and registered once, by the person who uses the
 CLI; each registration doc walks through the vendor's form, and the CLI's
