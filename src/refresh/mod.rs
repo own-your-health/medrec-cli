@@ -1646,12 +1646,15 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
         if mode == Mode::Scheduled
             && keep_alive_due(e, local.kept_alive.get(id), ran, b, now, every)
         {
-            if in_household && !settling {
+            if !in_household {
+                // Not kept, nor read: counted as tried, with no retry
+                // pending, so the next passes can be idle.
+                let k = local.kept_alive.entry(id.clone()).or_default();
+                k.tried = started;
+                k.failures = 0;
+                k.error = None;
+            } else if !settling {
                 kept_changed |= keep_alive(id, b, e, &mut local, &mut report, started);
-            } else {
-                // Not kept, nor read: counted as tried, so the next pass
-                // can be idle instead of coming back for it.
-                local.kept_alive.entry(id.clone()).or_default().tried = started;
             }
         }
         if let Some(k) = local.kept_alive.get(id) {
@@ -2555,4 +2558,51 @@ pub fn read_status(cfg: &Config) -> Result<Option<Status>, CliError> {
 /// app: `<YYYYMMDDTHHMMSSZ>_<id>.json`.
 pub fn request_name(at: i64, id: &str) -> String {
     format!("{}_{id}.json", time::compact(at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// When a scheduled pass keeps a session: by the idle limit, the retry
+    /// after a failure, and an import since.
+    #[test]
+    fn a_keepalive_is_due_by_its_idle_limit_and_retries_until_an_import() {
+        let binding = |cli: &str| -> Binding {
+            serde_json::from_value(serde_json::json!({ "cli": cli })).unwrap()
+        };
+        let b = binding("fertemr");
+        let mut e: SourceStatus = serde_json::from_value(serde_json::json!({
+            "source": "s_test", "person": "p_test", "cli": "fertemr", "organization": null,
+            "auto": true, "paused": null, "min_interval_secs": 86400, "failures": 0,
+            "next_run_at": null,
+            "sign_in": {"state": "ok", "expires_at": null, "checked_at": null, "needs_person": null},
+            "last_attempt": null, "last_success": null
+        }))
+        .unwrap();
+        let now = 10_000;
+        let kept = |tried: i64, failures: u32| state::Kept {
+            tried,
+            failures,
+            ..state::Kept::default()
+        };
+        let due = |e: &SourceStatus, k: Option<state::Kept>, ran: Option<i64>| {
+            keep_alive_due(e, k.as_ref(), ran, &b, now, 300)
+        };
+        // By the idle limit: 20 minutes less a pass and a minute's slack.
+        assert!(due(&e, Some(kept(now - 840, 0)), None));
+        assert!(!due(&e, Some(kept(now - 839, 0)), None));
+        assert!(!due(&e, Some(kept(now - 900, 0)), Some(now - 60)));
+        // A failed one is tried on the next pass, twice, unless the
+        // provider ran since.
+        assert!(due(&e, Some(kept(now - 300, 1)), None));
+        assert!(due(&e, Some(kept(now - 300, 2)), Some(now - 600)));
+        assert!(!due(&e, Some(kept(now - 300, 2)), Some(now - 100)));
+        assert!(!due(&e, Some(kept(now - 300, 3)), None));
+        // Never for a session that needs a person, nor a site not kept.
+        e.sign_in.state = "expired".into();
+        assert!(!due(&e, None, None));
+        e.sign_in.state = "ok".into();
+        assert!(!keep_alive_due(&e, None, None, &binding("uhc"), now, 300));
+    }
 }

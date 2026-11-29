@@ -471,9 +471,11 @@ imported only on request too, but not for a paused one, nor one
 
 - A refused session marks the source as needing a person, as above, and no
   keepalive runs until `medrec refresh sign-in <id>` has.
-- A read that outlives its limit is a Keychain wait only when the local
-  read (`auth status` without `--check`) outlives it too. Otherwise the
-  site was slow, and the next pass tries again.
+- A read that outlives its limit is followed by the local read (`auth
+  status` without `--check`). If that outlives the limit too, it is a
+  Keychain wait. If it finds the session unusable, the source needs a
+  person, as for a refused session. Otherwise the keepalive counts as
+  failed and is tried again (below).
 - A read that fails is tried on the next pass, up to three in a row. After
   three, `status.json` gives the reason (`sign_in.keep_alive_error`) until
   one succeeds.

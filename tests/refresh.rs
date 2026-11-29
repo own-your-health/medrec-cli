@@ -1136,8 +1136,16 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
             s["cli"] = json!("othercli");
         }
     }
-    std::fs::write(&hpath, serde_json::to_vec_pretty(&h).unwrap()).unwrap();
+    // One keepalive fails first, so a retry is pending when it goes.
     idle(900);
+    let failing_once = [
+        ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
+        ("FAKEPROV_CHECK_CAP", "1"),
+        ("FAKEPROV_CHECK", "fail"),
+    ];
+    let v = e.ok_env(&["refresh", "--scheduled"], &failing_once);
+    assert_eq!(v["kept_alive"][0]["outcome"], "failed", "{v}");
+    std::fs::write(&hpath, serde_json::to_vec_pretty(&h).unwrap()).unwrap();
     let v = e.ok_env(&["refresh", "--scheduled"], &keep);
     assert!(v.get("kept_alive").is_none(), "{v}");
     let v = e.ok_env(&["refresh", "--scheduled"], &keep);
@@ -1145,7 +1153,7 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
         v["status"], "idle",
         "a source not kept keeps no pass from idling: {v}"
     );
-    assert_eq!(checks(), 8);
+    assert_eq!(checks(), 9);
     std::fs::write(&hpath, &before).unwrap();
 
     // The site gives no answer, and the local read says the session is
@@ -1166,7 +1174,7 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     );
     let (code, v) = e.doc(&["refresh", "sign-in", &src], &[]);
     assert_eq!(code, Some(0), "{v}");
-    assert_eq!(checks(), 9);
+    assert_eq!(checks(), 10);
 
     // The site refuses the session: the source waits on a person, the
     // status says so at once, and its site is read no more.
@@ -1193,7 +1201,7 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     let out = e.run_env(&["refresh", "--scheduled"], &refused);
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(!text.contains("keepalive"), "{text}");
-    assert_eq!(checks(), 10);
+    assert_eq!(checks(), 11);
 
     // Signed in again, a read whose local half waits on an approval too is
     // a Keychain wait, tried once.
@@ -1217,7 +1225,7 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     idle(900);
     let v = e.ok_env(&["refresh", "--scheduled"], &slow);
     assert!(v.get("kept_alive").is_none(), "{v}");
-    assert_eq!(checks(), 11);
+    assert_eq!(checks(), 12);
     let _ = std::fs::remove_dir_all(&e.root);
 }
 
