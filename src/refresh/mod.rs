@@ -81,6 +81,9 @@ pub struct KeptRow {
     pub outcome: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What to run when the source now waits on a person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -431,35 +434,63 @@ fn due_by_local(local: &state::Local, id: &str, b: &Binding, now: i64) -> bool {
         .is_none_or(|t| t <= now)
 }
 
-/// Whether a scheduled pass keeps `id`'s session alive now: its CLI is one
-/// medrec keeps signed in, it is not paused, its last sign-in read was
-/// usable and wants no person, and the next pass would come later than the
-/// session's idle limit allows since its last read, keepalive or import.
-fn keep_alive_due(local: &state::Local, id: &str, b: &Binding, now: i64, pass_every: u64) -> bool {
+/// Failed keepalives in a row, each but the last tried again on the next
+/// pass; after them the keepalive waits its usual time, and
+/// `sign_in.keep_alive_error` says why.
+const KEEP_ALIVE_RETRIES: u32 = 3;
+/// How much earlier than the idle limit requires a keepalive runs, for a
+/// pass that starts late.
+const KEEP_ALIVE_SLACK: i64 = 60;
+
+/// Whether a scheduled pass keeps a source's session alive now: its CLI is
+/// one medrec keeps signed in, it is not paused, its sign-in was last read
+/// usable and wants no person, and either the last keepalive failed (within
+/// [`KEEP_ALIVE_RETRIES`]) or the next pass would come too late for the
+/// site's idle limit since its last sign-in read, keepalive or import.
+fn keep_alive_due(
+    e: &SourceStatus,
+    kept: Option<&state::Kept>,
+    ran: Option<i64>,
+    b: &Binding,
+    now: i64,
+    pass_every: u64,
+) -> bool {
     let Some(within) = policy::keep_alive_within(&b.cli) else {
         return false;
     };
-    if b.paused.is_some() {
+    if b.paused.is_some() || e.sign_in.needs_person.is_some() || !signin::usable(&e.sign_in.state) {
         return false;
     }
-    let Some(e) = local
+    if kept.is_some_and(|k| (1..KEEP_ALIVE_RETRIES).contains(&k.failures)) {
+        return true;
+    }
+    let checked = e.sign_in.checked_at.as_deref().and_then(time::parse);
+    let last = kept.map(|k| k.tried).max(checked).max(ran);
+    last.is_none_or(|t| now - t + pass_every as i64 + KEEP_ALIVE_SLACK >= within as i64)
+}
+
+/// [`keep_alive_due`] by what this machine last wrote, for an idle pass.
+fn keep_alive_due_by_local(
+    local: &state::Local,
+    id: &str,
+    b: &Binding,
+    now: i64,
+    pass_every: u64,
+) -> bool {
+    local
         .status
         .as_ref()
         .and_then(|s| s.sources.iter().find(|e| e.source == id))
-    else {
-        return false;
-    };
-    if e.sign_in.needs_person.is_some() || !signin::usable(&e.sign_in.state) {
-        return false;
-    }
-    let checked = e.sign_in.checked_at.as_deref().and_then(time::parse);
-    let last = local
-        .kept_alive
-        .get(id)
-        .map(|k| k.tried)
-        .max(checked)
-        .max(local.ran_at.get(id).copied());
-    last.is_none_or(|t| now - t + pass_every as i64 >= within as i64)
+        .is_some_and(|e| {
+            keep_alive_due(
+                e,
+                local.kept_alive.get(id),
+                local.ran_at.get(id).copied(),
+                b,
+                now,
+                pass_every,
+            )
+        })
 }
 
 /// A source's wait on a person, kept from since it began.
@@ -477,9 +508,10 @@ fn wait_on_person(e: &mut SourceStatus, reason: &str, command: &str) {
     });
 }
 
-/// One keepalive: `auth status --json` with the CLI's read of its site.
-/// `true` when it changed what `status.json` says (the session is gone, or
-/// its read waits on a person), so the pass writes it.
+/// One keepalive at `now`: `auth status --json` with the CLI's read of its
+/// site. `true` when it changed what `status.json` says (the session is
+/// gone, its read waits on a person, or keepalives keep failing), so the
+/// pass writes it at once.
 fn keep_alive(
     id: &str,
     b: &Binding,
@@ -491,58 +523,88 @@ fn keep_alive(
     let kept = local.kept_alive.entry(id.to_string()).or_default();
     kept.tried = now;
     let provider = import::probe(&b.cli);
+    let command = sign_in_command(id);
     let mut row = KeptRow {
         source: id.into(),
         cli: b.cli.clone(),
         outcome: "failed".into(),
         error: None,
+        command: None,
     };
-    let command = sign_in_command(id);
-    let changed = if !provider.usable() || !provider.login_profiles {
-        row.error = Some(format!(
+    let wait = signin::scheduled_wait();
+    let profile = b.provider_profile.as_deref();
+    let mut changed = false;
+    let failed: Option<String> = if !provider.usable() || !provider.login_profiles {
+        Some(format!(
             "`{}` cannot be kept signed in ({})",
             b.cli, provider.status
-        ));
-        false
+        ))
     } else {
+        kept.read = Some(now);
         e.sign_in.checked_at = Some(time::fmt(now));
-        let read = signin::read_with(
-            &provider,
-            b.provider_profile.as_deref(),
-            signin::scheduled_wait(),
-            &policy::KEEP_ALIVE_ARGS,
-        );
-        match read {
+        match signin::read_with(&provider, profile, wait, &policy::KEEP_ALIVE_ARGS) {
             signin::Read::Read {
                 state, expires_at, ..
             } => {
                 e.sign_in.state = state.into();
                 e.sign_in.expires_at = expires_at;
-                row.outcome = state.into();
                 if signin::usable(state) {
                     row.outcome = "ok".into();
                     kept.ok = Some(now);
                     e.sign_in.kept_alive_at = Some(time::fmt(now));
-                    false
                 } else {
+                    row.outcome = state.into();
+                    row.command = Some(command.clone());
                     wait_on_person(e, "sign_in", &command);
                     e.next_run_at = None;
-                    true
+                    changed = true;
+                }
+                None
+            }
+            // The read of the site outlived its wait: a Keychain approval
+            // nobody gave only when the local read waits too; otherwise a
+            // slow site, tried again on the next pass.
+            signin::Read::TimedOut => {
+                row.outcome = "timeout".into();
+                match signin::read(&provider, profile, wait) {
+                    signin::Read::TimedOut => {
+                        e.sign_in.state = "unknown".into();
+                        row.command = Some(command.clone());
+                        wait_on_person(e, "keychain", &command);
+                        e.next_run_at = None;
+                        changed = true;
+                        None
+                    }
+                    _ => Some(format!(
+                        "`{} auth status --json {}` gave no answer within {} s",
+                        b.cli,
+                        policy::KEEP_ALIVE_ARGS.join(" "),
+                        wait.as_secs()
+                    )),
                 }
             }
-            signin::Read::TimedOut => {
-                e.sign_in.state = "unknown".into();
-                wait_on_person(e, "keychain", &command);
-                e.next_run_at = None;
-                row.outcome = "timeout".into();
-                true
-            }
-            signin::Read::Failed(msg) => {
-                row.error = Some(clip(&msg, MESSAGE_MAX));
-                false
-            }
+            signin::Read::Failed(msg) => Some(msg),
         }
     };
+    match failed {
+        None => kept.failures = 0,
+        Some(msg) => {
+            kept.failures += 1;
+            let msg = clip(&msg, MESSAGE_MAX);
+            row.error = Some(msg.clone());
+            kept.error = Some(msg);
+        }
+    }
+    if kept.failures == 0 {
+        kept.error = None;
+    }
+    let shown = (kept.failures >= KEEP_ALIVE_RETRIES)
+        .then(|| kept.error.clone())
+        .flatten();
+    if e.sign_in.keep_alive_error != shown {
+        e.sign_in.keep_alive_error = shown;
+        changed = true;
+    }
     report.kept_alive.push(row);
     changed
 }
@@ -873,7 +935,7 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
         let waiting = listing.iter().any(|e| !local.left.contains(&e.rel));
         let keep = bound
             .iter()
-            .any(|(id, b)| keep_alive_due(&local, id, b, started, every));
+            .any(|(id, b)| keep_alive_due_by_local(&local, id, b, started, every));
         if !waiting && !due && !keep && !heartbeat_due {
             report.status = "idle".into();
             return Ok(report);
@@ -1041,31 +1103,6 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
-        }
-    }
-
-    // A session kept signed in between imports: one read of its site, for
-    // each source this pass does not import. Its last keepalive shows in
-    // `status.json` whenever the file is written.
-    let mut kept_changed = false;
-    for (id, b) in bound {
-        if policy::keep_alive_within(&b.cli).is_none() {
-            continue;
-        }
-        let Some(e) = entries.get_mut(id) else {
-            continue;
-        };
-        if mode == Mode::Scheduled
-            && !settling
-            && !want.contains_key(id)
-            && keep_alive_due(&local, id, b, started, every)
-        {
-            kept_changed |= keep_alive(id, b, e, &mut local, &mut report, time::now());
-        }
-        let ok = local.kept_alive.get(id).and_then(|k| k.ok);
-        let shown = e.sign_in.kept_alive_at.as_deref().and_then(time::parse);
-        if ok.is_some() && ok > shown {
-            e.sign_in.kept_alive_at = ok.map(time::fmt);
         }
     }
 
@@ -1550,6 +1587,49 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
 
     // The event decisions' views, once.
     drop(events_folder);
+
+    // A session kept signed in between imports: one read of its site for
+    // each source still in household.json with the CLI it was set up with,
+    // when this pass ran no provider for it. What it changed is written at
+    // once; its last keepalive otherwise goes with the next write.
+    let mut kept_changed = false;
+    for (id, b) in bound {
+        if policy::keep_alive_within(&b.cli).is_none() {
+            continue;
+        }
+        let Some(e) = entries.get_mut(id) else {
+            continue;
+        };
+        let in_household = source_of(id)
+            .is_some_and(|s| s.cli.as_deref() == Some(b.cli.as_str()) && plain_cli(&b.cli));
+        let ran = local.ran_at.get(id).copied();
+        if mode == Mode::Scheduled
+            && !settling
+            && in_household
+            && keep_alive_due(e, local.kept_alive.get(id), ran, b, started, every)
+        {
+            kept_changed |= keep_alive(id, b, e, &mut local, &mut report, started);
+        }
+        if let Some(k) = local.kept_alive.get(id) {
+            let later = |shown: &Option<String>, at: Option<i64>| {
+                let then = shown.as_deref().and_then(time::parse);
+                if at.is_some() && at > then {
+                    at.map(time::fmt)
+                } else {
+                    shown.clone()
+                }
+            };
+            e.sign_in.kept_alive_at = later(&e.sign_in.kept_alive_at, k.ok);
+            e.sign_in.checked_at = later(&e.sign_in.checked_at, k.read);
+            e.sign_in.keep_alive_error = (k.failures >= KEEP_ALIVE_RETRIES)
+                .then(|| k.error.clone())
+                .flatten();
+        }
+    }
+    if kept_changed {
+        writer.status(&entries, &mut local)?;
+        state::save(&location, &local)?;
+    }
 
     // Old outcomes go, once a day.
     if started - local.pruned_at >= 86400 {

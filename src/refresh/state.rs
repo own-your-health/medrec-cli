@@ -110,11 +110,25 @@ pub struct Local {
     pub kept_alive: std::collections::BTreeMap<String, Kept>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
+    /// When it last ran.
     pub tried: i64,
+    /// When it last found the session accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ok: Option<i64>,
+    /// When it last read the provider's sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<i64>,
+    /// Failed keepalives in a row, and the last one's message.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn local_path(location: &Location) -> Result<PathBuf, CliError> {

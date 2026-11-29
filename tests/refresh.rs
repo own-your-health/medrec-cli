@@ -1010,8 +1010,9 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     assert_eq!(v["status"], "idle", "{v}");
     assert_eq!(checks(), 0);
 
-    // 15 minutes idle, a pass every 5: the next would come at 20, so this
-    // one reads the site.
+    // Under 15 minutes idle, a pass every 5 and a minute's slack: the next
+    // would come too near 20, so this one reads the site.
+    idle(850);
     let v = e.ok_env(&["refresh", "--scheduled"], &keep);
     assert_eq!(
         v["kept_alive"],
@@ -1020,12 +1021,100 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     );
     assert!(v["attempts"].as_array().unwrap().is_empty(), "{v}");
     assert_eq!(checks(), 1);
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep);
+    assert_eq!(
+        v["status"], "idle",
+        "just kept, the next pass is quiet: {v}"
+    );
 
     // 10 minutes idle: the next pass is still in time.
     idle(600);
     let v = e.ok_env(&["refresh", "--scheduled"], &keep);
     assert!(v.get("kept_alive").is_none(), "{v}");
     assert_eq!(checks(), 1);
+
+    // A read that fails is tried again on the next passes, and after three
+    // in a row the status says why; one that works clears it.
+    let failing = [
+        ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
+        ("FAKEPROV_CHECK", "fail"),
+    ];
+    idle(900);
+    for n in 1..=3 {
+        let v = e.ok_env(&["refresh", "--scheduled"], &failing);
+        assert_eq!(v["kept_alive"][0]["outcome"], "failed", "{v}");
+        let error = v["kept_alive"][0]["error"].as_str().unwrap();
+        assert!(
+            error.contains("fakeprov auth status --json --check"),
+            "{error}"
+        );
+        assert_eq!(v["status_written"], n == 3, "{v}");
+    }
+    let st = e.json_at("_status/status.json");
+    assert!(
+        st["sources"][0]["sign_in"]["keep_alive_error"].is_string(),
+        "{st}"
+    );
+    assert!(
+        st["sources"][0]["sign_in"]["needs_person"].is_null(),
+        "{st}"
+    );
+    let v = e.ok_env(&["refresh", "--scheduled"], &failing);
+    assert!(v.get("kept_alive").is_none(), "past three, it waits: {v}");
+    idle(900);
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep);
+    assert_eq!(v["kept_alive"][0]["outcome"], "ok", "{v}");
+    let st = e.json_at("_status/status.json");
+    assert!(
+        st["sources"][0]["sign_in"]
+            .get("keep_alive_error")
+            .is_none(),
+        "{st}"
+    );
+    assert_eq!(checks(), 5);
+
+    // A slow site is no Keychain approval: the local read answers, so the
+    // source waits on nobody and the next pass tries again.
+    let slow = [
+        ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
+        ("FAKEPROV_CHECK", "hang"),
+    ];
+    idle(900);
+    let v = e.ok_env(&["refresh", "--scheduled"], &slow);
+    assert_eq!(v["kept_alive"][0]["outcome"], "timeout", "{v}");
+    assert!(v["kept_alive"][0].get("command").is_none(), "{v}");
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep);
+    assert_eq!(v["kept_alive"][0]["outcome"], "ok", "{v}");
+    assert_eq!(checks(), 7);
+
+    // A request inside its guard runs no provider, so the pass keeps the
+    // session instead.
+    e.request_at(
+        "x_keepaaaaaaaaaaaaaaaa",
+        json!({ "source": src }),
+        &medrec::refresh::time::fmt(medrec::refresh::time::now()),
+    );
+    idle(900);
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep);
+    assert_eq!(v["attempts"][0]["outcome"], "skipped_interval", "{v}");
+    assert_eq!(v["kept_alive"][0]["outcome"], "ok", "{v}");
+    assert_eq!(checks(), 8);
+
+    // A source household.json no longer gives with this CLI is not kept.
+    let hpath = e.records().join("household.json");
+    let before = std::fs::read(&hpath).unwrap();
+    let mut h: Value = serde_json::from_slice(&before).unwrap();
+    for s in h["sources"].as_array_mut().unwrap() {
+        if s["id"] == src.as_str() {
+            s["cli"] = json!("othercli");
+        }
+    }
+    std::fs::write(&hpath, serde_json::to_vec_pretty(&h).unwrap()).unwrap();
+    idle(900);
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep);
+    assert!(v.get("kept_alive").is_none(), "{v}");
+    assert_eq!(checks(), 8);
+    std::fs::write(&hpath, &before).unwrap();
 
     // The site refuses the session: the source waits on a person, the
     // status says so at once, and its site is read no more.
@@ -1036,6 +1125,11 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     ];
     let v = e.ok_env(&["refresh", "--scheduled"], &refused);
     assert_eq!(v["kept_alive"][0]["outcome"], "expired", "{v}");
+    assert_eq!(
+        v["kept_alive"][0]["command"],
+        format!("medrec refresh sign-in {src}"),
+        "{v}"
+    );
     assert_eq!(v["status_written"], true, "{v}");
     let st = e.json_at("_status/status.json");
     let s0 = &st["sources"][0];
@@ -1043,30 +1137,34 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     assert_eq!(s0["sign_in"]["needs_person"]["reason"], "sign_in");
     assert!(s0["sign_in"]["kept_alive_at"].is_string(), "{st}");
     assert!(s0["next_run_at"].is_null(), "{st}");
-    idle(900);
-    let v = e.ok_env(&["refresh", "--scheduled"], &refused);
-    assert!(v.get("kept_alive").is_none(), "{v}");
-    assert_eq!(checks(), 2);
+    let out = e.run_env(&["refresh", "--scheduled"], &refused);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(!text.contains("keepalive"), "{text}");
+    assert_eq!(checks(), 9);
 
-    // Signed in again, a read that hangs on an approval is tried once.
+    // Signed in again, a read whose local half waits on an approval too is
+    // a Keychain wait, tried once.
     let (code, v) = e.doc(&["refresh", "sign-in", &src], &[]);
     assert_eq!(code, Some(0), "{v}");
     idle(900);
-    let hang = [
-        ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
-        ("FAKEPROV_CHECK", "hang"),
-    ];
-    let v = e.ok_env(&["refresh", "--scheduled"], &hang);
-    assert_eq!(v["kept_alive"][0]["outcome"], "timeout", "{v}");
+    std::fs::write(e.root.join("provider/auth-state"), "hang").unwrap();
+    let out = e.run_env(&["refresh", "--scheduled"], &slow);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        text.contains(&format!(
+            "{src} fakeprov keepalive timeout; run `medrec refresh sign-in {src}`"
+        )),
+        "{text}"
+    );
     let st = e.json_at("_status/status.json");
     assert_eq!(
         st["sources"][0]["sign_in"]["needs_person"]["reason"], "keychain",
         "{st}"
     );
     idle(900);
-    let v = e.ok_env(&["refresh", "--scheduled"], &hang);
+    let v = e.ok_env(&["refresh", "--scheduled"], &slow);
     assert!(v.get("kept_alive").is_none(), "{v}");
-    assert_eq!(checks(), 3);
+    assert_eq!(checks(), 10);
     let _ = std::fs::remove_dir_all(&e.root);
 }
 

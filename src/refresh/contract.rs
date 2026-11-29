@@ -102,6 +102,10 @@ pub struct SignIn {
     /// (`policy::keep_alive_within`); missing for a source kept by none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_alive_at: Option<String>,
+    /// Why the keepalive keeps failing, after a few in a row; missing once
+    /// one succeeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_alive_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

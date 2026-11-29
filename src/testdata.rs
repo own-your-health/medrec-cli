@@ -504,6 +504,7 @@ case "$1" in
         case " $* " in *" --check "*) [ -n "$FAKEPROV_CHECK" ] && mode="$FAKEPROV_CHECK" ;; esac
         case "$mode" in
           hang) sleep 600 ;;
+          fail) echo "fakeprov: the portal answered 503" >&2; exit 5 ;;
           expired) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":true,"session_valid":false}}' ;;
           signed-out) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":false}}' ;;
           short) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":true,"session_valid":true,"renews":false,"lasts_secs":1800}}' ;;

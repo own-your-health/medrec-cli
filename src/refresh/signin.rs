@@ -98,6 +98,12 @@ pub fn read_with(
     wait: Duration,
     extra: &[&str],
 ) -> Read {
+    let shown = [provider.cli.as_str(), "auth", "status", "--json"]
+        .iter()
+        .chain(extra)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut cmd = Bounded::new(&provider.path)
         .args(["auth", "status", "--json"])
         .args(extra.iter().copied())
@@ -125,16 +131,13 @@ pub fn read_with(
             }
         }
         _ if ran.code != Some(0) => Read::Failed(format!(
-            "`{} auth status --json` exited {}",
-            provider.cli,
+            "`{}` exited {}",
+            shown,
             ran.code
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "on a signal".into())
         )),
-        _ => Read::Failed(format!(
-            "`{} auth status --json` printed no auth-status/v1",
-            provider.cli
-        )),
+        _ => Read::Failed(format!("`{shown}` printed no auth-status/v1")),
     }
 }
 
