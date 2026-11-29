@@ -69,6 +69,7 @@ const EVERY_PERSON: &[&str] = &[
     "bills.json",
     "private.json",
     crate::standing::FILE,
+    crate::medicines::FILE,
     SEARCH_PARTS,
 ];
 
@@ -1312,6 +1313,14 @@ pub(crate) fn person(
     put("private.json", json(&from.private));
     let st = crate::standing::Standings::of(&h.sources, p, idx);
     put(crate::standing::FILE, json(&st));
+    let private: BTreeSet<String> = crate::private::Private::of(&from.private)
+        .items
+        .into_keys()
+        .collect();
+    put(
+        crate::medicines::FILE,
+        json(&crate::medicines::build(&p.id, idx, &private)),
+    );
     if let Some(v) = &from.code_names {
         put(crate::code_names::FILE, json(v));
     }

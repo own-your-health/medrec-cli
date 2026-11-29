@@ -5592,3 +5592,55 @@ fn a_papers_follow_ups_and_drugs_are_read_and_held_by_what_they_say() {
     assert!(summary.contains("Exampleprofen"), "{summary}");
     assert!(!summary.contains("Camila"), "{summary}");
 }
+
+/// A medicine has the numbers its fills work out to. An answer about the
+/// whole household works them out without a private fill and lists none;
+/// one about its person has them all.
+#[test]
+fn a_medicine_has_what_its_fills_work_out_to_and_private_fills_stay_out() {
+    let e = Env::new("medicines");
+    fixture_household(&e, "medicines", &["index.json", "marks.json"]);
+    let t = e.tools();
+    let ask = |args: Value| {
+        let r = call(&t, RECORDS, args);
+        assert!(!r.is_error(), "{}", r.text());
+        assert_fits(&t, RECORDS, &r).clone()
+    };
+    let one = |v: &Value| -> Value {
+        let items = v["items"].as_array().unwrap();
+        let found = items.iter().find(|i| i["fields"]["derived"].is_object());
+        found
+            .unwrap_or_else(|| panic!("no medicine with numbers: {v}"))
+            .clone()
+    };
+    let fills = |m: &Value| -> Vec<String> {
+        let all = m["fields"]["fills"].as_array().into_iter().flatten();
+        all.map(|f| f["record"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let wide = ask(json!({"kind": "medications", "response_format": "detailed"}));
+    let m = one(&wide);
+    assert_eq!(m["fields"]["derived"]["runs_out"], "2024-03-15", "{m}");
+    assert!(m["fields"]["derived"].get("open").is_none(), "{m}");
+    assert!(m["fields"]["derived"].get("gaps").is_none(), "{m}");
+    assert_eq!(
+        fills(&m),
+        ["r_fillfirstaaaaaaaaaa", "r_claimfillaaaaaaaaaa"]
+    );
+    assert!(
+        !wide.to_string().contains("r_fillcontainedaaaaaa"),
+        "{wide}"
+    );
+    let changes = m["fields"]["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{m}");
+
+    let own = ask(json!({"kind": "medications", "person": "Alex Testperson",
+                         "response_format": "detailed"}));
+    let m = one(&own);
+    assert_eq!(m["fields"]["derived"]["runs_out"], "2024-04-08", "{m}");
+    assert_eq!(fills(&m).len(), 3, "{m}");
+    // A short answer has the numbers and no fills.
+    let short = ask(json!({"kind": "medications", "person": "Alex Testperson"}));
+    let m = one(&short);
+    assert!(m["fields"].get("fills").is_none(), "{m}");
+}

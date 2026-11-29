@@ -322,6 +322,7 @@ medrec results --code 718-7
 medrec meds --active
 medrec messages --person Robin                 # portal messages: who sent each and the start of what it says; `records show <id>` gives all of it
 medrec schedule --person Robin                 # the vaccine doses CDC's schedule recommends by age, on their dates, beside those on file
+medrec medicines --person Robin                # each medicine's prescriptions and fills: runs out, next refill, refills left, paid this year, changes (worked out by medrec)
 medrec note add Robin "Ask about the recheck" --tag question --about <record id>
 
 medrec verify                                   # every indexed file against the index

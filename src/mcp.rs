@@ -1403,6 +1403,10 @@ impl MedrecTools {
                     let shows =
                         |x: &Record| person.is_some() || !private.held_back(&x.id) || listed(x);
                     let list = st.list(&idx, kind, active, &today, &asked, &shows);
+                    let medicines = (kind == "medication").then(|| {
+                        medicine_fields(&p.id, &idx, &private, person.is_none(), detailed)
+                    });
+                    let first = items.len();
                     items.extend(list.rows.into_iter().map(|row| {
                         let mut one = item(row.record);
                         one.group = row.group;
@@ -1414,6 +1418,16 @@ impl MedrecTools {
                         }
                         one
                     }));
+                    if let Some(by_id) = &medicines {
+                        for one in &mut items[first..] {
+                            let Some(m) = by_id.get(&one.id) else {
+                                continue;
+                            };
+                            one.fields
+                                .get_or_insert_with(Map::new)
+                                .extend(m.iter().map(|(k, v)| (k.clone(), v.clone())));
+                        }
+                    }
                     notes.extend(list.notes.into_iter().map(|n| match person {
                         Some(_) => n,
                         None => format!("{}: {n}", crate::printable(&p.name)),
@@ -2183,6 +2197,90 @@ fn marked(chars: &[char], first: u32) -> String {
             out.push_str(&format!("--- page {page} ---"));
         } else {
             out.push(c);
+        }
+    }
+    out
+}
+
+/// What the medicine view says of each medicine, by the id of each of its
+/// records and fills: `derived` always, `fills` and `changes` in a detailed
+/// answer. An answer about the whole household has the numbers without
+/// private fills (`derived.open`) and lists none of them.
+fn medicine_fields(
+    person: &str,
+    idx: &crate::model::PersonIndex,
+    private: &PrivateItems,
+    household: bool,
+    detailed: bool,
+) -> BTreeMap<String, Map<String, Value>> {
+    let held: BTreeSet<String> = private.areas.keys().chain(&private.held).cloned().collect();
+    let v = crate::medicines::build(person, idx, &held);
+    let mut out = BTreeMap::new();
+    for m in v["medicines"].as_array().into_iter().flatten() {
+        let mut f = Map::new();
+        let derived = &m["derived"];
+        let derived = if household {
+            derived.get("open").cloned()
+        } else {
+            let mut d = derived.clone();
+            if let Some(o) = d.as_object_mut() {
+                o.remove("open");
+            }
+            Some(d).filter(|d| !d.is_null())
+        };
+        if let Some(d) = derived.filter(|d| d.as_object().is_some_and(|o| !o.is_empty())) {
+            f.insert("derived".into(), d);
+        }
+        let open = |x: &Value| {
+            !household
+                || ["record", "claim"]
+                    .iter()
+                    .all(|k| x[*k].as_str().is_none_or(|id| !held.contains(id)))
+        };
+        if detailed {
+            let fills: Vec<Value> = m["fills"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|x| open(x))
+                .cloned()
+                .collect();
+            f.insert("fills".into(), Value::Array(fills));
+            let ids: BTreeSet<&str> = m["fills"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|x| !open(x))
+                .filter_map(|x| x["record"].as_str())
+                .collect();
+            // A change beside a private fill would tell of it.
+            let changes: Vec<Value> = m["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| {
+                    ["after", "before"]
+                        .iter()
+                        .all(|k| c[*k].as_str().is_none_or(|i| !ids.contains(i)))
+                })
+                .cloned()
+                .collect();
+            if !changes.is_empty() {
+                f.insert("changes".into(), Value::Array(changes));
+            }
+        }
+        if f.is_empty() {
+            continue;
+        }
+        let ids = m["records"].as_array().into_iter().flatten().chain(
+            m["fills"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| &x["record"]),
+        );
+        for id in ids.filter_map(Value::as_str) {
+            out.insert(id.to_string(), f.clone());
         }
     }
     out

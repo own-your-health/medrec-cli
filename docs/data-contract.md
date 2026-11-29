@@ -388,6 +388,16 @@ The last column is the FHIR element the value comes from.
 | `medication` | `pharmacy` | text | a fill's first `performer.actor.display`, else `location.display` |
 | `medication` | `type` | text | a fill's `type` |
 | `medication` | `ndc` | text | a fill's NDC, when its code is another |
+| `medication` | `product` | text | a fill's `medicationCodeableConcept.text` (0.9.18 and later) |
+| `medication` | `refill` | `true` or `false` | a fill's `type`: the v3 ActPharmacySupplyType `RF` codes `true`, the `FF` codes and `TF` `false` (0.9.18 and later) |
+| `medication` | `refills_allowed` | a number | a request's `dispenseRequest.numberOfRepeatsAllowed` (0.9.18 and later) |
+| `medication` | `valid` | `{start, end}` | a request's `dispenseRequest.validityPeriod`, as days (0.9.18 and later) |
+| `medication` | `identifiers` | a list of `system\|value` | a request's or a fill's `identifier` (0.9.18 and later) |
+| `medication` | `prescription_ref` | text | a fill's `authorizingPrescription[0].reference` (0.9.18 and later) |
+| `medication` | `prescription` | `{prescriber, dosage, date, refills_allowed, valid, identifiers}` | the MedicationRequest a fill contains and names (0.9.18 and later) |
+| `medication` | `paid` | `{amount, currency}` | a fill's extension `https://own-your-health.github.io/medrec-cli/fhir/patient-paid` (`valueMoney`) (0.9.18 and later) |
+| `medication` | `plan_paid` | `{amount, currency}` | a fill's extension `.../fhir/plan-paid` (`valueMoney`) (0.9.18 and later) |
+| `medication` | `plan` | text | a fill's extension `.../fhir/plan` (`valueString`) (0.9.18 and later) |
 | `medication` | `source` | `request`, `statement` or `dispense` | the resource type |
 | `allergy` | `when` | as written | `onsetDateTime`, `recordedDate` or `assertedDate` |
 | `allergy` | `onset` | text, below | `onset[x]` |
@@ -2045,10 +2055,10 @@ A reader decides freshness by MD5, as Drive reports it (`md5Checksum`):
 
   | Differs from `views.json` | Stale |
   |---|---|
-  | `overrides.json`'s MD5 from `overrides` | `events.json`, `bills.json`, `private.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
-  | a linked person's `index.json` or `text.json` MD5 from `linked` | `events.json`, `bills.json`, `private.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
-  | `marks.json`'s MD5 from `marks` (0.9.1 and later) | `bills.json`, `private.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
-  | `provider-state.json`'s MD5 from `provider_state` (0.9.7 and later) | `private.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
+  | `overrides.json`'s MD5 from `overrides` | `events.json`, `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
+  | a linked person's `index.json` or `text.json` MD5 from `linked` | `events.json`, `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
+  | `marks.json`'s MD5 from `marks` (0.9.1 and later) | `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
+  | `provider-state.json`'s MD5 from `provider_state` (0.9.7 and later) | `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
 
   No other view reads those files: `summary.json` and `documents.json`
   say nothing of payments or privacy, and a reader applies `bills.json`
@@ -3074,7 +3084,7 @@ records and the pharmacy claims a fill is joined from ("Standing",
   - `next_refill`: `runs_out` less the pharmacy-usual allowance: 7 days
     (`next_refill_rule: "runs_out_less_7"`), or 3 for a supply under 30 days
     (`"runs_out_less_3"`). Absent with `runs_out`, and when the newest
-    prescription with a fill has `refills_left: 0` (a new prescription is
+    fill's prescription has `refills_left: 0` (a new prescription is
     needed).
   - `paid_by_year`: by the calendar year of a fill's `date`, one entry per
     currency: the sum of `paid` and the `fills` it sums. A fill without
@@ -3092,12 +3102,23 @@ records and the pharmacy claims a fill is joined from ("Standing",
   A product change between two fills with `brand` carries `brand: {from,
   to}`.
 - **Private** (`private.json`): a fill or a prescription is a record, judged
-  as any is. A reader leaves a private one out of `fills`, `prescriptions`
-  and a prescription's `fills`, a gap or a change that names one, and uses
+  as any is. A fill is private when its `record` or its `claim` is (a fill
+  only a claim tells of has the claim's id as both). A reader leaves a
+  private one out of `fills`, `prescriptions` and a prescription's `fills`,
+  a gap or a change that names one, and uses
   `derived.open` in an answer about the whole household. A medicine whose
   `records` has a private one is private whole, and left out of such an
   answer. A reader of medrec 0.9.18's contract must do this; the views'
   `reader` is 0.9.18.
+- **Where else it shows.** `medrec medicines [--person P] [--json]` prints
+  the same per person (`schema: "medicines"`, `people` of these with
+  `person_name`), private fills included, since it is the household's own
+  terminal. In the MCP records tool, an item of kind `medications` has
+  `fields.derived`, and in a detailed answer `fields.fills` and
+  `fields.changes`. An answer about the whole household has `derived.open`
+  as `derived` (no `gaps`), and leaves out a private fill and a change that
+  names one; an answer about one person has them all. Each of the
+  medicine's records and fills carries the same fields.
 
 ### Private (`private.json`, `medrec-private/v1`, 0.9.1 and later)
 
