@@ -1662,7 +1662,7 @@ impl MedrecTools {
                             ..Default::default()
                         });
                     }
-                    // Card charges the household read (0.9.18 and later):
+                    // Card charges the household read (0.9.20 and later):
                     // what paid a visit, with where and when, never the
                     // card's digits. One of a private visit is left out of
                     // an answer about the whole household.

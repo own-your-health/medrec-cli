@@ -776,7 +776,7 @@ enum BillsCmd {
     },
     /// Drop a marked payment.
     Undo { id: String },
-    /// Card charges as evidence of what was paid at a visit (0.9.18 and
+    /// Card charges as evidence of what was paid at a visit (0.9.20 and
     /// later): read from Huishouden Spending through `hh data spending
     /// transactions`, as the signed-in person, and never written there. A
     /// dry run of counts unless `--write`, which keeps each person's charges

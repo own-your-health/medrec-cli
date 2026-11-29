@@ -41,7 +41,7 @@ pub struct Marks {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clinicians: Vec<crate::clinicians::Opened>,
     /// The card charges `medrec bills cards --write` kept, each of an
-    /// organization the person's events are of (0.9.18 and later). A write
+    /// organization the person's events are of (0.9.20 and later). A write
     /// replaces those of the days it read, except a day Spending cut short
     /// that it does not give again, and keeps those of other days
     /// ([`crate::cards::merged`]).

@@ -1,4 +1,4 @@
-//! Card charges as evidence of what was paid at a visit (0.9.18 and later).
+//! Card charges as evidence of what was paid at a visit (0.9.20 and later).
 //!
 //! `medrec bills cards` reads the household's card transactions from
 //! Huishouden Spending (`hh data spending transactions`, schema

@@ -587,7 +587,7 @@ medrec bills cards --person Robin --since 2026-01-01             # a dry run: co
 medrec bills cards --person Robin --since 2026-01-01 --write     # keep the charges
 ```
 
-`bills cards` (0.9.18 and later) reads the household's card transactions
+`bills cards` (0.9.20 and later) reads the household's card transactions
 from Huishouden Spending, through `hh data spending transactions` as the
 signed-in person, from `--since` (365 days before today when not given) to
 today, and never writes there. It keeps the charges of the shops of each
@@ -621,14 +621,14 @@ it asks in all, shown as `asked_in_all`, from 0.9.16), a bill with no claim
 behind it, a copay paid at the desk that the claims say was not owed, and
 (0.9.15 and later) a source's payment of more than its visit's share, or a
 share a claim shows in a period a subscription already paid for, and
-(0.9.18 and later) a card charge that fits more than one visit or claim, so
+(0.9.20 and later) a card charge that fits more than one visit or claim, so
 it pays none of them. A
 settled bill is not among them, nor one that says it charges for storage or
 is self-pay for want of a claim, since no insurer is billed for those. It
 then lists the shares the claims say are owed that no bill has asked for
 yet, with pharmacy fills marked, since those are usually paid at the
 counter. A source's self-paid subscriptions follow, and `--json` also has
-its `payments` and (0.9.18 and later) the card charges, `cards`. `--limit` bounds the bills; the other lists are shown whole.
+its `payments` and (0.9.20 and later) the card charges, `cards`. `--limit` bounds the bills; the other lists are shown whole.
 `paid` takes a `bill` document's id (`d_…`): a source's bill, and a
 statement it lists, give their payments from the source, so neither takes
 one. `undo` takes a payment id
@@ -1049,7 +1049,7 @@ supported.
 |---|---|
 | `medrec_summary` | The household's people. With `person`: their current medicines (and those on hold or ended by their date), conditions and allergies, immunizations, the latest result of each test with the lab's range and flag, recent visits, and bills with an amount due |
 | `medrec_search` | Documents, records, imaging studies and notes holding every word of a query; a query naming lab tests (`blood tests`, `labs`) also finds every lab result, report and lab claim |
-| `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills` (statements, and from 0.9.15 a source's own bills, kind `bill` with `fields.papers` its statements' ids, and from 0.9.18 each card charge `bills cards --write` kept, kind `payment` with its `c_` id, titled `Card charge <amount> <currency>`, `source` the shop and `detail` what it paid; never the card's digits, and in an answer about the whole household not a private one), `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due); `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended), and conditions, allergies and medicines say what each source says of them ("What is current") |
+| `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills` (statements, and from 0.9.15 a source's own bills, kind `bill` with `fields.papers` its statements' ids, and from 0.9.20 each card charge `bills cards --write` kept, kind `payment` with its `c_` id, titled `Card charge <amount> <currency>`, `source` the shop and `detail` what it paid; never the card's digits, and in an answer about the whole household not a private one), `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due); `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended), and conditions, allergies and medicines say what each source says of them ("What is current") |
 | `medrec_document` | A filed document's extracted text, in parts of up to 16,000 characters, with page breaks marked, and its `labeled` lines, a line each and at most 20: a bill's amount due, and (0.9.12 and later) the follow-ups and drugs its labeled lines give, a drug "from a paper" |
 
 Private items (above) are left out of an answer about the whole household,
@@ -1114,7 +1114,7 @@ What the server does and does not do:
 - `costs` and `export` (PLAN phase 2), and a per-person summary page in the
   folder.
 - The Huishouden bridge. People carry link fields for it, and medrec writes
-  nothing to Huishouden. Its one read there is `bills cards` (0.9.18 and
+  nothing to Huishouden. Its one read there is `bills cards` (0.9.20 and
   later), of Spending's card transactions.
 
 ## Docs

@@ -160,7 +160,7 @@ Ids are a one-letter kind (`p` person, `g` organization, `s` source, `d` documen
 attempt, `x` refresh request, `h` refreshing machine), `_`, and 20 random base-32
 characters (100 bits). An id names nothing about the person or the record. `links`
 are fields only: medrec reads and writes nothing through them. Its one read of
-Huishouden is `medrec bills cards` (0.9.18 and later), which reads Spending's card
+Huishouden is `medrec bills cards` (0.9.20 and later), which reads Spending's card
 transactions as the signed-in person and writes nothing there (`marks.json`, `cards`).
 
 ## index.json (`medrec-index/v1`)
@@ -1227,7 +1227,7 @@ What the household marked on a person's records that the rules do not
 decide: the bills they marked paid (`bills.json`, below), the items they
 marked private or not (`private.json`, below), what they said of the
 providers the items print (`providers.json`, below), and the clinicians they
-said are of no private area (`private.json`, below), and (0.9.18 and later)
+said are of no private area (`private.json`, below), and (0.9.20 and later)
 the card charges kept as evidence of what was paid (`cards`). It is a file of its own
 so that a medrec before 0.9.1, which rewrites `overrides.json` with only the
 fields it knows, never drops a mark. It is absent until the first mark.
@@ -1263,7 +1263,7 @@ fields it knows, never drops a mark. It is absent until the first mark.
 - `payments_undone` (`[{request, at}]`, 0.9.7 and later, absent when empty) is
   the requests whose payments were taken back, for 90 days. A request in it
   that is served again records no payment; a new request does.
-- `cards` (0.9.18 and later, absent when empty) is the card charges
+- `cards` (0.9.20 and later, absent when empty) is the card charges
   `medrec bills cards --write` last read from Huishouden Spending, each
   `{transaction, merchant, date, amount: {amount, currency}, card_last4,
   pending}`. `transaction` is Spending's id, `merchant` the shop as Spending
@@ -1320,7 +1320,7 @@ fields it knows, never drops a mark. It is absent until the first mark.
 - `by` and `request` are as in `overrides.json`: who asked and the request
   it came from, `null` from a terminal, neither trusted.
 - medrec writes it (`medrec bills paid|undo`, `medrec bills cards --write`
-  (0.9.18 and later), `medrec private
+  (0.9.20 and later), `medrec private
   mark|unmark|reset` (with `--clinician` too), `medrec labels set|same|different|wrong|undo`, and paid,
   unpaid, private and provider requests in `_requests/`, below). Readers read it only
   to judge the freshness of the views made from it (views, below).
@@ -2550,7 +2550,7 @@ shares the claims say are owed that nothing has asked for or paid yet.
 Every person has a `bills.json`, with an empty `bills` and empty lists
 when they have no bills. It is made from the person's documents, their
 `bill` and `payment` records (0.9.15 and later), their `events.json` and the
-`payments` and (0.9.18 and later) `cards` in their `marks.json`.
+`payments` and (0.9.20 and later) `cards` in their `marks.json`.
 
 ```json
 {"schema": "medrec-bills/v1", "person": "p_…",
@@ -2647,7 +2647,7 @@ when they have no bills. It is made from the person's documents, their
     claims' share, with `payment` and, of one claim, `claim`.
   - `subscription_and_share` (0.9.15 and later): a claim with a share in a
     period a subscription paid for, with `payment` and `claim`.
-  - `card_conflict` (0.9.18 and later): a card charge that fits more than one
+  - `card_conflict` (0.9.20 and later): a card charge that fits more than one
     visit, or more than one claim of a visit, with `card` and `events` (each
     visit once); it pays none of them. One whose shop and day fit another
     person's visits too (0.9.20 and later) has `other_person: true` and no
@@ -2744,7 +2744,7 @@ when they have no bills. It is made from the person's documents, their
   `refund` is `true` on a refund of no payment there. `self_paid` is `true`
   on one in the next list.
 
-- **`cards`** (0.9.18 and later), the card charges of `marks.json` `cards`,
+- **`cards`** (0.9.20 and later), the card charges of `marks.json` `cards`,
   in order of date, each with `card` (its id, `c_` and 20 base32 characters
   of the SHA-256 of the person's id and the transaction's),
   `provider` (the shop), `on`, `amount`, `currency`, `events` (the events of
@@ -2793,11 +2793,11 @@ when they have no bills. It is made from the person's documents, their
   share of the claims it is compared with meets none of them: what it paid
   is paid toward them. Their `not_billed` row's `you_owe` is the rest, with
   `paid_total`, what was paid toward them, and `paid_from`, where: `{from:
-  "receipt", document}`, `{from: "payment", record}` or (0.9.18 and later)
+  "receipt", document}`, `{from: "payment", record}` or (0.9.20 and later)
   `{from: "card", card}`. A row with nothing
   left is not listed.
 - **What is private** (0.9.15 and later). A source's bill and a payment are
-  items of `private.json` by their record id, and (0.9.18 and later) a
+  items of `private.json` by their record id, and (0.9.20 and later) a
   card charge by its `card` id: private with any event its row names in
   `events`, and with the payment record it is `same_as`. Where a reader leaves a
   private item out, it leaves out the `bills` row of a private bill, the
@@ -3245,12 +3245,12 @@ nothing is private.
   mark on an event id the person no longer has that shares a member with
   it (`marks.json`, above). A mark naming a record or document the person
   no longer has, or an event none of whose members remain, is skipped.
-- **`cards`** (0.9.18 and later) has the card charges of `bills.json`
+- **`cards`** (0.9.20 and later) has the card charges of `bills.json`
   `cards` that are private, by their `c_` id, `from: "record"`: a charge is
   private with any event its row names in `events` (the visits of its shop
   in its window) and with the payment record it is `same_as`. A reader
   leaves one out of answers about the whole household as it does any
-  private item. Views before 0.9.18 have no `cards` map, and no charges.
+  private item. Views before 0.9.20 have no `cards` map, and no charges.
 - **`studies`** (0.9.5 and later) has the studies whose report makes them
   private. **`unreported_studies`** has the ids of those with no `report`, or
   one the person does not have. No report judges them, so a reader leaves
@@ -3395,7 +3395,7 @@ readers ship with medrec:
     and later) is an item of kind `bill` with its record id, `detail`
     `bill` and `, cancelled`, `, paid` or `, <amount> <currency> left`, and
     `fields.papers`, the statements it lists. Each card charge `bills cards
-    --write` kept (0.9.18 and later) is an item of kind `payment` with its
+    --write` kept (0.9.20 and later) is an item of kind `payment` with its
     `c_` id, titled `Card charge <amount> <currency>`, `source` the shop,
     `date` its day, and `detail` what it paid: `card charge, paid a visit
     (e_…)`, `paid one claim of a visit`, `payment pending at a visit`, `fits

@@ -254,7 +254,7 @@ pub fn build(
 }
 
 /// [`build`], with the card charges the household read (`marks.json`
-/// `cards`, 0.9.18 and later), which pay the visits they equal.
+/// `cards`, 0.9.20 and later), which pay the visits they equal.
 pub fn build_with_cards(
     p: &Person,
     idx: &PersonIndex,
@@ -946,7 +946,7 @@ struct FromRecords {
     bills: Vec<(String, Value)>,
     payments: Vec<Value>,
     self_paid: Vec<Value>,
-    /// The card charges (0.9.18 and later), apart from `payments`, whose
+    /// The card charges (0.9.20 and later), apart from `payments`, whose
     /// rows are records.
     cards: Vec<Value>,
 }
@@ -1280,7 +1280,7 @@ fn from_records(
         out_payments.push(row);
     }
 
-    // Card charges (0.9.18 and later): after the source's own payments, which
+    // Card charges (0.9.20 and later): after the source's own payments, which
     // come first, so a claim one of them met is paid already.
     let met_by_records: BTreeSet<String> = met.difference(&met_before).cloned().collect();
     let mut card_taken: BTreeSet<String> = BTreeSet::new();
