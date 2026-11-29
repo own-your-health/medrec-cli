@@ -802,8 +802,11 @@ enum BillsCmd {
         /// `--household` it then cannot take).
         #[arg(long, value_name = "FILE", conflicts_with = "household")]
         transactions: Option<PathBuf>,
-        /// Keep the charges in each person's marks.json. With `--person`, it
-        /// may also update `other_person` on other people's kept charges.
+        /// Keep the charges in each person's marks.json. With `--person`,
+        /// other people's marks.json may change too: shared charges are
+        /// judged again, a refund takes away their kept copy of the charge,
+        /// and the refunds are remembered. The answer lists them under
+        /// `others`.
         #[arg(long)]
         write: bool,
     },
@@ -1924,6 +1927,23 @@ fn bills_cards(
         };
         kept_of.insert(p.id.clone(), kept);
     }
+    let mut refunds_of: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut refunded_of: std::collections::BTreeMap<String, usize> = Default::default();
+    // A charge the read cancelled goes from everyone who kept it, asked for
+    // or not.
+    for (refund, c) in &spent {
+        for (pid, cs) in kept_of.iter_mut() {
+            let before = cs.len();
+            cs.retain(|k| k.transaction != c.transaction);
+            if cs.len() < before {
+                refunds_of
+                    .entry(pid.clone())
+                    .or_default()
+                    .push(refund.clone());
+                *refunded_of.entry(pid.clone()).or_default() += 1;
+            }
+        }
+    }
     // A refund read now of a charge kept from days not read takes it away
     // from everyone who keeps it.
     let mut pool: Vec<cards::Charge> = Vec::new();
@@ -1936,8 +1956,6 @@ fn bills_cards(
     }
     pool.sort_by(|a, b| a.date.cmp(&b.date).then(a.transaction.cmp(&b.transaction)));
     let taken = cards::refund_kept(&mut pool, &lone_refunds, &applied);
-    let mut refunds_of: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    let mut refunded_of: std::collections::BTreeMap<String, usize> = Default::default();
     for (refund, tx) in &taken {
         applied.insert(refund.clone());
         for (pid, cs) in kept_of.iter_mut() {
@@ -1962,11 +1980,12 @@ fn bills_cards(
                 .into_iter()
                 .flatten()
                 .any(|ev| cards::of_org(ev, &c.merchant));
-            if shop_of_theirs && !all_marks[&p.id].cards_refunds.contains(refund) {
-                refunds_of
-                    .entry(p.id.clone())
-                    .or_default()
-                    .push(refund.clone());
+            let have = refunds_of.entry(p.id.clone()).or_default();
+            if shop_of_theirs
+                && !all_marks[&p.id].cards_refunds.contains(refund)
+                && !have.contains(refund)
+            {
+                have.push(refund.clone());
             }
         }
     }
@@ -2043,8 +2062,9 @@ fn bills_cards(
             row["refunded_kept"] = refunded_of.get(&p.id).copied().unwrap_or(0).into();
             row["written"] = (write && differs).into();
             people.push(row);
-        } else if differs {
-            // Another person's kept charges this read judges again.
+        } else if marks.cards != kept {
+            // Another person's kept charges this read changes: judged again
+            // as shared, or taken away by a refund.
             others.push(serde_json::json!({
                 "person": p.id, "person_name": p.name, "changed": to_value(&change),
                 "refunded_kept": refunded_of.get(&p.id).copied().unwrap_or(0),
@@ -2096,11 +2116,15 @@ fn bills_cards(
         }
         for p in v["others"].as_array().into_iter().flatten() {
             println!(
-                "{}, not asked for: shared charges judged again; {} gained, {} lost, {} moved{}",
+                "{}, not asked for: kept card charges change; {} gained, {} lost, {} moved{}{}",
                 medrec::printable(p["person_name"].as_str().unwrap_or("")),
                 p["changed"]["gained"],
                 p["changed"]["lost"],
                 p["changed"]["moved"],
+                match p["refunded_kept"].as_u64().unwrap_or(0) {
+                    0 => String::new(),
+                    n => format!("; {n} taken away by a refund"),
+                },
                 if p["written"] == true {
                     "; written"
                 } else {

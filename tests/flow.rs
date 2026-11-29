@@ -5192,19 +5192,45 @@ fn a_charge_two_people_fit_pays_neither() {
         "last4": "0000", "source": "statement", "pending": false, "category": "Medical",
         "counted": true, "url": "https://example.invalid"}]);
     std::fs::write(&empty_file, back.to_string()).unwrap();
-    let undone = write("2026-03-21", &empty_file, false);
-    let total: u64 = undone["people"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["refunded_kept"].as_u64().unwrap())
-        .sum();
-    assert_eq!(total, 2, "{undone}");
-    assert!(
-        marks()["cards"].as_array().is_none_or(Vec::is_empty),
-        "{}",
-        marks()
+    // Asked for Robin alone: Alex's copy goes too, and the answer says so,
+    // in a dry run first.
+    let dry = e.ok(&[
+        "bills",
+        "cards",
+        "--since",
+        "2026-03-21",
+        "--transactions",
+        empty_file.to_str().unwrap(),
+        "--person",
+        "Robin",
+    ]);
+    let alex = &dry["others"][0];
+    assert_eq!(
+        (
+            &alex["person_name"],
+            &alex["refunded_kept"],
+            &alex["written"]
+        ),
+        (&"Alex Testperson".into(), &1.into(), &false.into()),
+        "{dry}"
     );
+    let undone = write("2026-03-21", &empty_file, true);
+    assert_eq!(undone["people"][0]["refunded_kept"], 1, "{undone}");
+    let alex = &undone["others"][0];
+    assert_eq!(
+        (
+            &alex["person_name"],
+            &alex["refunded_kept"],
+            &alex["written"]
+        ),
+        (&"Alex Testperson".into(), &1.into(), &true.into()),
+        "{undone}"
+    );
+    let kept_anywhere = std::fs::read_dir(e.records())
+        .unwrap()
+        .filter_map(|d| std::fs::read_to_string(d.unwrap().path().join("marks.json")).ok())
+        .any(|t| t.contains("\"tx-visit\""));
+    assert!(!kept_anywhere, "a copy of the refunded charge is kept");
     let _ = std::fs::remove_dir_all(&e.root);
 }
 

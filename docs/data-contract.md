@@ -1289,21 +1289,23 @@ fields it knows, never drops a mark. It is absent until the first mark.
   keeps those of other days, and of a day Spending said it cut short
   (`day_cut`) that the read does not give again. `cards_read` is `{at, from,
   to}`: the time and days of the last read for this person that changed
-  what is kept; a change of `other_person` made while writing for others
-  leaves it. A later
-  `--write` that finds the same charges leaves both as they are.
+  what is kept. A write for others leaves it, whether it changes
+  `other_person` or a refund takes one of the person's kept charges away.
+  A later `--write` that finds the same charges leaves both as they are.
   A refund the read gives of no charge it read (0.9.20 and later) takes
   away a kept one of days before it: the latest of the same shop, amount
   and currency on or before the refund's day, a settled one before an
   alert. `cards_refunds` (absent when empty) is the Spending ids of the
-  refunds a write applied so, and of those that cancelled one of the
-  person's charges in a read, for anyone in the household, so that none
-  takes away a second charge. A refund takes the charge away from every
-  person who keeps it. The answer counts, per person, the kept charges a
+  refunds a write applied so, and of those that cancelled, in a read, a
+  charge of a shop of the person's visits or one the person kept, for anyone in the household, so that none
+  takes away a second charge. A refund, read with its charge or alone,
+  takes the charge away from every person who keeps it. The answer counts, per person, the kept charges a
   refund took away in `refunded_kept`. A `--write` judges `other_person`
   again for every person's kept charges, selected or not, and the answer
   lists in `others` each person not asked for whose kept charges it
-  changes, with `changed` and `written`; a dry run lists them too.
+  changes, with `person_name`, `changed`, `refunded_kept` and `written`; a
+  dry run lists them too. A person whose `cards_refunds` alone gains an id
+  is saved and not listed.
   A `--transactions` file replaces only the days its pages cover (each
   page's `from` to `to`, less the days its `next` names unless another
   page covers them, within `--since` to today; a `next` that is not a
