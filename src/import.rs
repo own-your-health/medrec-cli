@@ -83,6 +83,7 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "cerner",
     "artemis",
     "cordblood",
+    "walgreens",
 ];
 const INFO_TIMEOUT: Duration = Duration::from_secs(10);
 
