@@ -3371,7 +3371,8 @@ profile. Its standard output is NDJSON:
    `extension` (`…/fhir/ccda-section`) names the section's code, and nothing
    of the document's own, so a later rendering files nothing new. An entry's
    id ignores the document's layout: its spaces, how its narrative is
-   numbered, and the order of attributes. It keeps the words an original
+   numbered, how it escapes a character, and the order of attributes. A
+   document not in UTF-8 is read byte by byte as ISO-8859-1. It keeps the words an original
    text points at, and a result's time where that is its panel's. A document whose patient
    (`recordTarget`) has a birth date other than the stream's Patient's, to
    the precision both give, is somebody else's and gives no records. It is merged like the

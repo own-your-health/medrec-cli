@@ -74,9 +74,13 @@ impl Node {
         self.children.push(n);
     }
 
+    /// One run of text is one piece, however the document escaped it.
     fn push_text(&mut self, t: &str) {
         self.text.push_str(t);
-        self.order.push(Piece::Text(t.to_string()));
+        match self.order.last_mut() {
+            Some(Piece::Text(run)) => run.push_str(t),
+            _ => self.order.push(Piece::Text(t.to_string())),
+        }
     }
 
     fn has_template(&self, root: &str) -> bool {
@@ -138,6 +142,16 @@ fn element(e: &BytesStart) -> Node {
     }
 }
 
+/// A document's text: UTF-8 as most are, else each byte as the character of
+/// that number, which is ISO-8859-1 and nearly Windows-1252, the encodings
+/// older systems write. A stray byte costs its character, not the document.
+fn as_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.into(),
+        Err(_) => bytes.iter().map(|&b| b as char).collect::<String>().into(),
+    }
+}
+
 /// What a reference in text stands for: a character, or one of XML's own
 /// five entities. Any other entity, one a document declares, stands for
 /// nothing.
@@ -154,12 +168,12 @@ fn reference(r: &BytesRef) -> String {
 /// The root element of `bytes`, when they are well formed XML. No entity a
 /// document declares is read: quick-xml expands only XML's own.
 pub fn parse(bytes: &[u8]) -> Option<Node> {
-    let mut reader = Reader::from_reader(bytes);
-    let mut buf = Vec::new();
+    let text = as_text(bytes);
+    let mut reader = Reader::from_str(&text);
     let mut stack: Vec<Node> = Vec::new();
     let mut count = 0usize;
     loop {
-        let event = reader.read_event_into(&mut buf).ok()?;
+        let event = reader.read_event().ok()?;
         match event {
             Event::Start(e) => {
                 count += 1;
@@ -204,7 +218,6 @@ pub fn parse(bytes: &[u8]) -> Option<Node> {
             Event::Eof => return None,
             _ => {}
         }
-        buf.clear();
     }
 }
 
@@ -1264,6 +1277,10 @@ mod tests {
         let s = s
             .replace(" ID=\"", " ID=\"n-")
             .replace("value=\"#", "value=\"#n-");
+        // Characters escaped another way, in text and in attributes.
+        let s = s
+            .replace("mmol/L", "mmol&#x2F;L")
+            .replace("Example", "Ex&#97;mple");
         let s = s.replace(
             "<code code=\"314076\" codeSystem=\"2.16.840.1.113883.6.88\">",
             "<code codeSystem=\"2.16.840.1.113883.6.88\" code=\"314076\">",
@@ -1296,6 +1313,22 @@ mod tests {
         assert_eq!(
             ids(resources("pat-0001", None, &rendered_again(ALIKE))),
             all
+        );
+    }
+
+    /// A document in another encoding than UTF-8, or with a stray byte, is
+    /// still read.
+    #[test]
+    fn a_document_not_in_utf8_is_read() {
+        let s = std::str::from_utf8(RECORD).unwrap();
+        let s = s.replacen("encoding=\"UTF-8\"", "encoding=\"ISO-8859-1\"", 1);
+        let mut bytes = s.replacen("Example", "Ex\u{1}ample", 1).into_bytes();
+        let at = bytes.iter().position(|&b| b == 1).unwrap();
+        bytes[at] = 0xE9; // é in ISO-8859-1, and no UTF-8
+        assert!(std::str::from_utf8(&bytes).is_err());
+        assert_eq!(
+            resources("pat-0001", None, &bytes).len(),
+            resources("pat-0001", None, RECORD).len()
         );
     }
 
