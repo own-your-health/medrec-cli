@@ -2027,11 +2027,17 @@ say of an item it shows, without changing the layout: `heading` in
 not, or leaves out what it need not; and `from_claim` (0.9.11), of a fill in
 `standing.json` and of a vaccine in `records-immunization-<n>.json` and
 `summary.json`, with which a reader that ignores it shows a payer's claim as
-the pharmacy's fill or as a record of the vaccine.
+the pharmacy's fill or as a record of the vaccine; and (0.9.13)
+`amount_due_from`, of a bill's `statement` in `documents.json` and of a bill
+in `bills.json` and `summary.json`, with which a reader that ignores it shows
+an inferred amount due as one the paper labels, and `conflict` in
+`bills.json`, with which it shows a bill paid another visit's share as that
+visit's.
 `reader` (0.9.11 and later) is the oldest medrec version whose contract a
 reader must follow to read the views: medrec raises it, in the release that
 adds such a field, to that release's version, and its notes say so. It is
-`0.9.11` now (`0.9.10` in 0.9.10's views). It is `MAJOR.MINOR.PATCH`, three decimal integers, compared as
+`0.9.13` now (`0.9.11` in 0.9.11's and 0.9.12's views, `0.9.10` in
+0.9.10's). It is `MAJOR.MINOR.PATCH`, three decimal integers, compared as
 numbers part by part and never as text: `0.9.9` is older than `0.9.10`. Where
 `reader` is absent, a reader takes `medrec` (the version that wrote the views) in
 its place. A reader that follows an older version's contract than that, or that

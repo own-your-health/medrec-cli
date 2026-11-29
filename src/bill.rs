@@ -498,12 +498,9 @@ fn only_amount(text: &str) -> Option<Amount> {
                 continue;
             }
             let lead: String = chars[..start].iter().rev().take(3).collect();
-            let trail: String = chars[end..]
-                .iter()
-                .take(4)
-                .collect::<String>()
-                .to_lowercase();
-            let trail = trail.trim_start();
+            // A credit's marker after it, however far a column pads it.
+            let rest: String = chars[end..].iter().collect::<String>().to_lowercase();
+            let trail = rest.trim_start();
             if lead.contains('-')
                 || lead.contains('(')
                 || after == Some('-')
@@ -665,7 +662,7 @@ mod tests {
         let mut receipt = titled(None);
         receipt.doc_type = Some("receipt".into());
         unread(&receipt, INVOICE);
-        for credit in ["80.00-", "80.00 CR", "80.00CR"] {
+        for credit in ["80.00-", "80.00 CR", "80.00CR", "80.00        CR"] {
             let text = INVOICE.replace("80.00\nTotal", &format!("{credit}\nTotal"));
             unread(&titled(None), &text);
         }
@@ -691,6 +688,14 @@ mod tests {
             assert_eq!(st.amount_due, usd(kept));
             assert_eq!(st.amount_due_from.is_some(), marked, "{kept}");
         }
+    }
+
+    /// A word after the amount that only begins with "cr" is no credit.
+    #[test]
+    fn a_word_after_the_amount_is_no_credit() {
+        let text = INVOICE.replace("80.00\nTotal", "80.00   Crossover visit\nTotal");
+        let st = statement_of(&titled(None), &text).unwrap();
+        assert_eq!(st.amount_due, usd("80.00"));
     }
 
     /// A label's amount due stays the paper's, not inferred.

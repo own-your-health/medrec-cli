@@ -472,8 +472,13 @@ fn table(
             paid_share,
             b.date.as_deref().and_then(day),
         ) {
-            (Some((i, _)), Some("D3"), Some(_), Some(bd))
-                if date_only && !claims_of(evs[*i]).any(|c| equal_share(evs[*i], c)) =>
+            (Some((i, _)), Some("D3"), Some(paid), Some(bd))
+                if date_only
+                    && !claims_of(evs[*i]).any(|c| equal_share(evs[*i], c))
+                    && !(currency_of(evs[*i]) == currency
+                        && s(evs[*i].pointer("/money").unwrap_or(&Value::Null), "you_owe")
+                            .and_then(units)
+                            == Some(paid)) =>
             {
                 let others: Vec<(usize, &Value)> = evs
                     .iter()
@@ -1463,6 +1468,15 @@ mod tests {
             assert_eq!(bill(&v, bill_id).get("conflict"), None, "{why}: {v}");
         };
         no_conflict("D2", &|v| member(v, 1, bill_id)["rule"] = json!("D2"));
+        // Paid the visit's whole share, of two claims none of which is it.
+        no_conflict("the visit's whole share", &|v| {
+            let ev = &mut v["events"]["events"][1];
+            ev["money"]["you_owe"] = json!("60.00");
+            let mut second = ev["members"][0].clone();
+            second["record"] = json!("r_dayonlysecondaaaaaaa");
+            second["you_owe"] = json!("40.00");
+            ev["members"].as_array_mut().unwrap().insert(1, second);
+        });
         no_conflict("a sure D3", &|v| {
             member(v, 1, bill_id)["confidence"] = json!("sure")
         });

@@ -1793,21 +1793,25 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                         _ => format!("{}: {n}", medrec::printable(&p.name)),
                     },
                 ));
+                let whose = |n: String| match selected.len() {
+                    1 => n,
+                    _ => format!("{}: {n}", medrec::printable(&p.name)),
+                };
                 for (id, b) in v["bills"].as_object().into_iter().flatten() {
                     if b["amount_due_from"].is_string() {
-                        notes.push(format!(
+                        notes.push(whose(format!(
                             "bill {id}: its amount due is inferred: the invoice's only amount"
-                        ));
+                        )));
                     }
                     if let (Some(claim), Some(event)) = (
                         b["conflict"]["claim"].as_str(),
                         b["conflict"]["event"].as_str(),
                     ) {
-                        notes.push(format!(
+                        notes.push(whose(format!(
                             "bill {id}: what was paid equals the share of claim {claim}, of event \
                              {event}, not of its own event's; `medrec events together {claim} {id}` \
                              attaches it there"
-                        ));
+                        )));
                     }
                     let mut row = b.clone();
                     row["document"] = id.clone().into();

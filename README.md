@@ -922,9 +922,10 @@ by text similarity.
 
 A bill also keeps what its statement says, where the text labels it: the
 statement date, amount due, due date and account number. An invoice that
-labels no amount due and prints one amount only, with no line that applies
-a payment, credit or adjustment with an amount, owes that amount; medrec
-says it is inferred (0.9.13 and later). A paper statement
+labels no amount due and prints one amount only, not a negative one, owes
+that amount, unless a line with an amount names insurance, an adjustment,
+a payment, a credit or a prior balance; medrec says it is inferred (0.9.13
+and later). A paper statement
 you file and the same statement a billing CLI exports later are one
 statement (the same statement date, and the same account number or amount
 due), so the later one points at the first (`same_statement_as`). A
