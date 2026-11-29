@@ -142,14 +142,20 @@ fn element(e: &BytesStart) -> Node {
     }
 }
 
-/// A document's text: UTF-8 as most are, else each byte as the character of
-/// that number, which is ISO-8859-1 and nearly Windows-1252, the encodings
-/// older systems write. A stray byte costs its character, not the document.
+/// A document's text: UTF-8 as most are, and each byte that is not UTF-8 as
+/// the character of that number, which is ISO-8859-1 and nearly
+/// Windows-1252, the encodings older systems write. A stray byte costs only
+/// its own character, not the document's others.
 fn as_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => s.into(),
-        Err(_) => bytes.iter().map(|&b| b as char).collect::<String>().into(),
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.into();
     }
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.extend(chunk.invalid().iter().map(|&b| b as char));
+    }
+    out.into()
 }
 
 /// What a reference in text stands for: a character, or one of XML's own
@@ -1330,6 +1336,10 @@ mod tests {
             resources("pat-0001", None, &bytes).len(),
             resources("pat-0001", None, RECORD).len()
         );
+        assert_eq!(as_text(&bytes).matches("Exéample").count(), 1);
+        // Beside a stray byte, a character in UTF-8 stays itself.
+        let mixed = [b"5 \xC2\xB5g".as_slice(), b" \xFF ", "°C".as_bytes()].concat();
+        assert_eq!(as_text(&mixed), "5 µg ÿ °C");
     }
 
     /// XML's own entities and character references are read; an entity a
