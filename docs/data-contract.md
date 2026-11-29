@@ -2739,7 +2739,9 @@ when they have no bills. It is made from the person's documents, their
   `{source: "card", transaction, merchant, date, amount, currency,
   card_last4}`. After the source's own payments, a charge:
   - is `same_as` a source's `payment` record of a shop of its organization,
-    of the same amount, within 3 days, and pays nothing more;
+    of the same amount, within 3 days, that is not refunded (no `refund_of`
+    names it), not negative, and not already another charge's `same_as`,
+    and then pays nothing more;
   - else pays the one visit whose share it equals: an event of its shop's
     organization (its `place`, or a claim's `provider`), from its first day
     to 30 days after its last, whose claims of that organization (else all

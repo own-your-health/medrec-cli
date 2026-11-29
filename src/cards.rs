@@ -328,8 +328,9 @@ pub fn of_org(ev: &Value, merchant: &str) -> bool {
 
 /// Read Spending from `since` to `until` through `hh`, as the signed-in
 /// person: [`READ_DAYS`] at a time, each range's pages followed to the end,
-/// each call bounded by `timeout`. `hh`'s own output stays out: only its
-/// exit code is said.
+/// each call bounded by `timeout`. `hh`'s own output stays out: of a
+/// failure, only its exit code and its JSON `error` code are read
+/// ([`hh_exit`]).
 pub fn read_spending(
     since: &str,
     until: &str,
@@ -346,7 +347,9 @@ pub fn read_spending(
             "--since is after the day it reads to".into(),
         ));
     }
-    let program = std::env::var(TEST_HH).unwrap_or_else(|_| HH.into());
+    // A stand-in only in a debug build: a stray variable cannot point a
+    // shipped binary at another program.
+    let program = crate::store::test_hook(TEST_HH).unwrap_or_else(|| HH.into());
     let bad = |m: &str| CliError::Upstream(format!("hh data spending transactions: {m}"));
     let mut pages = Vec::new();
     let mut start = from;
@@ -474,7 +477,7 @@ pub struct Matched {
     pub partial: usize,
     /// Matched, but known only from a card alert: not paid until settled.
     pub pending: usize,
-    /// Fit two or more visits, and pay neither.
+    /// Fit more than one visit or claim, and pay none of them.
     pub conflict: usize,
     /// The same payment as one the source gives.
     pub same_as_payment: usize,
@@ -709,6 +712,46 @@ mod tests {
         ]));
         assert!(kept.is_empty(), "{kept:?}");
         assert!(parse(&json!({"ok": false})).is_err());
+    }
+
+    /// A write keeps what it read, and of what was kept before: a charge
+    /// outside the days read, and one on a day Spending cut short that the
+    /// read does not give again. One given again is there once; one of an
+    /// uncut day read and not given is gone.
+    #[test]
+    fn a_write_replaces_the_days_it_read_but_a_cut_day() {
+        let c = |id: &str, day: &str| Charge {
+            transaction: id.into(),
+            merchant: "Example Valley Clinic".into(),
+            date: day.into(),
+            amount: Amount {
+                amount: "1.00".into(),
+                currency: "USD".into(),
+            },
+            card_last4: None,
+            pending: false,
+        };
+        let before = [
+            c("kept-cut", "2024-05-10"),
+            c("again-cut", "2024-05-10"),
+            c("dropped", "2024-05-12"),
+            c("before-range", "2024-04-30"),
+            c("after-range", "2024-06-01"),
+        ];
+        let read = vec![c("again-cut", "2024-05-10"), c("new", "2024-05-15")];
+        let cut = BTreeSet::from(["2024-05-10".to_string()]);
+        let out = merged(&before, read, "2024-05-01", "2024-05-31", &cut);
+        let ids: Vec<&str> = out.iter().map(|c| c.transaction.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "before-range",
+                "again-cut",
+                "kept-cut",
+                "new",
+                "after-range"
+            ]
+        );
     }
 
     /// The charges kept for a person: of an organization one of their events

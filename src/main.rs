@@ -791,8 +791,9 @@ enum BillsCmd {
         /// Spending's household, when the signed-in person has more than one.
         #[arg(long)]
         household: Option<String>,
-        /// A Spending read saved as a file, in place of running `hh`.
-        #[arg(long, value_name = "FILE")]
+        /// A Spending read saved as a file, in place of running `hh` (whose
+        /// `--household` it then cannot take).
+        #[arg(long, value_name = "FILE", conflicts_with = "household")]
         transactions: Option<PathBuf>,
         /// Keep the charges in each person's marks.json.
         #[arg(long)]

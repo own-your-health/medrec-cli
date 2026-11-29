@@ -593,8 +593,8 @@ signed-in person, from `--since` (365 days before today when not given) to
 today, and never writes there. It keeps the charges of the shops of each
 person's visits and counts what the bills would make of them: a charge pays
 the one visit of its shop whose share it equals, from the visit's day to 30
-days after, else the one claim it equals. Two visits it fits are a conflict
-and it pays neither. A charge known only from a card alert is pending and
+days after, else the one claim it equals. A charge that fits more than one
+visit or claim is a conflict and pays none of them. A charge known only from a card alert is pending and
 pays nothing until a statement confirms it, and a refund cancels the charge
 it refunds. A source's own payment of the same amount comes first. It is a
 dry run of counts unless `--write`, which keeps each person's charges in
@@ -603,9 +603,10 @@ other days stay. `hh`'s output is never shown. When it fails, medrec reads only
 its `error` code and says it as its own exit: 3 for no sign-in (`hh login`)
 or a role Spending refuses, 4 for no such household (or none at all) or
 nothing by that name, 2 for an `hh` without the command, a household name
-two share, a name more than one matches, or days hh refuses,
-and 5 for Spending not answering or any other refusal or failure; each call has the
-import timeout (`import_timeout_secs`). `--transactions FILE` reads a saved
+two share, a name more than one matches, or days hh refuses, 5 for
+Spending not answering, any other refusal of hh's, no answer within the
+import timeout (`import_timeout_secs`), or an answer that does not read, and
+1 when hh cannot be run or ends any other way. `--transactions FILE` reads a saved
 answer of Spending's in place of `hh`. `bills list` shows each charge and
 what it paid.
 

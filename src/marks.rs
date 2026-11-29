@@ -40,12 +40,15 @@ pub struct Marks {
     /// Clinicians they said are of no private area (0.9.10 and later).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clinicians: Vec<crate::clinicians::Opened>,
-    /// The card charges `medrec bills cards --write` read last, each of an
-    /// organization the person's events are of (0.9.18 and later). Each
-    /// write replaces them.
+    /// The card charges `medrec bills cards --write` kept, each of an
+    /// organization the person's events are of (0.9.18 and later). A write
+    /// replaces those of the days it read, except a day Spending cut short
+    /// that it does not give again, and keeps those of other days
+    /// ([`crate::cards::merged`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cards: Vec<crate::cards::Charge>,
-    /// When they were read, and the days read.
+    /// When the last write read Spending, and the first and last days it
+    /// read (`YYYY-MM-DD`): of that write only, not of every charge kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cards_read: Option<crate::cards::ReadAt>,
     /// What a later medrec writes here, kept as it is.

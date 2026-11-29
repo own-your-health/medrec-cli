@@ -1697,7 +1697,8 @@ impl MedrecTools {
                         };
                         let merchant = c["provider"].as_str().map(str::to_string);
                         let title = format!("Card charge {amount} {currency}");
-                        if !named(&title) {
+                        // By the shop as well: a charge is asked for by where.
+                        if !named(&title) && !merchant.as_deref().is_some_and(&named) {
                             continue;
                         }
                         items.push(Item {
