@@ -2022,7 +2022,8 @@ removes and no reader reads. It never writes over a later
   stored names are uploaded. An unchanged view keeps its name and is not
   written again. A person whose views lack one every person has
   (`summary.json`, `tests.json`, `documents.json`, `events.json`,
-  `bills.json`, `private.json`, `standing.json`, `search-parts.json`) gets them
+  `bills.json`, `private.json`, `standing.json`, `search-parts.json`, and
+  from 0.9.18 `medicines.json`) gets them
   made again: a medrec that did not record its build, or did not know it, wrote
   them before that view existed.
 - **`views.json` last.** It records the MD5 of every view, so a reader
@@ -2136,11 +2137,14 @@ that leaves a private member out and ignores them still names it, and
 may show or count without their rules; and (0.9.15) a source's bills in
 `bills.json`, keyed by record id, which a reader that joins every bill to
 `documents.json` cannot find, with `paid_total` on a `not_billed` row, without
-which it would show a part paid as not paid at all.
+which it would show a part paid as not paid at all; and (0.9.18)
+`medicines.json`, whose private fills and prescriptions a reader leaves out
+one by one, with `derived.open`, each prescription's `open` and a
+medicine's `private` for an answer about the whole household.
 `reader` (0.9.11 and later) is the oldest medrec version whose contract a
 reader must follow to read the views: medrec raises it, in the release that
 adds such a field, to that release's version, and its notes say so. It is
-`0.9.15` now (`0.9.14` in 0.9.14's views, `0.9.13` in 0.9.13's, `0.9.11` in 0.9.11's and
+`0.9.18` now (`0.9.15` in 0.9.15's, 0.9.16's and 0.9.17's views, `0.9.14` in 0.9.14's, `0.9.13` in 0.9.13's, `0.9.11` in 0.9.11's and
 0.9.12's, `0.9.10` in 0.9.10's). It is `MAJOR.MINOR.PATCH`, three decimal integers, compared as
 numbers part by part and never as text: `0.9.9` is older than `0.9.10`. Where
 `reader` is absent, a reader takes `medrec` (the version that wrote the views) in
@@ -3034,6 +3038,9 @@ records and the pharmacy claims a fill is joined from ("Standing",
   `display`. `records` are the line's records that are no fill. A brand and
   its generic of different RxNorm codes are two lines: medrec keeps no
   RxNorm table to join them. A line with only fills is listed too.
+  `private: true` when the medicine is private whole: one of its `records`
+  is private, or it has no `records` and every fill is private. A reader
+  leaves such a medicine out of an answer about the whole household.
 - **`prescriptions`**, newest first: each MedicationRequest of the line, and
   each MedicationRequest a fill contains (`authorizingPrescription` naming a
   `#…`) as one with the fill's `record`. `prescriber` and `dosage` as the
@@ -3045,22 +3052,32 @@ records and the pharmacy claims a fill is joined from ("Standing",
     `used_by: "drug_prescriber_period"`: the same line, the same prescriber
     by the name rule, dated within `valid` (or within a year of the
     request's date when it has none), the newest such request on or before
-    the fill. Each fill counts toward one prescription at most.
+    the fill. Each fill counts toward one prescription at most. A request's
+    id is one server's: a fill names a request of its own source only (the
+    same CLI, organization and FHIR base), and an absolute reference only
+    under that base.
   - `refills_used`: its fills less the first, never below 0.
     `refills_left`: `refills_allowed` less `refills_used`, never below 0;
     absent without `refills_allowed`. Whether a prescription can still be
     filled is `valid.end` against the day the reader shows it: the view says
     no day's word.
+  - `open`, when one of its fills is private: `fills`, `refills_used` and
+    `refills_left` without them. A reader shows these in an answer about
+    the whole household, so the counts tell of no fill it leaves out.
 - **`fills`**, oldest first: each dispense of the line (`source: dispense`),
   and each fill a pharmacy claim tells of that no dispense of the same day
   stands for (`from_claim: true`, `record` and `claim` the claim's id). A
-  cancelled, declined or entered-in-error dispense is no fill, nor is a
+  claim joins one line only: the first, in `line` order, with a dispense of
+  its day, else the first it matches, so its money and supply count once;
+  and one dispense of its day, in order of their records. A fill with no
+  whole day (`YYYY-MM-DD`) is left out. A cancelled, declined or entered-in-error dispense is no fill, nor is a
   claim reversed, or denied with none of it paid ("Standing", `filled`).
   - `date`: `whenHandedOver`, else `whenPrepared`; a claim's service day.
   - `pharmacy` (the first `performer` that is no person, else `location`),
     `product` (the dispensed `medicationCodeableConcept.text`, else the
-    record's `display`), `ndc`, `quantity`, `days_supply`: as given, each
-    absent when not.
+    record's `display`), `ndc` (eleven digits for a hyphenated code, as
+    `fills` reads one; ten as given), `quantity`, and `days_supply` (1 to
+    3650; another is none), each absent when not given.
   - `refill`: `true` or `false` from the dispense's `type` (v3
     ActPharmacySupplyType: `RF` and the refill codes `true`, `FF` and the
     first-fill codes `false`), else from a claim's CARIN `refillnum` (0 is a
@@ -3091,33 +3108,49 @@ records and the pharmacy claims a fill is joined from ("Standing",
     `paid` is not counted. Absent when no fill has `paid`.
   - `gaps`: between two fills in order, the days from the first's runs-out
     (its `date` plus `days_supply`) to the second's `date`, listed when over 7.
-  - `open`: `runs_out`, `next_refill` and `paid_by_year` worked out without
-    the fills that are private (`private.json`). A reader uses it in an
-    answer about the whole household; it equals the rest when no fill is.
+  - `open`: `runs_out`, `next_refill`, `next_refill_rule`, `paid_by_year`,
+    `gaps` and `changes` worked out without the private fills, and without
+    the private prescriptions in whether refills are left; and `name`, the
+    newest open record's `display`, when it differs from `name`. A reader
+    uses these in an answer about the whole household; they equal the rest
+    when nothing is private.
 - **`changes`**: between two fills in order, `what: "product"` when the
   `product` text, or the NDC's first nine digits (labeler and product),
   changes, with `from` and `to` the two products; and `what: "dose"` when the
   strength the products print (a number with mg, mcg, g, mL, unit or %)
-  changes, with `from` and `to` the two strengths. Each names its two fills.
+  changes, with `from` and `to` the two strengths (a thousands separator
+  dropped). Labelers are compared only between two eleven-digit NDCs. Each
+  names its two fills.
   A product change between two fills with `brand` carries `brand: {from,
   to}`.
 - **Private** (`private.json`): a fill or a prescription is a record, judged
   as any is. A fill is private when its `record` or its `claim` is (a fill
   only a claim tells of has the claim's id as both). A reader leaves a
   private one out of `fills`, `prescriptions` and a prescription's `fills`,
-  a gap or a change that names one, and uses
-  `derived.open` in an answer about the whole household. A medicine whose
+  a fill's `prescription` that names a private one, and a gap or a change
+  that names one. It uses `derived.open` and each prescription's `open` in
+  an answer about the whole household. A medicine whose
   `records` has a private one is private whole, and left out of such an
   answer. A reader of medrec 0.9.18's contract must do this; the views'
   `reader` is 0.9.18.
-- **Where else it shows.** `medrec medicines [--person P] [--json]` prints
-  the same per person (`schema: "medicines"`, `people` of these with
-  `person_name`), private fills included, since it is the household's own
-  terminal. In the MCP records tool, an item of kind `medications` has
+- **Upgrading.** The fields a fill and a request give (`product`,
+  `refill`, `refills_allowed`, `valid`, `identifiers`, `prescription_ref`,
+  `prescription`, `paid`, `plan_paid`, `plan`) are read when a resource is
+  filed. Records filed before 0.9.18 have them after `medrec reindex`,
+  which reads each record again from its raw file; until then the view
+  lacks refills left, periods, contained prescriptions and payments a
+  dispense gives.
+- **Where else it shows.** `medrec medicines [--person P] [--json]` gives
+  the same per person (`--json`: `schema: "medicines/v1"`, `people` of
+  these with `person_name`), private fills included, since it is the
+  household's own terminal. Its text shows each medicine's numbers,
+  prescriptions, fills, gaps and changes, and the paid total of the current
+  year; `--json` has every year. In the MCP records tool, an item of kind `medications` has
   `fields.derived`, and in a detailed answer `fields.fills` and
   `fields.changes`. An answer about the whole household has `derived.open`
-  as `derived` (no `gaps`), and leaves out a private fill and a change that
-  names one; an answer about one person has them all. Each of the
+  as `derived` and its `changes` as `fields.changes`, leaves out a private
+  fill and a fill's `prescription` that is private, and says nothing of a
+  medicine that is private whole; an answer about one person has them all. Each of the
   medicine's records and fills carries the same fields.
 
 ### Private (`private.json`, `medrec-private/v1`, 0.9.1 and later)

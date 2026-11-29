@@ -23,6 +23,8 @@ pub const SCHEMA: &str = "medrec-medicines/v1";
 const GAP_DAYS: i64 = 7;
 /// A prescription with no validity period counts fills this long after it.
 const UNDATED_VALID_DAYS: i64 = 365;
+/// The days' supply a fill may say; another is none.
+const SUPPLY_DAYS: std::ops::RangeInclusive<i64> = 1..=3650;
 
 /// A fill, as the view lists it, with what its numbers are worked from.
 struct Fill<'a> {
@@ -40,6 +42,8 @@ struct Fill<'a> {
     /// one it contains.
     names: Option<String>,
     contained: Option<&'a Map<String, Value>>,
+    /// The source it came from ([`source_of`]).
+    source: Option<String>,
 }
 
 struct Prescription<'a> {
@@ -53,6 +57,25 @@ struct Prescription<'a> {
     identifiers: Vec<String>,
     fills: Vec<&'a str>,
     used_by: Option<&'static str>,
+    source: Option<String>,
+    /// A request a fill contains: its record is the fill's.
+    contained: bool,
+}
+
+/// A record's source: its CLI, organization and FHIR base.
+fn source_of(r: &Record) -> Option<String> {
+    let s = &r.provenance.first()?.source;
+    Some(format!(
+        "{}|{}|{}",
+        s.cli.as_deref().unwrap_or(""),
+        s.organization_id.as_deref().unwrap_or(""),
+        s.fhir_base.as_deref().unwrap_or("")
+    ))
+}
+
+/// A fill's days' supply, when it is one a fill can have.
+fn supply(v: Option<&Value>) -> Option<i64> {
+    int(v).filter(|d| SUPPLY_DAYS.contains(d))
 }
 
 fn text<'a>(r: &'a Record, k: &str) -> Option<&'a str> {
@@ -89,10 +112,11 @@ fn person_key(name: &str) -> String {
 /// The strength a product prints: a number and its unit.
 fn strength(product: &str) -> Option<String> {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(\d+(?:\.\d+)?)\s*(mcg|mg|g|ml|units?|%)(?:\b|$)").unwrap()
+        Regex::new(r"(?i)\b(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*((?:mcg|mg|g|ml|units?)\b|%)")
+            .unwrap()
     });
     let c = RE.captures(product)?;
-    Some(format!("{} {}", &c[1], c[2].to_lowercase()))
+    Some(format!("{} {}", c[1].replace(',', ""), c[2].to_lowercase()))
 }
 
 /// The view of one person. `private` are the ids `private.json` holds.
@@ -105,10 +129,25 @@ pub fn build(person: &str, idx: &PersonIndex, private: &BTreeSet<String>) -> Val
         }
     }
     let claims = claims_by_line(idx);
+    // A claim joins one line: the first that has a dispense of its day, else
+    // the first it matches, so its money and supply count once.
+    let mut line_of: BTreeMap<&str, &str> = BTreeMap::new();
+    for dispensed in [true, false] {
+        for (line, cs) in &claims {
+            for c in cs.iter().filter(|c| c.dispensed == dispensed) {
+                line_of.entry(c.claim.as_str()).or_insert(line.as_str());
+            }
+        }
+    }
     let mut medicines: Vec<(String, String, Value)> = Vec::new();
     for (line, records) in &lines {
-        let line_claims = claims.get(line).map(Vec::as_slice).unwrap_or(&[]);
-        let v = medicine(line, records, line_claims, &by_id, private);
+        let line_claims: Vec<&crate::fills::LineClaim> = claims
+            .get(line)
+            .into_iter()
+            .flatten()
+            .filter(|c| line_of.get(c.claim.as_str()) == Some(&line.as_str()))
+            .collect();
+        let v = medicine(line, records, &line_claims, &by_id, private);
         let newest = records
             .iter()
             .filter_map(|r| r.date.clone())
@@ -126,54 +165,103 @@ pub fn build(person: &str, idx: &PersonIndex, private: &BTreeSet<String>) -> Val
 fn medicine(
     line: &str,
     records: &[&Record],
-    line_claims: &[crate::fills::LineClaim],
+    line_claims: &[&crate::fills::LineClaim],
     by_id: &BTreeMap<&str, &Record>,
     private: &BTreeSet<String>,
 ) -> Value {
     let newest = records.iter().max_by(|a, b| a.date.cmp(&b.date)).copied();
     let name = newest.map(|r| r.display.clone()).unwrap_or_default();
+    let open_name = records
+        .iter()
+        .filter(|r| !private.contains(&r.id))
+        .max_by(|a, b| a.date.cmp(&b.date))
+        .map(|r| r.display.clone());
     let own: Vec<&str> = records
         .iter()
         .filter(|r| !is_fill(r))
         .map(|r| r.id.as_str())
         .collect();
 
-    // The claim of each day a dispense of the line has.
-    let mut claim_of_day: BTreeMap<&str, &Record> = BTreeMap::new();
+    // The claims of each day a dispense of the line has: each joins one
+    // dispense of its day, in order.
+    let mut claims_of_day: BTreeMap<&str, std::collections::VecDeque<&Record>> = BTreeMap::new();
     let mut fills: Vec<Fill> = Vec::new();
     for c in line_claims {
         let Some(claim) = by_id.get(c.claim.as_str()) else {
             continue;
         };
+        if day(&c.date).is_none() {
+            continue;
+        }
         if c.dispensed {
-            claim_of_day.entry(c.date.as_str()).or_insert(claim);
+            claims_of_day
+                .entry(c.date.as_str())
+                .or_default()
+                .push_back(claim);
         } else {
             fills.push(claim_fill(claim, &c.date));
         }
     }
-    for r in records.iter().filter(|r| gave_fill(r)) {
+    let mut dispenses: Vec<&&Record> = records.iter().filter(|r| gave_fill(r)).collect();
+    dispenses.sort_by(|a, b| a.date.cmp(&b.date).then(a.id.cmp(&b.id)));
+    for r in dispenses {
+        // A fill with no whole day is none the numbers can count.
         let Some(date) = r.date.as_deref().and_then(|d| d.get(..10)) else {
             continue;
         };
-        fills.push(dispense_fill(r, date, claim_of_day.get(date).copied()));
+        if day(date).is_none() {
+            continue;
+        }
+        let claim = claims_of_day.get_mut(date).and_then(|q| q.pop_front());
+        fills.push(dispense_fill(r, date, claim));
     }
     fills.sort_by(|a, b| a.date.cmp(&b.date).then(a.record.cmp(b.record)));
 
     let mut prescriptions = prescriptions_of(records, &fills);
     assign(&mut prescriptions, &fills);
+
+    // A fill is private when its record or the claim it is joined with is;
+    // a prescription when its record is, or the fill that contains it.
+    let private_fills: BTreeSet<&str> = fills
+        .iter()
+        .filter(|f| {
+            private.contains(f.record) || f.v["claim"].as_str().is_some_and(|c| private.contains(c))
+        })
+        .map(|f| f.record)
+        .collect();
+    let rx_private = |p: &Prescription| {
+        private.contains(&p.record) || (p.contained && private_fills.contains(p.record.as_str()))
+    };
+    let counts = |fills: &[&str], allowed: Option<u64>| {
+        let used = fills.len().saturating_sub(1) as u64;
+        let mut v = Map::new();
+        v.insert("refills_used".into(), json!(used));
+        if let Some(a) = allowed {
+            v.insert("refills_left".into(), json!(a.saturating_sub(used)));
+        }
+        v
+    };
     for p in &mut prescriptions {
         p.v.insert("record".into(), json!(p.record));
         if let Some(d) = &p.date {
             p.v.insert("date".into(), json!(d));
         }
         p.v.insert("fills".into(), json!(p.fills));
-        let used = p.fills.len().saturating_sub(1) as u64;
-        p.v.insert("refills_used".into(), json!(used));
-        if let Some(allowed) = p.refills_allowed {
-            p.v.insert("refills_left".into(), json!(allowed.saturating_sub(used)));
-        }
+        p.v.extend(counts(&p.fills, p.refills_allowed));
         if let Some(u) = p.used_by {
             p.v.insert("used_by".into(), json!(u));
+        }
+        // Without its private fills, for an answer about the household.
+        if p.fills.iter().any(|f| private_fills.contains(f)) {
+            let open: Vec<&str> = p
+                .fills
+                .iter()
+                .copied()
+                .filter(|f| !private_fills.contains(f))
+                .collect();
+            let mut o = counts(&open, p.refills_allowed);
+            o.insert("fills".into(), json!(open));
+            p.v.insert("open".into(), Value::Object(o));
         }
     }
     let prescription_of: BTreeMap<&str, &str> = prescriptions
@@ -185,35 +273,54 @@ fn medicine(
             f.v["prescription"] = json!(p);
         }
     }
-    // Newest first, by date then record.
-    prescriptions.sort_by(|a, b| b.date.cmp(&a.date).then(b.record.cmp(&a.record)));
 
     let all: Vec<&Fill> = fills.iter().collect();
-    // A fill is private when its record or the claim it is joined with is.
-    let is_private = |f: &Fill| {
-        private.contains(f.record) || f.v["claim"].as_str().is_some_and(|c| private.contains(c))
-    };
-    let open: Vec<&Fill> = fills.iter().filter(|f| !is_private(f)).collect();
-    let mut derived = numbers(&all, &prescriptions);
-    if !derived.is_empty() || fills.iter().any(is_private) {
-        let o = numbers(&open, &prescriptions);
-        let mut keep = Map::new();
-        for k in [
-            "runs_out",
-            "next_refill",
-            "next_refill_rule",
-            "paid_by_year",
-        ] {
-            if let Some(v) = o.get(k) {
-                keep.insert(k.into(), v.clone());
-            }
-        }
-        derived.insert("open".into(), Value::Object(keep));
+    let open: Vec<&Fill> = fills
+        .iter()
+        .filter(|f| !private_fills.contains(f.record))
+        .collect();
+    let all_rx: Vec<RxCount> = prescriptions
+        .iter()
+        .map(|p| (p.refills_allowed, p.fills.clone()))
+        .collect();
+    let open_rx: Vec<RxCount> = prescriptions
+        .iter()
+        .filter(|p| !rx_private(p))
+        .map(|p| {
+            let fills = p
+                .fills
+                .iter()
+                .copied()
+                .filter(|f| !private_fills.contains(f))
+                .collect();
+            (p.refills_allowed, fills)
+        })
+        .collect();
+    let mut derived = numbers(&all, &all_rx);
+    let gaps_all = gaps(&all);
+    if !gaps_all.is_empty() {
+        derived.insert("gaps".into(), json!(gaps_all));
     }
-    let gaps = gaps(&all);
-    if !gaps.is_empty() {
-        derived.insert("gaps".into(), json!(gaps));
+    // The same of what an answer about the household may show.
+    let mut o = numbers(&open, &open_rx);
+    let gaps_open = gaps(&open);
+    if !gaps_open.is_empty() {
+        o.insert("gaps".into(), json!(gaps_open));
     }
+    let changes_open = changes(&open);
+    if !changes_open.is_empty() {
+        o.insert("changes".into(), json!(changes_open));
+    }
+    if open_name.as_deref().is_some_and(|n| n != name) {
+        o.insert("name".into(), json!(open_name));
+    }
+    if !derived.is_empty() || !o.is_empty() {
+        derived.insert("open".into(), Value::Object(o));
+    }
+    // Newest first, by date then record.
+    prescriptions.sort_by(|a, b| b.date.cmp(&a.date).then(b.record.cmp(&a.record)));
+    // Private whole: one of its own records is, or nothing of it is open.
+    let whole = own.iter().any(|r| private.contains(*r)) || (own.is_empty() && open.is_empty());
     let mut out = json!({
         "line": line,
         "name": name,
@@ -228,8 +335,15 @@ fn medicine(
     if !changes.is_empty() {
         out["changes"] = json!(changes);
     }
+    if whole {
+        out["private"] = json!(true);
+    }
     out
 }
+
+/// A prescription as the numbers count it: its refills allowed and the
+/// fills counted toward it.
+type RxCount<'a> = (Option<u64>, Vec<&'a str>);
 
 fn claim_fill<'a>(claim: &'a Record, date: &str) -> Fill<'a> {
     let mut v = json!({"record": claim.id, "date": date, "from_claim": true, "claim": claim.id});
@@ -238,7 +352,7 @@ fn claim_fill<'a>(claim: &'a Record, date: &str) -> Fill<'a> {
         date: date.to_string(),
         day: day(date).unwrap_or(0),
         v: Value::Null,
-        days_supply: int(claim.fields.get("days_supply")),
+        days_supply: supply(claim.fields.get("days_supply")),
         product: crate::private::dispensed(claim).map(str::to_string),
         ndc: crate::fills::claim_ndc(claim),
         brand: None,
@@ -246,6 +360,7 @@ fn claim_fill<'a>(claim: &'a Record, date: &str) -> Fill<'a> {
         prescriber: text(claim, "prescriber").map(str::to_string),
         names: None,
         contained: None,
+        source: source_of(claim),
     };
     from_claim(&mut f, &mut v, claim, true);
     f.v = v;
@@ -309,10 +424,14 @@ fn from_claim(f: &mut Fill, v: &mut Value, claim: &Record, whole: bool) {
 
 fn dispense_fill<'a>(r: &'a Record, date: &str, claim: Option<&'a Record>) -> Fill<'a> {
     let mut v = json!({"record": r.id, "date": date});
-    for k in ["pharmacy", "ndc", "quantity", "days_supply"] {
+    for k in ["pharmacy", "ndc", "quantity"] {
         if let Some(x) = r.fields.get(k) {
             v[k] = x.clone();
         }
+    }
+    let days_supply = supply(r.fields.get("days_supply"));
+    if let Some(d) = days_supply {
+        v["days_supply"] = json!(d);
     }
     let product = text(r, "product")
         .map(str::to_string)
@@ -343,14 +462,15 @@ fn dispense_fill<'a>(r: &'a Record, date: &str, claim: Option<&'a Record>) -> Fi
         date: date.to_string(),
         day: day(date).unwrap_or(0),
         v: Value::Null,
-        days_supply: int(r.fields.get("days_supply")),
+        days_supply,
         product,
-        ndc: text(r, "ndc").map(|n| n.replace('-', "")),
+        ndc: text(r, "ndc").and_then(crate::fills::ndc),
         brand: None,
         paid,
         prescriber,
         names,
         contained,
+        source: source_of(r),
     };
     if let Some(c) = claim {
         from_claim(&mut f, &mut v, c, false);
@@ -405,6 +525,8 @@ fn prescriptions_of<'a>(records: &[&'a Record], fills: &[Fill<'a>]) -> Vec<Presc
             identifiers: strings(r.fields.get("identifiers")),
             fills: Vec::new(),
             used_by: None,
+            source: source_of(r),
+            contained: false,
             v,
         });
     }
@@ -439,6 +561,8 @@ fn prescriptions_of<'a>(records: &[&'a Record], fills: &[Fill<'a>]) -> Vec<Presc
             identifiers: ids,
             fills: Vec::new(),
             used_by: None,
+            source: f.source.clone(),
+            contained: true,
             v,
         });
     }
@@ -458,11 +582,22 @@ fn assign<'a>(prescriptions: &mut [Prescription<'a>], fills: &[Fill<'a>]) {
             .filter_map(|x| x.as_str().map(str::to_string))
             .collect();
         let named = prescriptions.iter().position(|p| {
-            let by_ref = f.names.as_deref().is_some_and(|n| {
-                p.resource_ids
-                    .iter()
-                    .any(|id| n == id || n.ends_with(&format!("/{id}")))
-            });
+            // An id is one server's: the request must be of the fill's
+            // source, and an absolute reference of its FHIR base.
+            let base = p
+                .source
+                .as_deref()
+                .and_then(|s| s.rsplit('|').next())
+                .unwrap_or("");
+            let by_ref = f.source == p.source
+                && f.names.as_deref().is_some_and(|n| {
+                    p.resource_ids.iter().any(|id| {
+                        n == id
+                            || (!base.is_empty()
+                                && n.trim_end_matches('/')
+                                    == format!("{}/{id}", base.trim_end_matches('/')))
+                    })
+                });
             let by_contained = f.contained.is_some() && p.record == f.record;
             let by_identifier = contained_ids.iter().any(|i| p.identifiers.contains(i));
             by_ref || by_contained || by_identifier
@@ -501,16 +636,17 @@ fn runs_out(f: &Fill) -> Option<i64> {
 }
 
 /// What the fills work out to.
-fn numbers(fills: &[&Fill], prescriptions: &[Prescription]) -> Map<String, Value> {
+fn numbers(fills: &[&Fill], prescriptions: &[RxCount]) -> Map<String, Value> {
     let mut out = Map::new();
     let newest = fills.last();
     if let Some((f, ro)) = newest.and_then(|f| Some((f, runs_out(f)?))) {
         out.insert("runs_out".into(), json!(iso(ro)));
         // The newest fill's prescription: none left means a new one.
-        let with_fill = prescriptions.iter().find(|p| p.fills.contains(&f.record));
-        let none_left = with_fill.is_some_and(|p| {
-            p.refills_allowed
-                .is_some_and(|a| a <= p.fills.len().saturating_sub(1) as u64)
+        let with_fill = prescriptions
+            .iter()
+            .find(|(_, fills)| fills.contains(&f.record));
+        let none_left = with_fill.is_some_and(|(allowed, fills)| {
+            allowed.is_some_and(|a| a <= fills.len().saturating_sub(1) as u64)
         });
         if !none_left {
             let (less, rule) = match f.days_supply {
@@ -573,9 +709,11 @@ fn changes(fills: &[&Fill]) -> Vec<Value> {
                    "what": what, "from": from, "to": to})
         };
         let product_of = |f: &Fill| f.product.as_deref().map(classify::fold);
+        // Only eleven digits say where the labeler ends.
         let labeler = |f: &Fill| {
             f.ndc
                 .as_deref()
+                .filter(|n| n.len() == 11)
                 .and_then(|n| n.get(..9))
                 .map(str::to_string)
         };
@@ -784,5 +922,179 @@ mod tests {
         let d = &v["medicines"][0]["derived"];
         assert_eq!(d["runs_out"], "2024-04-08");
         assert!(d.get("next_refill").is_none(), "{d}");
+    }
+
+    fn record(idx: &PersonIndex, id: &str) -> Record {
+        idx.records.iter().find(|r| r.id == id).unwrap().clone()
+    }
+
+    /// A request and its first fill, alone.
+    fn two() -> PersonIndex {
+        let mut idx = idx();
+        idx.records
+            .retain(|r| r.id == "r_prescriptionaaaaaaa" || r.id == "r_fillfirstaaaaaaaaaa");
+        idx
+    }
+
+    fn med(idx: &PersonIndex, private: &[&str]) -> Value {
+        let private = private.iter().map(|s| s.to_string()).collect();
+        build("p_robinaaaaaaaaaaaaaaa", idx, &private)["medicines"][0].clone()
+    }
+
+    /// A private fill counts toward neither the household's refills nor its
+    /// next refill: with one refill allowed and a private second fill, the
+    /// household still has one left.
+    #[test]
+    fn the_households_numbers_leave_private_fills_out() {
+        let mut idx = two();
+        for r in &mut idx.records {
+            if r.id == "r_prescriptionaaaaaaa" {
+                r.fields["refills_allowed"] = json!(1);
+            }
+        }
+        let mut second = record(&idx, "r_fillfirstaaaaaaaaaa");
+        second.id = "r_fillsecondaaaaaaaaa".into();
+        second.date = Some("2024-02-05".into());
+        idx.records.push(second);
+        let m = med(&idx, &["r_fillsecondaaaaaaaaa"]);
+        let rx = &m["prescriptions"][0];
+        assert_eq!(
+            (&rx["refills_used"], &rx["refills_left"]),
+            (&json!(1), &json!(0))
+        );
+        assert_eq!(
+            rx["open"],
+            json!({"fills": ["r_fillfirstaaaaaaaaaa"], "refills_used": 0, "refills_left": 1})
+        );
+        assert!(m["derived"].get("next_refill").is_none(), "{m}");
+        let open = &m["derived"]["open"];
+        assert_eq!(
+            (&open["runs_out"], &open["next_refill"]),
+            (&json!("2024-02-05"), &json!("2024-01-29"))
+        );
+        assert!(m.get("private").is_none());
+    }
+
+    /// A medicine with a private record of its own is private whole, and so
+    /// is one whose every fill is private and that has no record of its own.
+    #[test]
+    fn a_medicine_with_a_private_record_is_private_whole() {
+        assert_eq!(med(&two(), &["r_prescriptionaaaaaaa"])["private"], true);
+        let mut only = two();
+        only.records.retain(|r| r.id == "r_fillfirstaaaaaaaaaa");
+        assert!(med(&only, &[]).get("private").is_none());
+        assert_eq!(med(&only, &["r_fillfirstaaaaaaaaaa"])["private"], true);
+    }
+
+    /// A days' supply no fill can have, and a fill with no whole day, give
+    /// nothing to work out.
+    #[test]
+    fn an_impossible_supply_or_a_partial_day_is_left_out() {
+        for bad in [json!(-5), json!(1e30), json!(0)] {
+            let mut idx = two();
+            for r in &mut idx.records {
+                if r.id == "r_fillfirstaaaaaaaaaa" {
+                    r.fields["days_supply"] = bad.clone();
+                }
+            }
+            let m = med(&idx, &[]);
+            assert!(m["derived"].get("runs_out").is_none(), "{bad}: {m}");
+            assert!(m["fills"][0].get("days_supply").is_none(), "{bad}: {m}");
+        }
+        let mut idx = two();
+        for r in &mut idx.records {
+            if r.id == "r_fillfirstaaaaaaaaaa" {
+                r.date = Some("2024-01".into());
+            }
+        }
+        assert_eq!(med(&idx, &[])["fills"], json!([]));
+    }
+
+    /// A claim of a day joins one dispense of that day, not each.
+    #[test]
+    fn a_claim_pays_one_fill_of_its_day() {
+        let mut idx = two();
+        let mut claim = record(&super::tests::idx(), "r_claimfillaaaaaaaaaa");
+        claim.date = Some("2024-01-06".into());
+        idx.records.push(claim);
+        let mut twin = record(&idx, "r_fillfirstaaaaaaaaaa");
+        twin.id = "r_filltwinaaaaaaaaaaa".into();
+        for k in ["paid", "plan_paid"] {
+            twin.fields.remove(k);
+        }
+        idx.records.push(twin);
+        let m = med(&idx, &[]);
+        let joined: Vec<&Value> = m["fills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f.get("claim").is_some())
+            .collect();
+        assert_eq!(joined.len(), 1, "{m}");
+        assert_eq!(
+            m["fills"].as_array().unwrap().len(),
+            2,
+            "no claim fill of its own: {m}"
+        );
+    }
+
+    /// A fill that names no request counts toward its prescriber's whose
+    /// period holds it; one that names another source's request does not
+    /// count toward this source's of the same id.
+    #[test]
+    fn a_fill_counts_by_prescriber_and_period_and_names_within_its_source() {
+        let mut idx = two();
+        for r in &mut idx.records {
+            if r.id == "r_fillfirstaaaaaaaaaa" {
+                r.fields.remove("prescription_ref");
+                r.fields
+                    .insert("prescriber".into(), json!("Example Prescriber"));
+            }
+        }
+        let rx = &med(&idx, &[])["prescriptions"][0];
+        assert_eq!(
+            (&rx["used_by"], &rx["fills"]),
+            (
+                &json!("drug_prescriber_period"),
+                &json!(["r_fillfirstaaaaaaaaaa"])
+            )
+        );
+        let mut idx = two();
+        for r in &mut idx.records {
+            if r.id == "r_fillfirstaaaaaaaaaa" {
+                r.provenance[0].source.organization_id = Some("south".into());
+            }
+        }
+        let rx = &med(&idx, &[])["prescriptions"][0];
+        assert_eq!(rx["fills"], json!([]), "{rx}");
+    }
+
+    #[test]
+    fn a_strength_is_read_as_printed() {
+        for (text, want) in [
+            ("Examplomycin 10 mg tablet", Some("10 mg")),
+            ("Examplecort 1% cream", Some("1 %")),
+            ("Examplecort 2.5 % cream", Some("2.5 %")),
+            ("Examplin 1,000 units", Some("1000 units")),
+            ("Examplol 0.5MG", Some("0.5 mg")),
+            ("Example gel", None),
+        ] {
+            assert_eq!(strength(text).as_deref(), want, "{text}");
+        }
+    }
+
+    /// One NDC in two layouts is one product.
+    #[test]
+    fn an_ndc_in_another_layout_is_no_change() {
+        let mut idx = idx();
+        idx.records.retain(|r| r.id != "r_fillcontainedaaaaaa");
+        for r in &mut idx.records {
+            if r.id == "r_fillfirstaaaaaaaaaa" {
+                r.fields["ndc"] = json!("0000-0001-01");
+                r.fields["product"] = json!("Examplomycin 20 mg tablet");
+            }
+        }
+        let m = med(&idx, &[]);
+        assert!(m.get("changes").is_none(), "{m}");
     }
 }

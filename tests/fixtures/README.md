@@ -98,6 +98,14 @@ real record, document, study or provider response.
   `make.py` writes `index.json`; its sources are those of
   `standing/household.json`, and its codes are invented (an NDC under the
   unassigned labeler `00000`).
+- `medicines/` is an invented person's prescriptions and fills of one
+  invented medicine, for the medicine view: `index.json` holds a request, a
+  dispense that names it, a pharmacy claim that tells of a fill no dispense
+  stands for, a store's dispense that contains its own request, and a
+  cancelled dispense; `marks.json` makes the store's fill private;
+  `request.json` and `dispense-store.json` are the FHIR R4 resources the
+  normalize test reads. Codes, identifiers (`urn:example:…`), people and
+  amounts are dummies, and the dates are in 2024.
 - `vaccines/` is an invented person's vaccine record and claims, one for each
   rule of the vaccines claims tell of, with `cvx.txt` and `cpt.txt` in the
   layouts of CDC's files, every text in them invented. `make.py` writes all

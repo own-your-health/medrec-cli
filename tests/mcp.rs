@@ -5599,7 +5599,7 @@ fn a_papers_follow_ups_and_drugs_are_read_and_held_by_what_they_say() {
 #[test]
 fn a_medicine_has_what_its_fills_work_out_to_and_private_fills_stay_out() {
     let e = Env::new("medicines");
-    fixture_household(&e, "medicines", &["index.json", "marks.json"]);
+    let dir = fixture_household(&e, "medicines", &["index.json", "marks.json"]);
     let t = e.tools();
     let ask = |args: Value| {
         let r = call(&t, RECORDS, args);
@@ -5622,7 +5622,13 @@ fn a_medicine_has_what_its_fills_work_out_to_and_private_fills_stay_out() {
     let m = one(&wide);
     assert_eq!(m["fields"]["derived"]["runs_out"], "2024-03-15", "{m}");
     assert!(m["fields"]["derived"].get("open").is_none(), "{m}");
-    assert!(m["fields"]["derived"].get("gaps").is_none(), "{m}");
+    // Gaps between the open fills only.
+    assert_eq!(m["fields"]["derived"]["gaps"][0]["days"], 9, "{m}");
+    assert_eq!(
+        m["fields"]["derived"]["gaps"].as_array().unwrap().len(),
+        1,
+        "{m}"
+    );
     assert_eq!(
         fills(&m),
         ["r_fillfirstaaaaaaaaaa", "r_claimfillaaaaaaaaaa"]
@@ -5643,4 +5649,20 @@ fn a_medicine_has_what_its_fills_work_out_to_and_private_fills_stay_out() {
     let short = ask(json!({"kind": "medications", "person": "Alex Testperson"}));
     let m = one(&short);
     assert!(m["fields"].get("fills").is_none(), "{m}");
+
+    // Its request private: the medicine is private whole, so an answer about
+    // the household says nothing of it.
+    let marks = dir.join("marks.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&marks).unwrap()).unwrap();
+    v["private"].as_array_mut().unwrap().push(json!({
+        "id": "o_hiderequestaaaaaaaa", "item": "r_prescriptionaaaaaaa",
+        "private": true, "at": "2024-07-05T12:00:00Z"}));
+    std::fs::write(&marks, serde_json::to_vec(&v).unwrap()).unwrap();
+    let wide = ask(json!({"kind": "medications", "response_format": "detailed"}));
+    let items = wide["items"].as_array().unwrap();
+    assert!(
+        items.iter().all(|i| i["fields"].get("derived").is_none()),
+        "{wide}"
+    );
+    assert!(!wide.to_string().contains("runs_out"), "{wide}");
 }

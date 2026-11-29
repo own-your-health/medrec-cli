@@ -141,9 +141,10 @@ enum Command {
     /// nothing of what is due. Needs `medrec tables fetch cdsi`.
     Schedule(ScheduleArgs),
     /// Each medicine with its prescriptions and fills, and what they work
-    /// out to: when it runs out, the next refill, refills left, what was
-    /// paid by year, gaps between fills, and changes of product or dose.
-    /// The numbers are worked out by medrec, not said by a source.
+    /// out to: when it runs out, the next refill, refills left, gaps
+    /// between fills, changes of product or dose, and what was paid this
+    /// year (`--json`: every year). The numbers are worked out by medrec,
+    /// not said by a source.
     Medicines(ScheduleArgs),
     /// One record by its id, and the ids of what is in a chart and about
     /// somebody else.
@@ -3707,6 +3708,26 @@ fn medicines_cmd(cli: &Cli, store: &ConfigStore, a: &ScheduleArgs) -> Result<(),
                 if !said.is_empty() {
                     println!("    worked out by medrec: {}", said.join(", "));
                 }
+                for p in m["prescriptions"].as_array().into_iter().flatten() {
+                    let mut about = Vec::new();
+                    if let Some(w) = p["prescriber"].as_str() {
+                        about.push(format!("by {}", medrec::printable(w)));
+                    }
+                    if let Some(a) = p["refills_allowed"].as_u64() {
+                        about.push(format!("{a} refills allowed"));
+                    }
+                    if let Some(e) = p["valid"]["end"].as_str() {
+                        about.push(format!("valid until {e}"));
+                    }
+                    let fills = p["fills"].as_array().map_or(0, Vec::len);
+                    about.push(format!("{fills} fills"));
+                    println!(
+                        "    prescribed {}: {} ({})",
+                        p["date"].as_str().unwrap_or("undated"),
+                        about.join(", "),
+                        p["record"].as_str().unwrap_or("")
+                    );
+                }
                 for f in m["fills"].as_array().into_iter().flatten() {
                     let paid = f["paid"]["amount"]
                         .as_str()
@@ -3726,6 +3747,14 @@ fn medicines_cmd(cli: &Cli, store: &ConfigStore, a: &ScheduleArgs) -> Result<(),
                         supply,
                         paid,
                         f["record"].as_str().unwrap_or("")
+                    );
+                }
+                for g in d["gaps"].as_array().into_iter().flatten() {
+                    println!(
+                        "    worked out by medrec: {} days without supply, from {} to {}",
+                        g["days"],
+                        g["runs_out"].as_str().unwrap_or(""),
+                        g["next"].as_str().unwrap_or("")
                     );
                 }
                 for c in m["changes"].as_array().into_iter().flatten() {
