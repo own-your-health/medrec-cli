@@ -739,6 +739,11 @@ impl PrivateItems {
                                 .filter_map(|e| e["id"].as_str().map(str::to_string)),
                         ),
                 );
+                // The card charges kept, when marks.json reads (labels that
+                // do not read): any may be of a private visit.
+                if let Some(m) = f.marks_if_readable(p)? {
+                    out.held.extend(m.cards.iter().map(|c| c.id(&p.id)));
+                }
             }
             let standings = Standings::of(&h.sources, p, &idx);
             out.errors.extend(standings.errors().cloned());

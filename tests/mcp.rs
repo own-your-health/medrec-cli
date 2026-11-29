@@ -471,6 +471,41 @@ fn a_sources_bill_is_listed_with_the_bills() {
         "{robin}"
     );
     e.ok(&["private", "reset", &near]);
+    // Asked for by its shop.
+    let by_shop = call(
+        &t,
+        RECORDS,
+        json!({"kind": "bills", "person": "Robin", "name": "Example Health"}),
+    );
+    let by_shop = assert_fits(&t, RECORDS, &by_shop).clone();
+    assert!(
+        by_shop.to_string().contains(card["id"].as_str().unwrap()),
+        "{by_shop}"
+    );
+    // Labels that do not read hold Robin's charges back from the household.
+    let h: Value =
+        serde_json::from_slice(&std::fs::read(e.records().join("household.json")).unwrap())
+            .unwrap();
+    let robin_dir = h["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"].as_str().unwrap().starts_with("Robin"))
+        .map(|p| e.records().join(p["folder"].as_str().unwrap()))
+        .unwrap();
+    let state = robin_dir.join("provider-state.json");
+    let had = std::fs::read(&state).ok();
+    std::fs::write(&state, "{").unwrap();
+    let lost = call(&t, RECORDS, json!({"kind": "bills"}));
+    let lost = assert_fits(&t, RECORDS, &lost).clone();
+    assert!(
+        !lost.to_string().contains(card["id"].as_str().unwrap()),
+        "{lost}"
+    );
+    match had {
+        Some(b) => std::fs::write(&state, b).unwrap(),
+        None => std::fs::remove_file(&state).unwrap(),
+    }
     // The summary lists the bill by what it says is owed, not its statement.
     let r = call(&t, SUMMARY, json!({"person": "Robin"}));
     let v = assert_fits(&t, SUMMARY, &r).clone();
