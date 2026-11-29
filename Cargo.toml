@@ -30,10 +30,10 @@ pk-cli-drive = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.2"
 # No `http` feature: the records are served to a local client only.
 pk-cli-mcp = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.2", features = ["stdio"] }
 schemars = "1"
-pk-med-records = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.6" }
+pk-med-records = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.13" }
 # test-util: the synthetic study writer, which testdata.rs and the synth
 # example use in normal builds.
-pk-med-dicom = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.6", features = ["test-util"] }
+pk-med-dicom = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.13", features = ["test-util"] }
 sha2 = "0.10"
 md-5 = "0.10"
 base64 = "0.22"

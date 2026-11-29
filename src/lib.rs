@@ -37,6 +37,7 @@ pub mod nppes;
 pub mod panels;
 pub mod paper;
 pub mod parts;
+pub mod payments;
 pub mod pdfgen;
 pub mod people;
 pub mod plain;

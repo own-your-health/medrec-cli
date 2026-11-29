@@ -2577,6 +2577,83 @@ fn a_text_or_json_binary_is_kept_as_itself_and_json_gives_only_words() {
 }
 
 #[test]
+fn a_sources_bill_and_payments_are_records_its_statement_is_the_bills_paper() {
+    let base = Env::new("payments");
+    setup(&base);
+    let e = provider_env(&base, &medrec::testdata::stream_with_payments());
+    e.ok(&[
+        "import",
+        "--from",
+        "fakeprov",
+        "--from-profile",
+        "adult1",
+        "--patient",
+        "pat-0001",
+        "--person",
+        "Robin",
+    ]);
+    let mut index = None;
+    for entry in std::fs::read_dir(e.records()).unwrap() {
+        if let Ok(t) = std::fs::read_to_string(entry.unwrap().path().join("index.json")) {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if !v["records"].as_array().unwrap().is_empty() {
+                index = Some(v);
+            }
+        }
+    }
+    let index = index.unwrap();
+    let records = index["records"].as_array().unwrap();
+    let of = |k: &'static str| records.iter().filter(move |r| r["kind"] == k);
+    let bill = of("bill").next().expect("the Invoice is a bill");
+    let visit = of("encounter").next().unwrap();
+    assert_eq!(bill["date"], "2026-03-04", "of the day it was for: {bill}");
+    let f = &bill["fields"];
+    assert_eq!(f["account"], "0000001");
+    assert_eq!(f["provider"], "Example Health");
+    assert_eq!(
+        f["owed"],
+        serde_json::json!({"amount": "30.0", "currency": "USD"})
+    );
+    assert_eq!(
+        f["insurer_claim"],
+        serde_json::json!({"value": "0000012", "payer": "Example Payer"})
+    );
+    assert_eq!(f["lines"][0]["performer"], "Example Clinician");
+    // The statement that names it is its paper.
+    let docs = index["documents"].as_array().unwrap();
+    let statement = docs
+        .iter()
+        .find(|d| d["title"] == "Statement" || d["doc_type"] == "bill")
+        .unwrap_or_else(|| panic!("{docs:?}"));
+    assert_eq!(bill["documents"], serde_json::json!([statement["id"]]));
+
+    let payments: Vec<&Value> = of("payment").collect();
+    assert_eq!(payments.len(), 2);
+    let by = |v: &str| {
+        payments
+            .iter()
+            .find(|p| p["fields"]["amount"]["amount"] == v)
+            .unwrap()
+    };
+    assert_eq!(by("20.0")["fields"]["detail"][0]["bill"], bill["id"]);
+    assert_eq!(by("10.0")["fields"]["detail"][0]["visit"], visit["id"]);
+
+    let list = e.ok(&["bills", "list"]);
+    let items = list["items"].as_array().unwrap();
+    let row = items
+        .iter()
+        .find(|i| i["record"] == bill["id"])
+        .unwrap_or_else(|| panic!("{list}"));
+    assert!(row.get("document").is_none_or(Value::is_null), "{row}");
+    assert_eq!(row["paid_total"], "20.00");
+    assert!(
+        !items.iter().any(|i| i["document"] == statement["id"]),
+        "the statement is not a bill of its own: {list}"
+    );
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+#[test]
 fn a_portal_message_is_a_record_of_its_visit_and_found_by_its_words() {
     let base = Env::new("messages");
     setup(&base);

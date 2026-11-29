@@ -1,0 +1,502 @@
+{
+ "records": [
+  {
+   "id": "r_boneclaimaaaaaaaaaaa",
+   "kind": "claim",
+   "key": "claim|r_boneclaimaaaaaaaaaaa",
+   "date": "2024-03-05",
+   "display": "Claim",
+   "fields": {
+    "visit": "r_bonevisitaaaaaaaaaaa"
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ]
+  },
+  {
+   "id": "r_talkclaimoneaaaaaaaa",
+   "kind": "claim",
+   "key": "claim|r_talkclaimoneaaaaaaaa",
+   "date": "2024-04-02",
+   "display": "Claim",
+   "fields": {
+    "visit": "r_talkvisitoneaaaaaaaa"
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ]
+  },
+  {
+   "id": "r_talkclaimtwoaaaaaaaa",
+   "kind": "claim",
+   "key": "claim|r_talkclaimtwoaaaaaaaa",
+   "date": "2024-04-09",
+   "display": "Claim",
+   "fields": {
+    "visit": "r_talkvisittwoaaaaaaaa"
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ]
+  },
+  {
+   "id": "r_deskclaimaaaaaaaaaaa",
+   "kind": "claim",
+   "key": "claim|r_deskclaimaaaaaaaaaaa",
+   "date": "2024-05-14",
+   "display": "Claim",
+   "fields": {},
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ]
+  },
+  {
+   "id": "r_subclaimaaaaaaaaaaaa",
+   "kind": "claim",
+   "key": "claim|r_subclaimaaaaaaaaaaaa",
+   "date": "2024-06-11",
+   "display": "Claim",
+   "fields": {},
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ]
+  },
+  {
+   "id": "r_bonebillaaaaaaaaaaaa",
+   "kind": "bill",
+   "key": "bill|r_bonebillaaaaaaaaaaaa",
+   "date": "2024-03-05",
+   "display": "Example Bone Clinic",
+   "fields": {
+    "when": "2024-03-05",
+    "provider": "Example Bone Clinic",
+    "account": "0000001",
+    "service_period": {
+     "start": "2024-03-05",
+     "end": "2024-03-05"
+    },
+    "billed": {
+     "amount": "180.00",
+     "currency": "USD"
+    },
+    "insurance_paid": {
+     "amount": "140.00",
+     "currency": "USD"
+    },
+    "patient_paid": {
+     "amount": "40.00",
+     "currency": "USD"
+    },
+    "owed": {
+     "amount": "0.00",
+     "currency": "USD"
+    },
+    "lines": [
+     {
+      "date": "2024-03-05",
+      "code": {
+       "text": "Synthetic bone visit"
+      },
+      "billed": {
+       "amount": "180.00",
+       "currency": "USD"
+      },
+      "patient_paid": {
+       "amount": "40.00",
+       "currency": "USD"
+      }
+     }
+    ]
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ],
+   "status": "balanced",
+   "documents": [
+    "d_bonestatementaaaaaaa"
+   ]
+  },
+  {
+   "id": "r_bonepayaaaaaaaaaaaaa",
+   "kind": "payment",
+   "key": "payment|r_bonepayaaaaaaaaaaaaa",
+   "date": "2024-03-20",
+   "display": "Example Bone Clinic",
+   "fields": {
+    "amount": {
+     "amount": "40.00",
+     "currency": "USD"
+    },
+    "provider": "Example Bone Clinic"
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ],
+   "status": "active"
+  },
+  {
+   "id": "r_talkpayaaaaaaaaaaaaa",
+   "kind": "payment",
+   "key": "payment|r_talkpayaaaaaaaaaaaaa",
+   "date": "2024-04-16",
+   "display": "Sample Talk Rooms",
+   "fields": {
+    "amount": {
+     "amount": "50.00",
+     "currency": "USD"
+    },
+    "provider": "Sample Talk Rooms",
+    "detail": [
+     {
+      "request": "Encounter/talk-1",
+      "visit": "r_talkvisitoneaaaaaaaa",
+      "amount": {
+       "amount": "30.00",
+       "currency": "USD"
+      }
+     },
+     {
+      "request": "Encounter/talk-2",
+      "visit": "r_talkvisittwoaaaaaaaa",
+      "amount": {
+       "amount": "20.00",
+       "currency": "USD"
+      }
+     }
+    ]
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ],
+   "status": "active"
+  },
+  {
+   "id": "r_deskpayaaaaaaaaaaaaa",
+   "kind": "payment",
+   "key": "payment|r_deskpayaaaaaaaaaaaaa",
+   "date": "2024-05-14",
+   "display": "Example Foot Office",
+   "fields": {
+    "amount": {
+     "amount": "25.00",
+     "currency": "USD"
+    },
+    "provider": "Example Foot Office"
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ],
+   "status": "active"
+  },
+  {
+   "id": "r_subpayaaaaaaaaaaaaaa",
+   "kind": "payment",
+   "key": "payment|r_subpayaaaaaaaaaaaaaa",
+   "date": "2024-06-01",
+   "display": "Sample Chat Care",
+   "fields": {
+    "amount": {
+     "amount": "60.00",
+     "currency": "USD"
+    },
+    "provider": "Sample Chat Care",
+    "period": {
+     "start": "2024-06-01",
+     "end": "2024-06-30"
+    }
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ],
+   "status": "active"
+  },
+  {
+   "id": "r_chargeaaaaaaaaaaaaaa",
+   "kind": "payment",
+   "key": "payment|r_chargeaaaaaaaaaaaaaa",
+   "date": "2024-07-01",
+   "display": "Example Foot Office",
+   "fields": {
+    "amount": {
+     "amount": "15.00",
+     "currency": "USD"
+    },
+    "provider": "Example Foot Office",
+    "identifier": "urn:example:charge|0000002"
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ],
+   "status": "active"
+  },
+  {
+   "id": "r_refundaaaaaaaaaaaaaa",
+   "kind": "payment",
+   "key": "payment|r_refundaaaaaaaaaaaaaa",
+   "date": "2024-07-08",
+   "display": "Example Foot Office",
+   "fields": {
+    "amount": {
+     "amount": "-15.00",
+     "currency": "USD"
+    },
+    "provider": "Example Foot Office",
+    "refund_of": "urn:example:charge|0000002",
+    "detail": [
+     {
+      "type": "adjustment",
+      "amount": {
+       "amount": "-15.00",
+       "currency": "USD"
+      }
+     }
+    ]
+   },
+   "provenance": [
+    {
+     "source": {
+      "kind": "fhir",
+      "cli": "billing"
+     },
+     "method": "import",
+     "filed_at": "2024-12-01T00:00:00Z",
+     "filed_by": "medrec 0.9.15"
+    }
+   ],
+   "status": "active"
+  }
+ ],
+ "events": {
+  "schema": "events/v1",
+  "person": "p_test",
+  "events": [
+   {
+    "id": "e_boneaaaaaaaaaaaaaaaa",
+    "kind": "outpatient",
+    "start": "2024-03-05",
+    "end": "2024-03-05",
+    "place": "Example Bone Clinic",
+    "money": {
+     "currency": "USD",
+     "you_owe": "40.00"
+    },
+    "members": [
+     {
+      "record": "r_bonevisitaaaaaaaaaaa",
+      "kind": "encounter",
+      "role": "visit",
+      "rule": "E1"
+     },
+     {
+      "record": "r_boneclaimaaaaaaaaaaa",
+      "kind": "claim",
+      "role": "facility",
+      "rule": "C1",
+      "provider": "Example Bone Clinic",
+      "you_owe": "40.00"
+     }
+    ]
+   },
+   {
+    "id": "e_talkoneaaaaaaaaaaaaa",
+    "kind": "outpatient",
+    "start": "2024-04-02",
+    "end": "2024-04-02",
+    "place": "Sample Talk Rooms",
+    "money": {
+     "currency": "USD",
+     "you_owe": "30.00"
+    },
+    "members": [
+     {
+      "record": "r_talkvisitoneaaaaaaaa",
+      "kind": "encounter",
+      "role": "visit",
+      "rule": "E1"
+     },
+     {
+      "record": "r_talkclaimoneaaaaaaaa",
+      "kind": "claim",
+      "role": "facility",
+      "rule": "C1",
+      "provider": "Sample Talk Rooms",
+      "you_owe": "30.00"
+     }
+    ]
+   },
+   {
+    "id": "e_talktwoaaaaaaaaaaaaa",
+    "kind": "outpatient",
+    "start": "2024-04-09",
+    "end": "2024-04-09",
+    "place": "Sample Talk Rooms",
+    "money": {
+     "currency": "USD",
+     "you_owe": "30.00"
+    },
+    "members": [
+     {
+      "record": "r_talkvisittwoaaaaaaaa",
+      "kind": "encounter",
+      "role": "visit",
+      "rule": "E1"
+     },
+     {
+      "record": "r_talkclaimtwoaaaaaaaa",
+      "kind": "claim",
+      "role": "facility",
+      "rule": "C1",
+      "provider": "Sample Talk Rooms",
+      "you_owe": "30.00"
+     }
+    ]
+   },
+   {
+    "id": "e_deskaaaaaaaaaaaaaaaa",
+    "kind": "outpatient",
+    "start": "2024-05-14",
+    "end": "2024-05-14",
+    "place": "Example Foot Office",
+    "money": {
+     "currency": "USD",
+     "you_owe": "25.00"
+    },
+    "members": [
+     {
+      "record": "r_deskclaimaaaaaaaaaaa",
+      "kind": "claim",
+      "role": "facility",
+      "rule": "C1",
+      "provider": "Example Foot Office",
+      "you_owe": "25.00"
+     }
+    ]
+   },
+   {
+    "id": "e_subaaaaaaaaaaaaaaaaa",
+    "kind": "outpatient",
+    "start": "2024-06-11",
+    "end": "2024-06-11",
+    "place": "Sample Chat Care",
+    "money": {
+     "currency": "USD",
+     "you_owe": "15.00"
+    },
+    "members": [
+     {
+      "record": "r_subclaimaaaaaaaaaaaa",
+      "kind": "claim",
+      "role": "facility",
+      "rule": "C1",
+      "provider": "Sample Chat Care",
+      "you_owe": "15.00"
+     }
+    ]
+   }
+  ],
+  "pending": [],
+  "aliases": {}
+ },
+ "papers": [
+  {
+   "id": "d_bonestatementaaaaaaa",
+   "type": "bill",
+   "org": "Example Bone Clinic",
+   "date": "2024-03-18",
+   "statement": {
+    "amount_due": {
+     "amount": "40.00",
+     "currency": "USD"
+    }
+   }
+  }
+ ]
+}

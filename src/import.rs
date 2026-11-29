@@ -813,6 +813,7 @@ fn file_streamed(
         left: HashSet::new(),
     };
     let mut prescribers = stream_prescribers(&resources);
+    let accounts = account_numbers(&resources);
     let mut derived = Vec::new();
     let mut held = Held {
         folder,
@@ -848,6 +849,16 @@ fn file_streamed(
         if let Some(mut rec) = normalize::record(&v, prov) {
             for w in &mut rec.words {
                 w.version = Some(version::content_digest(r)[..16].into());
+            }
+            // A bill's account is the Account the stream has.
+            if rec.kind == "bill" {
+                let named = normalize::path_str(&v, "account.reference")
+                    .and_then(|t| crate::providers::local(t, base_prov.source.fhir_base.as_deref()))
+                    .filter(|(ty, _)| *ty == "Account")
+                    .and_then(|(_, id)| accounts.get(id));
+                if let Some(n) = named {
+                    rec.fields.insert("account".into(), serde_json::json!(n));
+                }
             }
             let prescription = (r.resource_type == "MedicationDispense"
                 && !rec.fields.contains_key("prescriber"))
@@ -913,6 +924,7 @@ fn file_streamed(
         &written.paths,
     )?;
     of_documents(&mut index, &derived);
+    bill_papers(&mut index, &resources, &base_prov);
     let mut papers = paper_words(folder, &mut index, &owners, &base_prov, &source_dir)?;
     // Before its raw files are read again, as one of the person's.
     record_source(&mut household, &person.id, &req.from, &header);
@@ -2769,10 +2781,12 @@ fn replace(existing: &mut Record, i: usize, incoming: Provenance) {
 }
 
 /// Whether two records say the same thing.
-/// A claim's links (`claims::link`) and a panel's (`panels::link`) follow from
-/// other records and are left out.
+/// A claim's links (`claims::link`), a panel's (`panels::link`) and a
+/// payment's (`payments::link`) follow from other records and are left out.
 fn same_content(a: &Record, b: &Record) -> bool {
-    let fields = if a.kind == "claim" || a.kind == "message" {
+    let fields = if a.kind == "payment" {
+        crate::payments::without_links(&a.fields) == crate::payments::without_links(&b.fields)
+    } else if a.kind == "claim" || a.kind == "message" {
         crate::claims::without_links(&a.fields) == crate::claims::without_links(&b.fields)
     } else {
         panels::without_links(&a.fields) == panels::without_links(&b.fields)
@@ -3001,6 +3015,18 @@ fn first_owner<'a>(owners: impl Iterator<Item = &'a Owner>) -> Option<&'a Owner>
 /// DocumentReference ids an ExplanationOfBenefit points at
 /// (`supportingInfo[].valueReference`), so those documents file as EOBs
 /// under `Claims/`.
+/// Each Account's number in a stream (its first identifier's value), by id.
+fn account_numbers(resources: &[RawResource]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for r in resources.iter().filter(|r| r.resource_type == "Account") {
+        let Ok(v) = r.value() else { continue };
+        if let Some(n) = normalize::path_str(&v, "identifier.0.value").filter(|n| !n.is_empty()) {
+            out.insert(r.id.clone(), n.to_string());
+        }
+    }
+    out
+}
+
 fn eob_document_links(resources: &[RawResource]) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for r in resources
@@ -3198,6 +3224,60 @@ fn file_binaries(
         filed.added += 1;
     }
     Ok(filed)
+}
+
+/// A statement names the bills it lists (DESIGN §1.10: its DocumentReference's
+/// `context.related`): each of those bills, from this source, lists the
+/// paper among its documents, and the paper is that bill's, not a bill of
+/// its own (`crate::bills`). A paper filed by an earlier import is linked
+/// too.
+fn bill_papers(index: &mut PersonIndex, resources: &[RawResource], base: &Provenance) {
+    let same_source = |p: &Provenance| {
+        p.source.cli == base.source.cli && p.source.fhir_base == base.source.fhir_base
+    };
+    for r in resources
+        .iter()
+        .filter(|r| r.resource_type == "DocumentReference")
+    {
+        let Ok(v) = r.value() else { continue };
+        let related = v.pointer("/context/related").and_then(Value::as_array);
+        let bills: Vec<&str> = related
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.get("reference")?.as_str())
+            .filter_map(|t| crate::providers::local(t, base.source.fhir_base.as_deref()))
+            .filter(|(ty, _)| *ty == "Invoice")
+            .map(|(_, id)| id)
+            .collect();
+        if bills.is_empty() {
+            continue;
+        }
+        let of = |p: &Provenance, ty: &str, id: &str| {
+            same_source(p)
+                && p.source_resource
+                    .as_ref()
+                    .is_some_and(|s| s.resource_type == ty && s.id == id)
+        };
+        let papers: Vec<String> = index
+            .documents
+            .iter()
+            .filter(|d| d.provenances().any(|p| of(p, "DocumentReference", &r.id)))
+            .map(|d| d.id.clone())
+            .collect();
+        for rec in index.records.iter_mut().filter(|x| x.kind == "bill") {
+            if !bills
+                .iter()
+                .any(|b| rec.provenance.iter().any(|p| of(p, "Invoice", b)))
+            {
+                continue;
+            }
+            for d in &papers {
+                if !rec.documents.contains(d) {
+                    rec.documents.push(d.clone());
+                }
+            }
+        }
+    }
 }
 
 /// What [`file_binaries`] did with a stream's documents.

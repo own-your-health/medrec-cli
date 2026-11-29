@@ -1821,7 +1821,11 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                         )));
                     }
                     let mut row = b.clone();
-                    row["document"] = id.clone().into();
+                    // A source's own bill is its record; a paper bill is its
+                    // document.
+                    if row.get("record").is_none() {
+                        row["document"] = id.clone().into();
+                    }
                     row["person"] = p.id.clone().into();
                     row["person_name"] = p.name.clone().into();
                     items.push(row);

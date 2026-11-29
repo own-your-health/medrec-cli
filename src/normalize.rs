@@ -175,6 +175,8 @@ pub const FIELDS: &[(&str, &[&str])] = &[
             crate::messages::VISIT,
         ],
     ),
+    ("bill", crate::payments::BILL_FIELDS),
+    ("payment", crate::payments::PAYMENT_FIELDS),
 ];
 
 /// The record a resource becomes, if it is one medrec indexes.
@@ -232,6 +234,8 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
         "Coverage" => ("coverage", &[], &["period.start"]),
         "ExplanationOfBenefit" => ("claim", &[], &["billablePeriod.start", "created"]),
         "Communication" => ("message", &[], &["sent", "received"]),
+        "Invoice" => ("bill", &[], &["date"]),
+        "PaymentReconciliation" => ("payment", &[], &["paymentDate", "created"]),
         _ => return None,
     };
     let code_el = match rt {
@@ -242,8 +246,8 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
         "Immunization" => r.get("vaccineCode"),
         "Coverage" => r.get("type"),
         "ExplanationOfBenefit" => r.get("type"),
-        // A message is no coded fact.
-        "Communication" => None,
+        // A message is no coded fact, nor a bill or a payment.
+        "Communication" | "Invoice" | "PaymentReconciliation" => None,
         _ => r.get("code"),
     };
     let code = code_el.and_then(|c| codeable(c, prefer));
@@ -477,6 +481,8 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
                 fields.insert("attachments".into(), attachments.into());
             }
         }
+        "Invoice" => crate::payments::bill_fields(r, &mut fields),
+        "PaymentReconciliation" => crate::payments::payment_fields(r, &mut fields),
         "Coverage" => {
             put_str(&mut fields, "payer", path_str(r, "payor.0.display"));
             put(&mut fields, "period", r.get("period").cloned());
@@ -611,9 +617,23 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
             "Coverage" => path_str(r, "payor.0.display").map(str::to_string),
             "ExplanationOfBenefit" => path_str(r, "provider.display").map(str::to_string),
             "Communication" => topic(r),
+            "Invoice" => path_str(r, "issuer.display").map(str::to_string),
+            "PaymentReconciliation" => fields
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             _ => None,
         })
         .unwrap_or_else(|| default_display(kind).into());
+    // A bill is of the days it was for, not of the day it was posted.
+    let when = match rt {
+        "Invoice" => fields
+            .get("when")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or(when),
+        _ => when,
+    };
     let date = when
         .as_deref()
         .map(|w| w.chars().take(10).collect::<String>());
@@ -629,6 +649,17 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
         ),
         "ExplanationOfBenefit" => format!(
             "claim|{}|{}",
+            identity(r, &provenance),
+            date.as_deref().unwrap_or("")
+        ),
+        // A bill and a payment are each one, by the site's own number.
+        "Invoice" => format!(
+            "bill|{}|{}",
+            identity(r, &provenance),
+            date.as_deref().unwrap_or("")
+        ),
+        "PaymentReconciliation" => format!(
+            "payment|{}|{}",
             identity(r, &provenance),
             date.as_deref().unwrap_or("")
         ),
@@ -912,6 +943,8 @@ pub(crate) fn default_display(kind: &str) -> &'static str {
         "coverage" => "Coverage",
         "claim" => "Claim",
         "message" => "Message",
+        "bill" => "Bill",
+        "payment" => "Payment",
         _ => "Record",
     }
 }
