@@ -3215,8 +3215,11 @@ and these views give its 18 newest months.
   - `derived`, absent when empty: `{what, id}` lines of what the write moved
     in the views. `bill_settled` (a bill's `d_` id), `now_current` and
     `no_longer_current` (a condition, allergy or medication; the latter
-    with `why`, the words of medrec's dry-run counts, as `status_resolved`
-    or `ended_by_date`), `result_flagged` (with `flag`: `high`, `low`,
+    with `why`, the words of medrec's dry-run counts: `status_<word>` (the
+    source's status, lower case, when it is letters and hyphens alone; else
+    `status_other`), `abatement`, `ended_by_date`, `ended`, `on_hold`,
+    `draft`, `visit_diagnosis`, `in_error`, `verification_refuted`,
+    `status_refuted`, `current_not_listed`, `gone` or `no_standing`), `result_flagged` (with `flag`: `high`, `low`,
     `critical` or `abnormal`, a word of medrec's own) and `new_share_owed`
     (an `e_` event with a share owed and no bill);
   - `counts`: `{added: {kind: n}, changed: {kind: n}, removed: {kind: n},
