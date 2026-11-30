@@ -261,8 +261,14 @@ pub fn person(
     let gone = crate::bills::in_error(&bills, &|_| true);
     out.notes.extend(gone.map(|n| ("bills", n)));
     let since = crate::events::day(today).map(|d| crate::events::iso(d - 30));
-    // A history that does not read leaves the summary without its line.
-    let held = crate::history::read(folder, p).ok();
+    // A history that does not read leaves the summary without its line,
+    // and says so; a store error is an error.
+    let held = crate::history::read_all(folder, p)?;
+    if held.unreadable.is_some() {
+        out.notes
+            .push(("changes", "the history does not read".into()));
+    }
+    let held = Some(held).filter(|h| h.unreadable.is_none());
     if let (Some(since), Some(held)) = (since, held) {
         let mut hidden: std::collections::BTreeSet<String> =
             idx.about_another.iter().cloned().collect();

@@ -3204,7 +3204,9 @@ and these views give its 18 newest months.
     medrec, with `from`, the version before), `mark` (`private`, `labels`
     or `bills`), `intake` (papers filed) or `edit` (anything else, and a
     person an import or refresh filed nothing for whose views it changed,
-    as a linked person's import or a decision does). An import also has
+    as a linked person's import or a decision does; a refresh's request
+    decisions, made after its imports, are `edit` too, also for a person it
+    filed for). An import also has
     `cli` (the CLI's name, which two sources can share), `cli_version`,
     `source` (the `household.json` source id: name it by its
     `organization_name`, else `organization`), `import` (the `imports` run
@@ -3251,12 +3253,16 @@ and these views give its 18 newest months.
   `reader` is 0.9.19.
 - **In the folder.** `<Person>/changes/YYYY-MM.json` holds a month of
   entries in the same shape, with `kinds` (each id's kind) and `base` (the
-  MD5 of the state it was told against) in place of `open`; months older
+  `write` id of the state it was told against, absent when that state had
+  none) in place of `open`; months older
   than the 18 newest are deleted. A pass writes the month, then the state:
   one cut short between them is told again, in its entry's place, by the
   next. `changes/state.json`
   (`medrec-changes-state/v1`) is what the last pass saw, by hashes of each
-  record's and paper's fields: a views pass of a person whose views are
+  record's and paper's fields, with the ids private and about another
+  person then, those that left while so (`closed`, `closed_another`), and
+  `write`, an id of each write of it: two states alike but for `write` are
+  the same, and a pass writes nothing for them. A views pass of a person whose views are
   made again compares with it, writes the entry and the new state, then the
   views. The history starts with the first 0.9.19 pass: that pass writes
   the state and no entry. A history file that does not read stops no
@@ -3268,12 +3274,17 @@ and these views give its 18 newest months.
   with the whole `changes/` directory, which starts the history again. A
   history with months and no `state.json` (one moved aside alone) keeps
   every id its months name that the person no longer has out of `open` and
-  out of every entry. `medrec changes` lists such a person with
-  `unreadable: true` and no entries, and says why on stderr; `changes
+  out of every entry. `medrec changes` lists a person whose history does
+  not read as `{person, person_name, unreadable: true, entries: []}`, with
+  no `kept`, and says why on stderr; `changes
   backfill` and the records tool's `changes` about the person fail, naming
   the file; about the whole household the tool leaves the person out with
-  the warning `history-unreadable`; the MCP summary leaves out its
-  `changes` section. While `private.json` says `marks_unreadable` or
+  the warning `history-unreadable`; the MCP summary of the person has a
+  `changes` section of no line whose `note` says the history does not
+  read. A store error (Drive, the network) is an error everywhere, never
+  an unreadable history. In an answer about the whole household, the
+  records tool warns `private-left-out` with how many updates hold
+  something private back. While `private.json` says `marks_unreadable` or
   `labels_unreadable`, what the last pass judged private stays so in the
   history.
 - **Where else it shows.** `medrec changes [--person P] [--since

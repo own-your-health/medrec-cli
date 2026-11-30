@@ -5359,6 +5359,17 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
     assert_eq!(std::fs::read(&state).unwrap(), b"not json");
     let listed = e.ok(&["changes", "--person", "Robin"]);
     assert_eq!(listed["people"][0]["unreadable"], true, "{listed}");
+    assert!(listed["people"][0].get("kept").is_none(), "{listed}");
+    // A later medrec's is said so; bytes that are not text do not read.
+    std::fs::write(&state, r#"{"schema": "medrec-changes-state/v2"}"#).unwrap();
+    let out = e.run(&["changes", "--person", "Robin"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("upgrade medrec"));
+    std::fs::write(&state, [0xff, 0xfe, 0x00]).unwrap();
+    let listed = e.ok(&["changes", "--person", "Robin"]);
+    assert_eq!(listed["people"][0]["unreadable"], true, "{listed}");
+    e.ok(&["views", "write"]);
+    assert_eq!(find("changes")["unreadable"], true);
     std::fs::write(&state, kept).unwrap();
     e.ok(&["views", "write"]);
     assert!(find("changes").get("unreadable").is_none());

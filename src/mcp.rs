@@ -1326,6 +1326,9 @@ impl MedrecTools {
         // The people whose history does not read, left out of an answer
         // about the whole household.
         let mut unread_history: Vec<String> = Vec::new();
+        // The updates whose private part an answer about the household
+        // leaves out.
+        let mut held_back = 0usize;
         let mut items: Vec<Item> = Vec::new();
         let mut private = PrivateItems::of(&f, &h, &selected)?;
         private.parts.named(person);
@@ -1502,14 +1505,14 @@ impl MedrecTools {
                 for p in &selected {
                     // About one person, the error says which file to move
                     // aside; about the household, the others still answer.
-                    let held = match crate::history::read(&f, p) {
-                        Ok(held) => held,
-                        Err(_) if person.is_none() => {
-                            unread_history.push(p.name.clone());
-                            continue;
+                    let held = crate::history::read_all(&f, p)?;
+                    if let Some(why) = &held.unreadable {
+                        if person.is_some() {
+                            return Err(CliError::Other(why.clone()).into());
                         }
-                        Err(e) => return Err(e.into()),
-                    };
+                        unread_history.push(p.name.clone());
+                        continue;
+                    }
                     let mut hidden: BTreeSet<String> = crate::about::shown(p, f.index(p)?)
                         .about_another
                         .into_iter()
@@ -1546,6 +1549,9 @@ impl MedrecTools {
                                 let o = crate::history::open(e, &closed);
                                 let c: crate::history::Counts =
                                     serde_json::from_value(o["counts"].clone()).unwrap_or_default();
+                                if c != e.counts {
+                                    held_back += 1;
+                                }
                                 if c.is_empty() {
                                     continue;
                                 }
@@ -1793,11 +1799,20 @@ impl MedrecTools {
         };
         let mut out = page.page(items, narrow)?;
         warn_labels(&mut out);
+        if held_back > 0 {
+            out.warn(
+                "private-left-out",
+                format!(
+                    "{held_back} update{} of a household-wide answer hold back what is private: ask about one person to include it",
+                    if held_back == 1 { "" } else { "s" },
+                ),
+            );
+        }
         if !unread_history.is_empty() {
             out.warn(
                 "history-unreadable",
                 format!(
-                    "the history of {} does not read and is left out: `medrec changes --person` names the file",
+                    "the history of {} does not read and is left out: `medrec changes` names the file",
                     unread_history.join(", ")
                 ),
             );
@@ -2213,6 +2228,15 @@ fn sections(s: summary::Summary) -> PersonSummary {
             })
             .collect(),
     );
+    // A history that does not read has its section, of no line, to say so.
+    if s.notes.iter().any(|(n, _)| *n == "changes") && !out.iter().any(|x| x.section == "changes") {
+        out.push(Section {
+            section: "changes".into(),
+            items: Vec::new(),
+            more: 0,
+            note: None,
+        });
+    }
     for (name, note) in s.notes {
         if let Some(of) = out.iter_mut().find(|x| x.section == name) {
             of.note = Some(match of.note.take() {

@@ -750,7 +750,8 @@ enum ChangesCmd {
     Backfill {
         #[arg(long)]
         person: String,
-        /// When the update was made (RFC 3339), within the months kept.
+        /// When the update was made (RFC 3339): not later than now, and
+        /// within the months kept.
         #[arg(long, value_parser = rfc3339_utc)]
         at: String,
         /// The medrec it upgraded from.
@@ -3870,7 +3871,7 @@ fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), Cl
                 eprintln!("warning: {}", medrec::printable(why));
             }
             people.push(serde_json::json!({
-                "person": p.id, "person_name": p.name, "kept": false,
+                "person": p.id, "person_name": p.name,
                 "unreadable": true, "entries": [],
             }));
             continue;

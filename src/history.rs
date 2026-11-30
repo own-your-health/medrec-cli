@@ -188,6 +188,19 @@ pub struct State {
     pub write: String,
 }
 
+/// The ids private now, by `private.json`. Without the marks or labels,
+/// what they made private stays so as the last pass judged it.
+pub fn private_now(private: &Value, was: Option<&State>) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = crate::private::Private::of(private)
+        .items
+        .into_keys()
+        .collect();
+    if private["marks_unreadable"] == true || private["labels_unreadable"] == true {
+        out.extend(was.iter().flat_map(|s| s.private.clone()));
+    }
+    out
+}
+
 impl State {
     /// Judge privacy as of now: `private` and `another` as this pass finds
     /// them among `present` (every id the person has now), and what left
@@ -485,9 +498,9 @@ pub struct Entry {
     /// open. Kept in the folder, not in the views.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub kinds: BTreeMap<String, String>,
-    /// The MD5 of the state the entry was told against. Kept in the folder,
-    /// not in the views: a pass whose state was not written after its entry
-    /// is told again in its place.
+    /// The `write` id of the state the entry was told against, absent when
+    /// it had none. Kept in the folder, not in the views: a pass whose state
+    /// was not written after its entry is told again in its place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
 }
@@ -760,7 +773,22 @@ pub fn read_all(f: &Folder, p: &Person) -> Result<Held, CliError> {
             .as_str()
             .is_some_and(|s| s != schema && s.split('/').next() == schema.split('/').next())
     };
-    let state = match store.read_text(&state_rel)? {
+    // A file that is there and is not text does not read; a store error is
+    // an error.
+    let text = |rel: &str| -> Result<Result<Option<String>, ()>, CliError> {
+        match store.read_text(rel) {
+            Ok(t) => Ok(Ok(t)),
+            Err(e) => match store.read_bytes(rel) {
+                Ok(b) if std::str::from_utf8(&b).is_err() => Ok(Err(())),
+                _ => Err(e),
+            },
+        }
+    };
+    let state = match text(&state_rel)? {
+        Err(()) => return Ok(unread(&state_rel, false)),
+        Ok(t) => t,
+    };
+    let state = match state {
         Some(t) => {
             let v: Value = match serde_json::from_str(&t) {
                 Ok(v) => v,
@@ -797,8 +825,10 @@ pub fn read_all(f: &Folder, p: &Person) -> Result<Held, CliError> {
     let mut months = Vec::new();
     for m in names {
         let rel = month_rel(p, &m);
-        let Some(t) = store.read_text(&rel)? else {
-            continue;
+        let t = match text(&rel)? {
+            Ok(Some(t)) => t,
+            Ok(None) => continue,
+            Err(()) => return Ok(unread(&rel, false)),
         };
         let v: Value = match serde_json::from_str(&t) {
             Ok(v) => v,
@@ -856,8 +886,12 @@ impl Write {
             store.write_text(rel, &pretty(&m))?;
         }
         store.write_text(&self.state_rel, &self.state)?;
+        // A month past those kept that does not go (another account's, on a
+        // shared folder) is shown nowhere; a later pass tries again.
         for rel in &self.old {
-            store.delete(rel)?;
+            if let Err(e) = store.delete(rel) {
+                eprintln!("warning: {}", crate::printable(&e.to_string()));
+            }
         }
         Ok(())
     }
@@ -874,8 +908,11 @@ pub fn pass(
     today: &str,
 ) -> (Vec<Month>, Option<Write>) {
     let mut touched: BTreeSet<String> = BTreeSet::new();
+    // Taken by every pass of the person, one that only starts the history
+    // too: a later pass of this process was not that import.
+    let by = by_for(&p.id);
     if let Some(was) = &held.state {
-        let mut by = by_for(&p.id);
+        let mut by = by;
         if was.medrec != now.medrec && by.kind != "import" {
             by = By {
                 kind: "upgrade".into(),
@@ -1517,5 +1554,31 @@ mod tests {
         let _ = by_for("p_takes0000000000000000");
         let left = FILED.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!left.contains_key("p_takes0000000000000000"));
+    }
+
+    #[test]
+    fn without_the_marks_what_was_private_stays_so() {
+        let mut was = state(&[("r_a", "condition", "1")]);
+        was.private = BTreeSet::from(["r_a".to_string()]);
+        let none = json!({"schema": "medrec-private/v1", "person": "p_test",
+            "records": {}, "documents": {}, "events": {}, "studies": {}});
+        assert!(private_now(&none, Some(&was)).is_empty());
+        let mut unread = none.clone();
+        unread["marks_unreadable"] = true.into();
+        assert!(private_now(&unread, Some(&was)).contains("r_a"));
+        let mut unread = none;
+        unread["labels_unreadable"] = true.into();
+        assert!(private_now(&unread, Some(&was)).contains("r_a"));
+    }
+
+    #[test]
+    fn a_pass_that_starts_the_history_takes_the_filings_too() {
+        let mut p = person();
+        p.id = "p_starts000000000000000".into();
+        filed(&p.id, "fakeprov", "1.0.0", "i_x");
+        let (_, w) = pass(&p, Held::default(), state(&[]), &standings(), "2026-11-29");
+        assert!(w.is_some());
+        let left = FILED.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!left.contains_key(&p.id));
     }
 }

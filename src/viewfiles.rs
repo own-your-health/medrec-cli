@@ -537,6 +537,8 @@ fn make(
                 // An older directory's pass leaves what a newer one's made.
                 && was.directory >= directory_made
                 && EVERY_PERSON.iter().all(|f| was.files.contains_key(*f))
+                // A history that did not read is read again.
+                && !was.history_unreadable
                 && stands(was, &h, p, |rel| store.md5(rel))?
             {
                 kept.insert(p.id.clone(), was.clone());
@@ -738,22 +740,14 @@ fn make(
         });
         // The history: what changed since the last pass, written before the
         // views with the state it was told against.
-        // One that does not read stops nothing else: the last pass's views
-        // of it stay, said unreadable, and nothing of it is written over.
+        // One that does not read stops nothing else (below); a store error
+        // is an error.
         let held = crate::history::read_all(f, p)?;
         let history = match &held.unreadable {
             None => {
                 let st = crate::standing::Standings::of(&h.sources, p, &me.idx);
                 let today = crate::model::today();
-                let mut private_now: BTreeSet<String> = crate::private::Private::of(&private)
-                    .items
-                    .into_keys()
-                    .collect();
-                // Without the marks or labels, what they made private stays
-                // so as the last pass judged it.
-                if private["marks_unreadable"] == true || private["labels_unreadable"] == true {
-                    private_now.extend(held.state.iter().flat_map(|s| s.private.clone()));
-                }
+                let private_now = crate::history::private_now(&private, held.state.as_ref());
                 let another: BTreeSet<String> = me.idx.about_another.iter().cloned().collect();
                 let now = crate::history::snapshot(&me.idx, &bills, &st, &today);
                 let present: BTreeSet<String> = now
@@ -952,9 +946,6 @@ fn stands(
     p: &Person,
     md5: impl Fn(&str) -> Result<Option<String>, CliError>,
 ) -> Result<bool, CliError> {
-    if v.history_unreadable {
-        return Ok(false);
-    }
     let own = [
         (folder::index_rel(p), &v.index),
         (folder::text_rel(p), &v.text),
