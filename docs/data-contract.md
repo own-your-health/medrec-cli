@@ -3240,7 +3240,8 @@ and these views give its 18 newest months.
   person, are in no entry of these views: medrec leaves
   them out of `records`, `documents` and `derived` as it makes the views,
   and takes `counts` and `open` again without them. An entry left with
-  nothing is not in the views. A reader recounts nothing.
+  nothing is not in the views, nor a month left with no entry, and a
+  month's `at` is its newest entry shown. A reader recounts nothing.
 - A pass that changes nothing writes no entry. A backfilled entry (`by.kind:
   "upgrade"`, `by.backfilled`, what it was counted from) has `counts` only,
   and `open` is its counts: it names nothing.

@@ -1186,9 +1186,14 @@ pub fn views(
                 v
             })
             .collect();
+        // A month of only what is hidden is in no view, and its newest
+        // entry is the newest shown.
+        let Some(at) = entries.first().map(|e| e["at"].clone()) else {
+            continue;
+        };
         index.push(json!({
             "month": m.month,
-            "at": m.entries.first().map(|e| e.at.clone()),
+            "at": at,
             "counts": counts,
             "open": open_counts,
         }));
@@ -1622,5 +1627,27 @@ mod tests {
             serde_json::from_value::<Counts>(o["counts"].clone()).unwrap(),
             e.counts
         );
+    }
+
+    #[test]
+    fn a_month_tells_only_of_what_it_shows() {
+        let mut m = month("2026-03", &["g_old", "g_hidden"]);
+        m.entries[1].at = "2026-03-20T10:00:00Z".into();
+        m.entries[1].records = Some(Items {
+            added: vec!["r_other".into()],
+            ..Items::default()
+        });
+        m.entries[1].kinds = BTreeMap::from([("r_other".into(), "condition".into())]);
+        m.entries.sort_by(|a, b| b.at.cmp(&a.at));
+        let only = month("2026-04", &[]);
+        let mut hidden_only = month("2026-05", &["g_h"]);
+        hidden_only.entries[0].records = m.entries[0].records.clone();
+        hidden_only.entries[0].kinds = m.entries[0].kinds.clone();
+        let hidden = BTreeSet::from(["r_other".to_string()]);
+        let (index, files) = views("p_test", &[hidden_only, only, m], &BTreeSet::new(), &hidden);
+        let months = index["months"].as_array().unwrap();
+        assert_eq!(months.len(), 1, "{index}");
+        assert_eq!(months[0]["at"], "2026-03-02T10:00:00Z", "{index}");
+        assert_eq!(files.len(), 1);
     }
 }
