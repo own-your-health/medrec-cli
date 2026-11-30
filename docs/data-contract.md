@@ -2071,7 +2071,7 @@ A reader decides freshness by MD5, as Drive reports it (`md5Checksum`):
   say nothing of payments or privacy, and a reader applies `bills.json`
   and `private.json` to them as it answers (Readers, below). A pass writes
   `provider-state.json` before the views, so one cut short between them
-  leaves these five stale, and a reader of these views holds them stale. A reader compares its MD5 and does not read it,
+  leaves the views of its row stale, and a reader of these views holds them stale. A reader compares its MD5 and does not read it,
   so it cannot judge from the files what a label makes private: while the
   person's `private.json` is missing or stale, one whose own rules judge the
   files counts as having none for a person who has a `provider-state.json`,
@@ -2108,7 +2108,8 @@ A reader decides freshness by MD5, as Drive reports it (`md5Checksum`):
 | `people.<id>.vaccine_tables` | CDC's vaccine tables the person's vaccines from claims were read with, `<id> <SHA-256>` each (`cvx …, cpt-cvx …`); absent when the pass that made the views had not both, since one alone names no vaccine by a CPT code (0.9.11 and later). A pass on a machine with both, and other ones, makes the person's views again; one on a machine without both leaves them, and when it makes them for another reason lists only the vaccines its tables name. |
 | `people.<id>.schedule_tables` | The vaccine schedules the person's `schedule.json` was made with, `<id> <SHA-256>` each, comma-separated (`cdsi …`); absent when the pass that made the views had none, and then the views have no `schedule.json` (0.9.12 and later). A pass on a machine with other schedules makes the person's views again; one with none leaves them, and when it makes them for another reason leaves `schedule.json` out. |
 | `people.<id>.directory` | Which provider directory the pass that made the views had: the last day it covers and when it was fetched, so that a newer one sorts after (0.9.7 and later). Absent when it had none. A pass on a machine with a newer one makes the person's views again; one with an older one or none leaves them. |
-| `people.<id>.provider_state` | The MD5 of the person's `provider-state.json`, absent when there is none (0.9.7 and later). Another one makes four of the person's views stale (above). |
+| `people.<id>.provider_state` | The MD5 of the person's `provider-state.json`, absent when there is none (0.9.7 and later). Another one makes the views of its row of the staleness table stale (above). |
+| `people.<id>.history_unreadable` | `true` when the person's history did not read (0.9.19 and later; Changes, below): the next pass makes their views again. Absent otherwise. |
 | `people.<id>.in_error` | `standing.json`'s `in_error`, as it is there: the ids of the person's records entered in error, by kind, and of their papers, `{"condition": ["r_…"], "document": ["d_…"]}`; absent when there is none (0.9.9 and later). |
 | `people.<id>.about_another` | The ids of what is in the person's chart and about somebody else (About another person, above), records and documents, in order: `["d_…", "r_…"]`; absent when there is none (0.9.9 and later). |
 | `row` | `documents`, `records`, `studies`, and `newest` and `last_import` when there are any: the person's line in `medrec_summary`'s people list, without `notes`. |
@@ -2265,7 +2266,7 @@ order. Notes are not in it; a reader adds them from `notes.md`.
 
 ### summary.json
 
-`medrec_summary`'s summary of the person without `person` and `as_of`:
+`medrec_summary`'s summary of the person without `person`, `as_of` and (0.9.19 and later) its `changes` section, which a reader makes from the history's views (Changes, below):
 `counts`, `sources`, `medications`, `conditions`, `allergies`,
 `immunizations`, `latest_results`, `recent_visits`, `bills` and `standing`
 (0.9.9 and later). Each list but `standing` is `{items, more}`, at most 25
@@ -3258,28 +3259,34 @@ and these views give its 18 newest months.
   record's and paper's fields: a views pass of a person whose views are
   made again compares with it, writes the entry and the new state, then the
   views. The history starts with the first 0.9.19 pass: that pass writes
-  the state and no entry. A history file that does not read stops nothing
-  else: the person's other views are made, the last views of the history
-  stay as they were with `unreadable: true` in `changes.json` (a
-  `changes.json` of no months when there were none), and nothing of it is
-  written over until the file is moved aside, which starts the history
-  again. Those months' `open` was judged by the `private.json` of the pass
-  that made them, not the current one, so the four MD5s above do not say
-  them current: an answer about the whole household leaves out the
-  history of a person whose `changes.json` is `unreadable`, and one about
-  that person may show its months. The MCP records tool does the same: kind
-  `changes` about the whole household leaves the person out with the
-  warning `history-unreadable`, and about the person it is an error that
-  names the file to move aside.
+  the state and no entry. A history file that does not read stops no
+  views pass: the person's other views are made, `changes.json` is
+  `{schema, person, months: [], unreadable: true}` with no month files, and
+  nothing of the history is written over; `views.json` says
+  `history_unreadable`, so each pass reads it again. A file of a later
+  medrec's schema is said so (upgrade medrec); any other is moved aside
+  with the whole `changes/` directory, which starts the history again. A
+  history with months and no `state.json` (one moved aside alone) keeps
+  every id its months name that the person no longer has out of `open` and
+  out of every entry. `medrec changes` lists such a person with
+  `unreadable: true` and no entries, and says why on stderr; `changes
+  backfill` and the records tool's `changes` about the person fail, naming
+  the file; about the whole household the tool leaves the person out with
+  the warning `history-unreadable`; the MCP summary leaves out its
+  `changes` section. While `private.json` says `marks_unreadable` or
+  `labels_unreadable`, what the last pass judged private stays so in the
+  history.
 - **Where else it shows.** `medrec changes [--person P] [--since
   YYYY-MM-DD] [--until YYYY-MM-DD] [--limit N] [--json]` lists each
   person's entries, newest first, at most `--limit` of each
   (`--json`: `schema: "medrec-changes-list/v1"`, `people` of `{person,
   person_name, kept, entries}`, without `kinds` or `base`); `kept` is
   `false` until a pass starts the history. `medrec changes backfill
-  --person P --at TIME --from VERSION --counts FILE [--write | --dry-run]`
-  adds an entry of counts only, once for each `--from`: `--at` is RFC 3339,
-  kept in UTC, within the 18 months kept, and the counts file has no key
+  --person P --at TIME --from VERSION --counts FILE [--counted-from TEXT]
+  [--write | --dry-run]` adds an entry of counts only, once for each
+  `--from`: `--counted-from` is kept as `by.backfilled` (default `the
+  sitting's count`), `--at` is RFC 3339, kept in UTC, not later than now
+  and within the 18 months kept, and the counts file has no key
   but `added`, `changed`, `removed` and `derived` (of the five lines'
   words). In
   the MCP records tool, kind `changes` (not `active`) lists each entry as

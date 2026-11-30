@@ -1520,7 +1520,7 @@ impl MedrecTools {
                     let closed: BTreeSet<String> = closed
                         .iter()
                         .cloned()
-                        .chain(held.state.iter().flat_map(|s| s.closed.clone()))
+                        .chain(held.state.iter().flat_map(crate::history::State::not_open))
                         .collect();
                     let entries = held.months.iter().flat_map(|m| &m.entries);
                     let entries = entries.map(|e| e.without(&hidden)).filter(|e| e.tells());

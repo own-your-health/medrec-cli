@@ -147,6 +147,10 @@ pub struct PersonViews {
     pub marks: Option<String>,
     #[serde(default)]
     pub linked: BTreeMap<String, LinkedFiles>,
+    /// The person's history did not read (0.9.19 and later): the next pass
+    /// makes their views again, to read it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_unreadable: bool,
     /// The code table these views' names were made with, absent when the
     /// pass that made them had none (0.9.4 and later), whatever names it
     /// carried over. A reader need not check it: a pass on a machine with
@@ -736,14 +740,20 @@ fn make(
         // views with the state it was told against.
         // One that does not read stops nothing else: the last pass's views
         // of it stay, said unreadable, and nothing of it is written over.
-        let history = match crate::history::read(f, p) {
-            Ok(held) => {
+        let held = crate::history::read_all(f, p)?;
+        let history = match &held.unreadable {
+            None => {
                 let st = crate::standing::Standings::of(&h.sources, p, &me.idx);
                 let today = crate::model::today();
-                let private_now: BTreeSet<String> = crate::private::Private::of(&private)
+                let mut private_now: BTreeSet<String> = crate::private::Private::of(&private)
                     .items
                     .into_keys()
                     .collect();
+                // Without the marks or labels, what they made private stays
+                // so as the last pass judged it.
+                if private["marks_unreadable"] == true || private["labels_unreadable"] == true {
+                    private_now.extend(held.state.iter().flat_map(|s| s.private.clone()));
+                }
                 let another: BTreeSet<String> = me.idx.about_another.iter().cloned().collect();
                 let now = crate::history::snapshot(&me.idx, &bills, &st, &today);
                 let present: BTreeSet<String> = now
@@ -759,7 +769,8 @@ fn make(
                             .filter_map(|e| e["id"].as_str().map(str::to_string)),
                     )
                     .collect();
-                let now = now.judged(held.state.as_ref(), private_now, another, &present);
+                let named = crate::history::named(&held.months);
+                let now = now.judged(held.state.as_ref(), private_now, another, &present, &named);
                 let (not_open, hidden) = (now.not_open(), now.hidden());
                 let (months, write) = crate::history::pass(p, held, now, &st, &today);
                 histories.extend(write);
@@ -769,11 +780,14 @@ fn make(
                     hidden,
                 }
             }
-            Err(e) => {
+            // One that does not read stops nothing else, and nothing of it
+            // is written over. Its views say so and show no month: what
+            // they said was judged private by another pass.
+            Some(why) => {
                 if !QUIET.load(Ordering::SeqCst) {
-                    eprintln!("warning: {e}");
+                    eprintln!("warning: {}", crate::printable(why));
                 }
-                History::Unread(last_history(store, p, last)?)
+                History::Unread
             }
         };
         let from = EventsFrom {
@@ -938,6 +952,9 @@ fn stands(
     p: &Person,
     md5: impl Fn(&str) -> Result<Option<String>, CliError>,
 ) -> Result<bool, CliError> {
+    if v.history_unreadable {
+        return Ok(false);
+    }
     let own = [
         (folder::index_rel(p), &v.index),
         (folder::text_rel(p), &v.text),
@@ -1026,45 +1043,8 @@ pub(crate) enum History {
         not_open: BTreeSet<String>,
         hidden: BTreeSet<String>,
     },
-    /// The history does not read: the last pass's views of it, by name, the
-    /// index said `unreadable`.
-    Unread(Vec<(String, String)>),
-}
-
-/// The history views the last pass wrote, its index said `unreadable`; an
-/// index of no months when there are none.
-fn last_history(
-    store: &crate::store::Store,
-    p: &Person,
-    last: Option<&PersonViews>,
-) -> Result<Vec<(String, String)>, CliError> {
-    let mut out = Vec::new();
-    let mut index = None;
-    if let Some(v) = last {
-        for name in v.files.keys() {
-            let is_month = name
-                .strip_prefix("changes-")
-                .is_some_and(crate::history::is_month_file);
-            if name != crate::history::FILE && !is_month {
-                continue;
-            }
-            let Some(text) = last_view(store, p, v, name)? else {
-                continue;
-            };
-            if name == crate::history::FILE {
-                index = serde_json::from_str::<Value>(&text).ok();
-            } else {
-                out.push((name.clone(), text));
-            }
-        }
-    }
-    let mut index = index.unwrap_or_else(|| crate::history::empty_index(&p.id));
-    index["unreadable"] = Value::Bool(true);
-    out.push((
-        crate::history::FILE.to_string(),
-        String::from_utf8(json(&index)).unwrap_or_default(),
-    ));
-    Ok(out)
+    /// The history does not read: its index says `unreadable`, of no month.
+    Unread,
 }
 
 /// The person's `code-names.json` as the last pass wrote it.
@@ -1442,10 +1422,10 @@ pub(crate) fn person(
                 put(&name, json(&v));
             }
         }
-        History::Unread(last) => {
-            for (name, text) in last {
-                put(name, text.clone().into_bytes());
-            }
+        History::Unread => {
+            let mut index = crate::history::empty_index(&p.id);
+            index["unreadable"] = Value::Bool(true);
+            put(crate::history::FILE, json(&index));
         }
     }
     if let Some(v) = &from.code_names {
@@ -1799,6 +1779,7 @@ pub(crate) fn person(
         text: text_md5,
         overrides: from.overrides,
         marks: from.marks,
+        history_unreadable: matches!(from.history, History::Unread),
         linked: from.linked,
         code_table: from.code_table,
         vaccine_tables: from.vaccines.identity().map(str::to_string),
@@ -2261,7 +2242,7 @@ pub(crate) mod tests {
             None,
             None,
             EventsFrom {
-                history: History::Unread(Vec::new()),
+                history: History::Unread,
                 events: serde_json::json!({"schema": crate::events::SCHEMA, "events": []}),
                 bills: serde_json::json!({"schema": crate::bills::SCHEMA, "bills": {}}),
                 private: serde_json::json!({"schema": crate::private::SCHEMA}),

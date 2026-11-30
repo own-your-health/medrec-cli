@@ -121,12 +121,14 @@ fn by_now() -> By {
 /// filing; of more than one, what they share; a person with none filed was
 /// changed by something else (a linked person's import, a decision), an
 /// edit.
+///
+/// A pass takes the person's filings: what a later pass of this process
+/// finds (a refresh's decisions, after its imports) was not an import.
 pub fn by_for(pid: &str) -> By {
     let filed = FILED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(pid)
-        .cloned()
+        .remove(pid)
         .unwrap_or_default();
     by_of(by_now(), &filed)
 }
@@ -180,18 +182,25 @@ pub struct State {
     pub closed: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub closed_another: BTreeSet<String>,
+    /// This write's own id: an entry told against the state names it as
+    /// its `base`. Two states alike but for it are the same.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub write: String,
 }
 
 impl State {
     /// Judge privacy as of now: `private` and `another` as this pass finds
     /// them among `present` (every id the person has now), and what left
-    /// while private or about another person kept closed.
+    /// while private or about another person kept closed. Without a state
+    /// before, every id of `named` (those the months kept name) that is
+    /// gone.
     pub fn judged(
         mut self,
         was: Option<&State>,
         private: BTreeSet<String>,
         another: BTreeSet<String>,
         present: &BTreeSet<String>,
+        named: &BTreeSet<String>,
     ) -> State {
         let left = |then: &BTreeSet<String>, kept: &BTreeSet<String>| -> BTreeSet<String> {
             then.iter()
@@ -200,13 +209,29 @@ impl State {
                 .cloned()
                 .collect()
         };
-        if let Some(w) = was {
-            self.closed = left(&w.private, &w.closed);
-            self.closed_another = left(&w.another, &w.closed_another);
+        match was {
+            Some(w) => {
+                self.closed = left(&w.private, &w.closed);
+                self.closed_another = left(&w.another, &w.closed_another);
+            }
+            // No state, and months that name ids: what is gone of them was
+            // judged by a state no longer here, and stays closed.
+            None => {
+                self.closed = left(named, &BTreeSet::new());
+                self.closed_another = self.closed.clone();
+            }
         }
         self.private = private;
+        self.write = was.map(|w| w.write.clone()).unwrap_or_default();
         self.another = another;
         self
+    }
+
+    /// Whether it says what `o` says, whatever write each is.
+    pub fn same(&self, o: &State) -> bool {
+        let mut a = self.clone();
+        a.write = o.write.clone();
+        a == *o
     }
 
     /// The ids no answer about the whole household names.
@@ -521,15 +546,16 @@ pub fn entry(
     };
     let mut records = Items::default();
     for (id, s) in &now.records {
-        kinds.insert(id.clone(), s.kind.clone());
         match was.records.get(id) {
             None => {
+                kinds.insert(id.clone(), s.kind.clone());
                 records.added.push(id.clone());
                 *counts.added.entry(s.kind.clone()).or_default() += 1;
             }
             Some(w) => {
                 let fields = differ(&w.fields, &s.fields);
                 if !fields.is_empty() {
+                    kinds.insert(id.clone(), s.kind.clone());
                     records.changed.push(ChangedItem {
                         id: id.clone(),
                         fields,
@@ -553,15 +579,16 @@ pub fn entry(
     let mut documents = Items::default();
     let paper = crate::standing::DOCUMENT;
     for (id, f) in &now.documents {
-        kinds.insert(id.clone(), paper.into());
         match was.documents.get(id) {
             None => {
+                kinds.insert(id.clone(), paper.into());
                 documents.added.push(id.clone());
                 *counts.added.entry(paper.into()).or_default() += 1;
             }
             Some(w) => {
                 let fields = differ(w, f);
                 if !fields.is_empty() {
+                    kinds.insert(id.clone(), paper.into());
                     documents.changed.push(ChangedItem {
                         id: id.clone(),
                         fields,
@@ -690,27 +717,62 @@ pub struct Held {
     pub months: Vec<Month>,
     /// The month files older than the months kept.
     pub old: Vec<String>,
+    /// Why a file of it does not read, when one does not.
+    pub unreadable: Option<String>,
 }
 
 /// Read a person's history. A file that does not read is an error, named,
 /// and nothing of it is written over.
 pub fn read(f: &Folder, p: &Person) -> Result<Held, CliError> {
+    let held = read_all(f, p)?;
+    match held.unreadable {
+        Some(why) => Err(CliError::Other(why)),
+        None => Ok(held),
+    }
+}
+
+/// [`read`], with a file that does not read said in `unreadable` and
+/// nothing else held. An error is one of the store's.
+pub fn read_all(f: &Folder, p: &Person) -> Result<Held, CliError> {
     let store = &f.store;
     let dir = dir_rel(p);
     let state_rel = format!("{dir}/{STATE}");
-    let unread = |rel: &str| {
-        CliError::Other(format!(
-            "{} does not read as medrec's history: move it aside, and the next views pass starts the history again",
-            store.display_path(rel)
-        ))
+    let unread = |rel: &str, later: bool| -> Held {
+        let why = if later {
+            format!(
+                "{} was written by a later medrec: upgrade medrec to read the history",
+                store.display_path(rel)
+            )
+        } else {
+            format!(
+                "{} does not read as medrec's history: move {} aside, and the next views pass starts the history again",
+                store.display_path(rel),
+                store.display_path(&dir)
+            )
+        };
+        Held {
+            unreadable: Some(why),
+            ..Held::default()
+        }
+    };
+    let later = |v: &Value, schema: &str| {
+        v["schema"]
+            .as_str()
+            .is_some_and(|s| s != schema && s.split('/').next() == schema.split('/').next())
     };
     let state = match store.read_text(&state_rel)? {
         Some(t) => {
-            let s: State = serde_json::from_str(&t).map_err(|_| unread(&state_rel))?;
-            if s.schema != STATE_SCHEMA || s.person != p.id {
-                return Err(unread(&state_rel));
+            let v: Value = match serde_json::from_str(&t) {
+                Ok(v) => v,
+                Err(_) => return Ok(unread(&state_rel, false)),
+            };
+            if later(&v, STATE_SCHEMA) {
+                return Ok(unread(&state_rel, true));
             }
-            Some(s)
+            match serde_json::from_value::<State>(v) {
+                Ok(s) if s.schema == STATE_SCHEMA && s.person == p.id => Some(s),
+                _ => return Ok(unread(&state_rel, false)),
+            }
         }
         None => None,
     };
@@ -738,13 +800,26 @@ pub fn read(f: &Folder, p: &Person) -> Result<Held, CliError> {
         let Some(t) = store.read_text(&rel)? else {
             continue;
         };
-        let month: Month = serde_json::from_str(&t).map_err(|_| unread(&rel))?;
-        if month.schema != SCHEMA || month.person != p.id || month.month != m {
-            return Err(unread(&rel));
+        let v: Value = match serde_json::from_str(&t) {
+            Ok(v) => v,
+            Err(_) => return Ok(unread(&rel, false)),
+        };
+        if later(&v, SCHEMA) {
+            return Ok(unread(&rel, true));
         }
-        months.push(month);
+        match serde_json::from_value::<Month>(v) {
+            Ok(month) if month.schema == SCHEMA && month.person == p.id && month.month == m => {
+                months.push(month)
+            }
+            _ => return Ok(unread(&rel, false)),
+        }
     }
-    Ok(Held { state, months, old })
+    Ok(Held {
+        state,
+        months,
+        old,
+        unreadable: None,
+    })
 }
 
 /// What a pass writes of a person's history: the state it saw, the month
@@ -788,11 +863,6 @@ impl Write {
     }
 }
 
-/// The MD5 of a state as a pass writes it.
-fn base_of(s: &State) -> String {
-    crate::hash::md5_hex(serde_json::to_string(s).unwrap_or_default().as_bytes())
-}
-
 /// The history after this pass: `held` with the entry for what changed
 /// since its state, if any, and what to write. Nothing to write when the
 /// state is as it was and no month is to go.
@@ -814,13 +884,13 @@ pub fn pass(
             };
         }
         let at = crate::model::now_rfc3339();
-        let base = base_of(was);
+        let base = was.write.clone();
         // An entry told against this same state was written by a pass whose
         // state was not: this one is told in its place.
         for m in &mut held.months {
             let mut dropped = Vec::new();
             m.entries.retain(|e| {
-                let again = e.base.as_deref() == Some(base.as_str());
+                let again = !base.is_empty() && e.base.as_deref() == Some(base.as_str());
                 if again {
                     dropped.push(e.id.clone());
                 }
@@ -832,7 +902,7 @@ pub fn pass(
             }
         }
         if let Some(mut e) = entry(was, &now, st, &by, &at, today) {
-            e.base = Some(base);
+            e.base = (!base.is_empty()).then_some(base);
             let month = at.get(..7).unwrap_or_default().to_string();
             let m = match held.months.iter_mut().find(|m| m.month == month) {
                 Some(m) => m,
@@ -867,9 +937,12 @@ pub fn pass(
         .filter(|m| touched.contains(&m.month))
         .map(|m| (month_rel(p, &m.month), m.clone()))
         .collect();
-    if held.state.as_ref() == Some(&now) && months.is_empty() && held.old.is_empty() {
+    if held.state.as_ref().is_some_and(|s| s.same(&now)) && months.is_empty() && held.old.is_empty()
+    {
         return (held.months, None);
     }
+    let mut now = now;
+    now.write = crate::ids::new("w");
     let w = Write {
         state_rel: format!("{}/{STATE}", dir_rel(p)),
         state: serde_json::to_string(&now).unwrap_or_default(),
@@ -918,7 +991,7 @@ impl Entry {
     /// them. A backfilled entry names nothing and stays.
     pub fn without(&self, hidden: &BTreeSet<String>) -> Entry {
         let mut e = self.clone();
-        if e.kinds.is_empty() || !e.kinds.keys().any(|id| hidden.contains(id)) {
+        if e.by.backfilled.is_some() || !e.kinds.keys().any(|id| hidden.contains(id)) {
             return e;
         }
         let keep = |id: &str| !hidden.contains(id);
@@ -982,7 +1055,7 @@ fn shown(e: &Entry, private: &BTreeSet<String>) -> Value {
 
 /// An entry's counts and derived lines without what is private.
 pub fn open(e: &Entry, private: &BTreeSet<String>) -> Value {
-    if e.kinds.is_empty() {
+    if e.by.backfilled.is_some() {
         // A backfilled entry names nothing.
         return json!({"counts": e.counts});
     }
@@ -1013,6 +1086,16 @@ pub fn open(e: &Entry, private: &BTreeSet<String>) -> Value {
         out["derived"] = serde_json::to_value(lines).unwrap_or(Value::Null);
     }
     out
+}
+
+/// The ids the months name.
+pub fn named(months: &[Month]) -> BTreeSet<String> {
+    months
+        .iter()
+        .flat_map(|m| &m.entries)
+        .flat_map(|e| e.kinds.keys())
+        .cloned()
+        .collect()
 }
 
 /// Whether `name` is a month file's, `YYYY-MM.json`.
@@ -1238,6 +1321,7 @@ mod tests {
             state: Some(was.clone()),
             months: months.clone(),
             old: Vec::new(),
+            unreadable: None,
         };
         let now = state(&[("r_a", "condition", "2")]);
         let (kept, w) = pass(&p, held, now, &standings(), "2026-11-29");
@@ -1249,6 +1333,7 @@ mod tests {
             state: Some(was.clone()),
             months,
             old: vec![month_rel(&p, "2000-12")],
+            unreadable: None,
         };
         let (_, w) = pass(&p, held, was, &standings(), "2026-11-29");
         assert_eq!(w.expect("a write").old, vec![month_rel(&p, "2000-12")]);
@@ -1259,11 +1344,14 @@ mod tests {
         let p = person();
         let was = state(&[("r_a", "condition", "1")]);
         let mut m = month(&crate::model::now_rfc3339()[..7], &["g_first"]);
-        m.entries[0].base = Some(base_of(&was));
+        let mut was = was;
+        was.write = "w_first".into();
+        m.entries[0].base = Some("w_first".into());
         let held = Held {
             state: Some(was),
             months: vec![m],
             old: Vec::new(),
+            unreadable: None,
         };
         let now = state(&[("r_a", "condition", "2"), ("r_b", "result", "1")]);
         let (months, w) = pass(&p, held, now, &standings(), "2026-11-29");
@@ -1282,6 +1370,7 @@ mod tests {
             BTreeSet::from(["r_a".into()]),
             BTreeSet::new(),
             &BTreeSet::new(),
+            &BTreeSet::new(),
         );
         let present = BTreeSet::from(["r_b".to_string()]);
         let now = state(&[("r_b", "condition", "1")]).judged(
@@ -1289,6 +1378,7 @@ mod tests {
             BTreeSet::new(),
             BTreeSet::new(),
             &present,
+            &BTreeSet::new(),
         );
         assert!(now.closed.contains("r_a"));
         assert!(now.not_open().contains("r_a"));
@@ -1310,6 +1400,7 @@ mod tests {
             BTreeSet::new(),
             BTreeSet::new(),
             &present,
+            &BTreeSet::new(),
         );
         assert!(!again.not_open().contains("r_a"));
     }
@@ -1348,5 +1439,83 @@ mod tests {
     fn the_oldest_month_kept_is_seventeen_before_this_one() {
         assert_eq!(oldest_kept("2026-11-29"), "2025-06");
         assert_eq!(oldest_kept("2026-01-01"), "2024-08");
+    }
+
+    #[test]
+    fn a_state_that_comes_back_keeps_the_entries_told_before() {
+        let p = person();
+        let a = state(&[("r_a", "condition", "1")]);
+        let b = state(&[("r_a", "condition", "2")]);
+        let held = Held {
+            state: Some(a.clone()),
+            ..Held::default()
+        };
+        let (months, w) = pass(&p, held, b.clone(), &standings(), "2026-11-29");
+        let w = w.expect("a write");
+        let b: State = serde_json::from_str(&w.state).unwrap();
+        let first = months[0].entries[0].id.clone();
+        // Back to A, then a pass of nothing new: the entry of A to B stays.
+        let held = Held {
+            state: Some(b),
+            months,
+            ..Held::default()
+        };
+        let (months, w) = pass(&p, held, a.clone(), &standings(), "2026-11-29");
+        let a2: State = serde_json::from_str(&w.expect("a write").state).unwrap();
+        let held = Held {
+            state: Some(a2),
+            months,
+            ..Held::default()
+        };
+        let (months, _) = pass(&p, held, a, &standings(), "2026-11-29");
+        let ids: Vec<&str> = months
+            .iter()
+            .flat_map(|m| &m.entries)
+            .map(|e| e.id.as_str())
+            .collect();
+        assert!(ids.contains(&first.as_str()), "{ids:?}");
+        assert_eq!(ids.len(), 2, "{ids:?}");
+    }
+
+    #[test]
+    fn an_entry_keeps_the_kinds_of_what_it_names_alone() {
+        let was = state(&[("r_a", "condition", "1"), ("r_b", "condition", "1")]);
+        let now = state(&[("r_a", "condition", "2"), ("r_b", "condition", "1")]);
+        let e = entry(
+            &was,
+            &now,
+            &standings(),
+            &By::kind("edit"),
+            "2026-11-29T00:00:00Z",
+            "2026-11-29",
+        )
+        .unwrap();
+        assert_eq!(e.kinds.keys().collect::<Vec<_>>(), vec!["r_a"]);
+        // Of only what is hidden, it tells nothing.
+        assert!(!e.without(&BTreeSet::from(["r_a".to_string()])).tells());
+    }
+
+    #[test]
+    fn without_a_state_what_the_months_name_and_is_gone_stays_closed() {
+        let named = BTreeSet::from(["r_gone".to_string(), "r_here".to_string()]);
+        let present = BTreeSet::from(["r_here".to_string()]);
+        let now = state(&[("r_here", "condition", "1")]).judged(
+            None,
+            BTreeSet::new(),
+            BTreeSet::new(),
+            &present,
+            &named,
+        );
+        assert!(now.not_open().contains("r_gone"));
+        assert!(now.hidden().contains("r_gone"));
+        assert!(!now.not_open().contains("r_here"));
+    }
+
+    #[test]
+    fn a_pass_takes_the_persons_filings() {
+        filed("p_takes0000000000000000", "fakeprov", "1.0.0", "i_x");
+        let _ = by_for("p_takes0000000000000000");
+        let left = FILED.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!left.contains_key("p_takes0000000000000000"));
     }
 }

@@ -3754,6 +3754,9 @@ fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), Cl
                 "--at {at} is before {oldest}, the oldest month the history keeps"
             )));
         }
+        if at.as_str() > medrec::model::now_rfc3339().as_str() {
+            return Err(CliError::Usage(format!("--at {at} is later than now")));
+        }
         let text = std::fs::read_to_string(counts)
             .map_err(|_| CliError::Usage(format!("{} does not read", counts.display())))?;
         let c: CountsIn = serde_json::from_str(&text).map_err(|e| {
@@ -3860,7 +3863,18 @@ fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), Cl
     let (f, h) = read(store, cli)?;
     let mut people = Vec::new();
     for p in medrec::people::selected(&h, a.person.as_deref())? {
-        let held = history::read(&f, p)?;
+        // One that does not read is said, and the others are listed.
+        let held = history::read_all(&f, p)?;
+        if let Some(why) = &held.unreadable {
+            if !cli.common.quiet {
+                eprintln!("warning: {}", medrec::printable(why));
+            }
+            people.push(serde_json::json!({
+                "person": p.id, "person_name": p.name, "kept": false,
+                "unreadable": true, "entries": [],
+            }));
+            continue;
+        }
         let mut hidden: BTreeSet<String> = medrec::about::shown(p, f.index(p)?)
             .about_another
             .into_iter()
@@ -3894,7 +3908,9 @@ fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), Cl
             if entries.is_empty() {
                 println!(
                     "  {}",
-                    if p["kept"] == true {
+                    if p["unreadable"] == true {
+                        "the history does not read (above)"
+                    } else if p["kept"] == true {
                         "no changes"
                     } else {
                         "no history yet: the next views pass starts it"

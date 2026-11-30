@@ -49,7 +49,7 @@
   "tools": [
     {
       "name": "medrec_summary",
-      "description": "The household's people, and one person's current medicines, conditions, allergies, immunizations, latest results, recent visits and bills due."
+      "description": "The household's people, and one person's current medicines, conditions, allergies, immunizations, latest results, recent visits, bills due and the data updates of the last 30 days."
     },
     {
       "name": "medrec_search",

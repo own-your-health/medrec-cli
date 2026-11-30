@@ -5308,6 +5308,7 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
     refused("2026-03-0\u{e9}T15:47:09Z", good);
     refused("2026-03-01T15:47:09Zjunk", good);
     refused("2001-01-01T00:00:00Z", good);
+    refused("2999-01-01T00:00:00Z", good);
     refused(
         &at,
         r#"{"add": {"condition": 1}, "changed": {"result": 1}}"#,
@@ -5334,8 +5335,8 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
     let one = e.ok(&["changes", "--person", "Robin", "--limit", "1"]);
     assert_eq!(one["people"][0]["entries"].as_array().unwrap().len(), 1);
     assert!(n > 1);
-    // A history that does not read stops no views pass: the last views of
-    // it stay, said unreadable.
+    // A history that does not read stops no views pass: its views say so,
+    // of no month, and a plain views pass reads it again once it reads.
     let state = e
         .records()
         .join("Robin Testperson")
@@ -5346,10 +5347,21 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
     e.ok(&["reindex"]);
     let index = find("changes");
     assert_eq!(index["unreadable"], true, "{index}");
-    assert!(!index["months"].as_array().unwrap().is_empty(), "{index}");
+    assert!(index["months"].as_array().unwrap().is_empty(), "{index}");
+    let month_views = || {
+        std::fs::read_dir(&views)
+            .unwrap()
+            .flatten()
+            .filter(|f| f.file_name().to_string_lossy().starts_with("changes-"))
+            .count()
+    };
+    assert_eq!(month_views(), 0);
     assert_eq!(std::fs::read(&state).unwrap(), b"not json");
+    let listed = e.ok(&["changes", "--person", "Robin"]);
+    assert_eq!(listed["people"][0]["unreadable"], true, "{listed}");
     std::fs::write(&state, kept).unwrap();
-    e.ok(&["reindex"]);
+    e.ok(&["views", "write"]);
     assert!(find("changes").get("unreadable").is_none());
+    assert!(month_views() > 0);
     let _ = std::fs::remove_dir_all(&e.root);
 }
