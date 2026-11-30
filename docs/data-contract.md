@@ -3766,7 +3766,10 @@ readers ship with medrec:
     visit or claim, so it pays none`, `the same as the
     source's payment`, or `paid no visit`. It never carries the card's
     digits. An answer about the whole household leaves out a private
-    charge, and the id of a private event. Each is worked
+    charge, and one in `unjudged_cards`, and counts each in its
+    `private-left-out` warning; its `name` never brings one back, since
+    every charge has the same title. It leaves out the id of a private
+    event too. Each is worked
     out as the call is answered, from `bills.json` and the day.
   - a document's text is its `text.json` entry. Pages are the form feeds
     between `pdftotext` pages, shown as `--- page N ---`.

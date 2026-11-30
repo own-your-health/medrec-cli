@@ -1789,7 +1789,9 @@ impl MedrecTools {
                             continue;
                         };
                         let date = c["on"].as_str().map(str::to_string);
-                        // A private one is left out by `keep`, which counts it.
+                        // A private one is left out by `keep`, which counts it;
+                        // its title is the same for every charge, so no name
+                        // opens it there.
                         if doc_type.is_some_and(|t| t != "payment") || !r.holds(date.as_deref()) {
                             continue;
                         }
@@ -1845,7 +1847,9 @@ impl MedrecTools {
             let date = || b.date.cmp(&a.date).then(a.title.cmp(&b.title));
             a.group.cmp(&b.group).then_with(date)
         });
-        let (mut items, left_out) = private.keep(items, |i| open(&i.title));
+        let (mut items, left_out) = private.keep(items, |i| {
+            open(&i.title) && (person.is_some() || !i.id.starts_with("c_"))
+        });
         // A document's row shows none of its text.
         for i in items.iter_mut().filter(|i| i.kind != "document") {
             i.not_shown = private.parts.says(&i.id).map(str::to_string);

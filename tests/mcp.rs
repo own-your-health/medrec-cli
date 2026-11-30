@@ -474,6 +474,16 @@ fn a_sources_bill_is_listed_with_the_bills() {
     );
     // Left out, and counted as left out.
     assert!(left_out(&everyone), "{everyone}");
+    // A card charge's title is the same for every charge: no name opens a
+    // private one in an answer about the whole household.
+    for word in ["card", "charge", "Card charge 99.00 USD", "USD"] {
+        let v = call(&t, RECORDS, json!({"kind": "bills", "name": word}));
+        let v = assert_fits(&t, RECORDS, &v).clone();
+        assert!(
+            !v.to_string().contains(card["id"].as_str().unwrap()),
+            "{word}: {v}"
+        );
+    }
     let robin = call(&t, RECORDS, json!({"kind": "bills", "person": "Robin"}));
     let robin = assert_fits(&t, RECORDS, &robin).clone();
     assert!(
@@ -540,6 +550,9 @@ fn a_sources_bill_is_listed_with_the_bills() {
     let all = assert_fits(&t, RECORDS, &all).clone();
     assert!(!all.to_string().contains(&alone), "{all}");
     assert!(left_out(&all), "{all}");
+    let named = call(&t, RECORDS, json!({"kind": "bills", "name": "charge"}));
+    let named = assert_fits(&t, RECORDS, &named).clone();
+    assert!(!named.to_string().contains(&alone), "{named}");
     assert!(
         all.to_string().contains(card["id"].as_str().unwrap()),
         "{all}"
