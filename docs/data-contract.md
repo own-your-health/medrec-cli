@@ -3263,7 +3263,14 @@ and these views give its 18 newest months.
   stay as they were with `unreadable: true` in `changes.json` (a
   `changes.json` of no months when there were none), and nothing of it is
   written over until the file is moved aside, which starts the history
-  again.
+  again. Those months' `open` was judged by the `private.json` of the pass
+  that made them, not the current one, so the four MD5s above do not say
+  them current: an answer about the whole household leaves out the
+  history of a person whose `changes.json` is `unreadable`, and one about
+  that person may show its months. The MCP records tool does the same: kind
+  `changes` about the whole household leaves the person out with the
+  warning `history-unreadable`, and about the person it is an error that
+  names the file to move aside.
 - **Where else it shows.** `medrec changes [--person P] [--since
   YYYY-MM-DD] [--until YYYY-MM-DD] [--limit N] [--json]` lists each
   person's entries, newest first, at most `--limit` of each

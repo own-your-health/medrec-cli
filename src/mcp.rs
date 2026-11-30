@@ -1323,6 +1323,9 @@ impl MedrecTools {
         let named =
             |title: &str| name.is_none_or(|n| classify::fold(title).contains(&classify::fold(n)));
         let today = today();
+        // The people whose history does not read, left out of an answer
+        // about the whole household.
+        let mut unread_history: Vec<String> = Vec::new();
         let mut items: Vec<Item> = Vec::new();
         let mut private = PrivateItems::of(&f, &h, &selected)?;
         private.parts.named(person);
@@ -1497,7 +1500,16 @@ impl MedrecTools {
                     .cloned()
                     .collect();
                 for p in &selected {
-                    let held = crate::history::read(&f, p)?;
+                    // About one person, the error says which file to move
+                    // aside; about the household, the others still answer.
+                    let held = match crate::history::read(&f, p) {
+                        Ok(held) => held,
+                        Err(_) if person.is_none() => {
+                            unread_history.push(p.name.clone());
+                            continue;
+                        }
+                        Err(e) => return Err(e.into()),
+                    };
                     let mut hidden: BTreeSet<String> = crate::about::shown(p, f.index(p)?)
                         .about_another
                         .into_iter()
@@ -1781,6 +1793,15 @@ impl MedrecTools {
         };
         let mut out = page.page(items, narrow)?;
         warn_labels(&mut out);
+        if !unread_history.is_empty() {
+            out.warn(
+                "history-unreadable",
+                format!(
+                    "the history of {} does not read and is left out: `medrec changes --person` names the file",
+                    unread_history.join(", ")
+                ),
+            );
+        }
         // Only for the people on the page, and after the private items are
         // out: what is kept is decided from the source's own words.
         if a.kind == Kind::Conditions {

@@ -5814,4 +5814,22 @@ fn the_changes_kind_lists_each_update_and_holds_back_what_is_private() {
     let r = call(&t, RECORDS, json!({"kind": "changes", "person": "Robin"}));
     let v = assert_fits(&t, RECORDS, &r).clone();
     assert!(v.to_string().contains(&condition), "{v}");
+    // A history that does not read: left out of the household's answer,
+    // with a warning, and an error about the person.
+    let state = e
+        .records()
+        .join("Robin Testperson")
+        .join("changes")
+        .join("state.json");
+    std::fs::write(&state, "not json").unwrap();
+    let r = call(&t, RECORDS, json!({"kind": "changes"}));
+    let v = assert_fits(&t, RECORDS, &r).clone();
+    assert!(v["items"].as_array().unwrap().is_empty(), "{v}");
+    assert!(v.to_string().contains("history-unreadable"), "{v}");
+    let r = call(&t, RECORDS, json!({"kind": "changes", "person": "Robin"}));
+    assert!(
+        r.is_error() && r.text().contains("state.json"),
+        "{}",
+        r.text()
+    );
 }
