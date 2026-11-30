@@ -86,7 +86,7 @@ jobs:
           for t in ${{ matrix.targets }}; do
             rustup target add "$t"
             cargo build --release --locked --target "$t"
-            tar -C "target/$t/release" -czf "medrec-$t.tar.gz" medrec
+            tar -czf "medrec-$t.tar.gz" -C "target/$t/release" medrec -C "$GITHUB_WORKSPACE" NOTICE
             sha256 "medrec-$t.tar.gz" > "medrec-$t.tar.gz.sha256"
             mkdir -p "bin/$t"
             cp "target/$t/release/medrec" "bin/$t/"
@@ -152,7 +152,7 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           stage="$RUNNER_TEMP/medrec"
           mkdir -p "$stage/server/linux"
-          cp packaging/mcpb/manifest.json LICENSE "$stage/"
+          cp packaging/mcpb/manifest.json LICENSE NOTICE "$stage/"
           cp bin/universal-apple-darwin/medrec "$stage/server/medrec"
           cp bin/x86_64-unknown-linux-gnu/medrec "$stage/server/linux/medrec"
           # Artifacts drop the executable bit; the .mcpb keeps what it is given.

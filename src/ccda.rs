@@ -252,29 +252,58 @@ enum Kind {
     Procedures,
 }
 
-const SECTIONS: &[(&str, &str, Kind)] = &[
-    ("2.16.840.1.113883.10.20.22.2.5", "11450-4", Kind::Problems),
+/// The C-CDA sections medrec reads, by template and by LOINC code, each with
+/// the code's LOINC long common name beside it, as LOINC's license asks of
+/// software that carries its codes. The names are from NLM's Clinical Table
+/// Search Service (`clinicaltables.nlm.nih.gov/api/loinc_items/v3`,
+/// `LONG_COMMON_NAME`), read 2026-11-29. Nothing matches by these names.
+const SECTIONS: &[(&str, &str, &str, Kind)] = &[
+    (
+        "2.16.840.1.113883.10.20.22.2.5",
+        "11450-4",
+        "Problem list - Reported",
+        Kind::Problems,
+    ),
     (
         "2.16.840.1.113883.10.20.22.2.1",
         "10160-0",
+        "History of Medication use Narrative",
         Kind::Medications,
     ),
-    ("2.16.840.1.113883.10.20.22.2.6", "48765-2", Kind::Allergies),
-    ("2.16.840.1.113883.10.20.22.2.3", "30954-2", Kind::Results),
-    ("2.16.840.1.113883.10.20.22.2.4", "8716-3", Kind::Vitals),
+    (
+        "2.16.840.1.113883.10.20.22.2.6",
+        "48765-2",
+        "Allergies and adverse reactions Document",
+        Kind::Allergies,
+    ),
+    (
+        "2.16.840.1.113883.10.20.22.2.3",
+        "30954-2",
+        "Relevant diagnostic tests/laboratory data note",
+        Kind::Results,
+    ),
+    (
+        "2.16.840.1.113883.10.20.22.2.4",
+        "8716-3",
+        "Vital signs note",
+        Kind::Vitals,
+    ),
     (
         "2.16.840.1.113883.10.20.22.2.2",
         "11369-6",
+        "History of Immunization note",
         Kind::Immunizations,
     ),
     (
         "2.16.840.1.113883.10.20.22.2.22",
         "46240-8",
+        "History of Hospitalizations+Outpatient visits Narrative",
         Kind::Encounters,
     ),
     (
         "2.16.840.1.113883.10.20.22.2.7",
         "47519-4",
+        "History of Procedures Document",
         Kind::Procedures,
     ),
 ];
@@ -282,7 +311,7 @@ const SECTIONS: &[(&str, &str, Kind)] = &[
 const LOINC_OID: &str = "2.16.840.1.113883.6.1";
 
 fn section_kind(s: &Node) -> Option<(Kind, &'static str)> {
-    let by_template = SECTIONS.iter().find(|(root, _, _)| {
+    let by_template = SECTIONS.iter().find(|(root, _, _, _)| {
         s.all("templateId").any(|t| {
             let r = t.attr("root").unwrap_or("");
             r == *root || r.strip_prefix(*root) == Some(".1")
@@ -294,11 +323,11 @@ fn section_kind(s: &Node) -> Option<(Kind, &'static str)> {
             return None;
         }
         let code = c.attr("code")?;
-        SECTIONS.iter().find(|(_, loinc, _)| *loinc == code)
+        SECTIONS.iter().find(|(_, loinc, _, _)| *loinc == code)
     };
     by_template
         .or_else(by_code)
-        .map(|(_, loinc, k)| (*k, *loinc))
+        .map(|(_, loinc, _, k)| (*k, *loinc))
 }
 
 /// Every section of the document's body, those inside sections too.

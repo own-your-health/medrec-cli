@@ -1159,3 +1159,7 @@ What the server does and does not do:
 ## License
 
 Copyright (C) 2026 Caleb Piekstra. Licensed under the GNU Affero General Public License, version 3 only (AGPL-3.0-only); see LICENSE. Releases up to and including v0.9.0 were published under MIT OR Apache-2.0.
+
+medrec carries the LOINC codes of the questionnaires, C-CDA sections and blood pressure parts it reads, each with its LOINC long common name in the source. NOTICE, also in every release archive, holds this notice:
+
+This material contains content from LOINC (http://loinc.org). LOINC is copyright © Regenstrief Institute, Inc. and the Logical Observation Identifiers Names and Codes (LOINC) Committee and is available at no cost under the license at http://loinc.org/license. LOINC® is a registered United States trademark of Regenstrief Institute, Inc.
