@@ -5254,6 +5254,17 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
     );
     let done = backfill(true);
     assert_eq!(done["written"], true, "{done}");
+    let index = find("changes");
+    let months: Vec<&str> = index["months"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["month"].as_str().unwrap())
+        .collect();
+    assert!(
+        months.contains(&"2026-03"),
+        "the backfill is in the views: {index}"
+    );
     assert_eq!(backfill(true)["already"], true);
     let all = e.ok(&["changes", "--person", "Robin"]);
     let entries = all["people"][0]["entries"].as_array().unwrap();

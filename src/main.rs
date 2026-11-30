@@ -3775,7 +3775,9 @@ fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), Cl
         };
         let written = if *write && !already {
             history::add(&f, p, entry.clone())?;
-            medrec::viewfiles::sync(&f, false)?;
+            // The person's views stand by their index, which a backfill does
+            // not change: all are made again, so the entry is in them.
+            medrec::viewfiles::sync(&f, true)?;
             true
         } else {
             false

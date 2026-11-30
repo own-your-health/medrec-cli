@@ -2060,11 +2060,13 @@ A reader decides freshness by MD5, as Drive reports it (`md5Checksum`):
 
   | Differs from `views.json` | Stale |
   |---|---|
-  | `overrides.json`'s MD5 from `overrides` | `events.json`, `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
-  | a linked person's `index.json` or `text.json` MD5 from `linked` | `events.json`, `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
-  | `marks.json`'s MD5 from `marks` (0.9.1 and later) | `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
-  | `provider-state.json`'s MD5 from `provider_state` (0.9.7 and later) | `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
+  | `overrides.json`'s MD5 from `overrides` | `events.json`, `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json`, `changes.json`, `changes-YYYY-MM.json` |
+  | a linked person's `index.json` or `text.json` MD5 from `linked` | `events.json`, `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json`, `changes.json`, `changes-YYYY-MM.json` |
+  | `marks.json`'s MD5 from `marks` (0.9.1 and later) | `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json`, `changes.json`, `changes-YYYY-MM.json` |
+  | `provider-state.json`'s MD5 from `provider_state` (0.9.7 and later) | `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json`, `changes.json`, `changes-YYYY-MM.json` |
 
+  The history's views are stale with `private.json`, whose ids `open`
+  leaves out (Changes, below).
   No other view reads those files: `summary.json` and `documents.json`
   say nothing of payments or privacy, and a reader applies `bills.json`
   and `private.json` to them as it answers (Readers, below). A pass writes
@@ -3221,14 +3223,19 @@ and these views give its 18 newest months.
     derived: {what: {kind: n}}}`, each map absent when empty. A kind is a
     record kind, `document` or `event`;
   - `open`: `{counts, derived}`, the same without the ids private now.
+- **About another person.** The ids in `views.json`
+  `people.<id>.about_another` are in no entry of these views: medrec leaves
+  them out of `records`, `documents` and `derived` as it makes the views,
+  and takes `counts` and `open` again without them. An entry left with
+  nothing is not in the views. A reader recounts nothing.
 - A pass that changes nothing writes no entry. A backfilled entry (`by.kind:
   "upgrade"`, `by.backfilled`, what it was counted from) has `counts` only,
   and `open` is its counts: it names nothing.
 - **Privacy.** An entry names ids that may be private, judged by
   `private.json` when the views are made, so a record marked private later
-  leaves `open` too. An answer about the whole household leaves out every
-  private id, uses `open`, and leaves out an entry whose `open` counts
-  nothing. A reader of medrec 0.9.19's contract must do this; the views'
+  leaves `open` too. An answer about the whole household takes from an
+  entry only `by` and `open`, never its `records`, `documents`, `derived`
+  or `counts`, and leaves out an entry whose `open` counts nothing. A reader of medrec 0.9.19's contract must do this; the views'
   `reader` is 0.9.19.
 - **In the folder.** `<Person>/changes/YYYY-MM.json` holds a month of
   entries in the same shape, with `kinds` (each id's kind) in place of
