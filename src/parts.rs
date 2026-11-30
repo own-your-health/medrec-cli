@@ -137,7 +137,8 @@ impl OfClaim {
     }
 }
 
-/// How many services are left out of an event.
+/// What is said of the services left out of an event: never how many, and
+/// only that some are (`n` is not 0).
 pub fn services_not_shown(n: usize) -> String {
     let of = OfClaim {
         lines: (0..n).collect(),

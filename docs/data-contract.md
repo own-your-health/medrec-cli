@@ -3296,8 +3296,11 @@ of are gone, so medrec keeps it in the person's folder (`changes/`, below)
 and these views give its 18 newest months.
 
 - **`changes.json`**: `{schema: "medrec-changes-index/v1", person, months}`.
-  Each month, newest first, is `{month: "YYYY-MM", at, open}`: `at` is its
-  newest entry's, and `open` is its entries' `open` counts summed. The
+  Each month, newest first, is `{month: "YYYY-MM", at, open}`: `open` is
+  its entries' `open` counts summed, and `at` is the time of its newest
+  entry with anything open, absent when none has (0.9.20 and later; 0.9.19
+  gave its newest entry's). A shared screen skips a month whose `open`
+  counts nothing, since it would tell that only private items changed then. The
   index has no `counts` (0.9.20 and later; 0.9.19's had them): beside
   `open`, they would tell how much of the month is private. The month's
   own entries keep both.
@@ -3345,8 +3348,7 @@ and these views give its 18 newest months.
   person, are in no entry of these views: medrec leaves
   them out of `records`, `documents` and `derived` as it makes the views,
   and counts each entry's `counts` and `open` again without them. An entry left with
-  nothing is not in the views, nor a month left with no entry, and a
-  month's `at` is its newest entry shown. A reader recounts nothing.
+  nothing is not in the views, nor a month left with no entry. A reader recounts nothing.
 - A pass that changes nothing writes no entry. A backfilled entry (`by.kind:
   "upgrade"`, `by.backfilled`, what it was counted from) has `counts` only,
   and `open` is its counts: it names nothing.
@@ -3574,8 +3576,9 @@ nothing is private.
     `place_from`, `clinicians`, `money` and `differences` its members that are
     not private do not say as `events.json` has it: as they say it, null where
     they say nothing; and `expected` too where they make it another `kind`. A
-    paper that is private tells no alias there. Its `says` counts the private
-    lines of its open claims, absent when they have none. In its `members`, a
+    paper that is private tells no alias there. Its `says` is "services not
+    shown" when its open claims have private lines, never how many, and
+    absent when they have none. In its `members`, a
     claim with a part is named by the part's `display`.
   - `says` is what is left out, for the item's own row, by its kinds and
     never how many (0.9.20 and later; earlier versions counted them):
@@ -3604,8 +3607,10 @@ nothing is private.
   of their own; absent when there are none.
 - **A private item in an open event** (0.9.9 and later). An event stays open
   with a private result or paper in it. Where a reader leaves the item out, it
-  leaves it out of the event's `members`, with its name, date and id, and may
-  say how many it left out.
+  leaves it out of the event's `members`, with its name, date and id. In an
+  answer about the whole household it says nothing of how many it left out,
+  nor whether it left out any (0.9.20 and later; earlier, a reader could say
+  how many).
 - **The household has the last word** (`marks.json` `private`, above). A
   mark `true` makes an item private, with the area the rules give it, else
   `household`. A mark `false` takes it out, even as a member of a private
