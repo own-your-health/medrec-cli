@@ -36,6 +36,16 @@ their own logins in the macOS Keychain under their own names. medrec runs
 them as bounded subprocesses and passes only a patient id, an organization
 and a date.
 
+`medrec bills cards` (0.9.20 and later) also runs `hh data spending
+transactions` as a bounded subprocess, under `hh`'s own sign-in to
+Huishouden, passing only a date range and, if given, a household; it
+discards `hh`'s stderr and writes nothing to Spending. With `--write` it
+copies the charges of the shops of a person's visits (the shop, day,
+amount, Spending's transaction id and the card's last four digits) into that
+person's `marks.json`, and the views show them in `bills.json`. Spending's
+own access rules do not follow them: anyone the records folder is shared
+with can read them.
+
 The sign-in asks Google for `drive.file` unless given `--scope full`. Under
 `drive.file` its token reaches only the files a client of the household's
 Cloud project created, not the rest of the Drive: every OAuth client in one

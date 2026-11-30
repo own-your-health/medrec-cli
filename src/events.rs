@@ -128,7 +128,12 @@ pub(crate) fn day(s: &str) -> Option<Day> {
     crate::refresh::time::parse(&format!("{d}T00:00:00Z")).map(|t| t.div_euclid(86_400))
 }
 
-pub(crate) fn iso(d: Day) -> String {
+/// [`day`], for callers outside the crate.
+pub fn day_of(s: &str) -> Option<Day> {
+    day(s)
+}
+
+pub fn iso(d: Day) -> String {
     crate::refresh::time::fmt(d * 86_400)[..10].to_string()
 }
 

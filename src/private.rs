@@ -690,8 +690,23 @@ pub fn build(
     }
     // A document tied to a private one is private.
     let mut ties = papers_tied(idx);
-    let bills = crate::bills::build(p, idx, texts, &built.events, &[]);
+    let bills = crate::bills::build_with_cards(p, idx, texts, &built.events, &[], &all_marks.cards);
     ties.extend(crate::bills::ties(&bills));
+    // A charge near no event and the same as no source's payment: nothing
+    // judges it, so the household's answers hold it back.
+    let unjudged: Vec<String> = bills["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| {
+            // One another person's visits fit too: what is private of theirs
+            // is not judged here.
+            let alone =
+                c["events"].as_array().is_none_or(Vec::is_empty) && c.get("same_as").is_none();
+            alone || c["other_person"] == true
+        })
+        .filter_map(|c| c["card"].as_str().map(str::to_string))
+        .collect();
     // What a source's bill follows: the claim it bills and its event.
     let follows = crate::bills::record_ties(&bills);
     if let Some(whole) = &built.whole {
@@ -760,7 +775,7 @@ pub fn build(
     }
 
     let mut out = json!({"schema": SCHEMA, "person": p.id,
-        "records": {}, "documents": {}, "events": {}, "studies": {}});
+        "records": {}, "documents": {}, "events": {}, "studies": {}, "cards": {}});
     let heads = idx.records.iter().filter(|r| crate::panels::heads(r));
     let heads: BTreeSet<&str> = heads.map(|r| r.id.as_str()).collect();
     for (id, w) in items {
@@ -769,6 +784,7 @@ pub fn build(
             Some("d_") => "documents",
             Some("e_") => "events",
             Some("m_") => "studies",
+            Some("c_") => "cards",
             _ => continue,
         };
         let mut v = w.json();
@@ -779,6 +795,9 @@ pub fn build(
     }
     if !unreported.is_empty() {
         out["unreported_studies"] = unreported.into();
+    }
+    if !unjudged.is_empty() {
+        out["unjudged_cards"] = unjudged.into();
     }
     let of_fields = Judges {
         clinicians: &clinicians,
@@ -1301,28 +1320,34 @@ pub struct Private {
     pub items: BTreeMap<String, String>,
     /// Studies no report judges: held back from household-wide answers.
     pub unreported_studies: Vec<String>,
+    /// Card charges near no event and the same as no payment, and those
+    /// another person's visits fit too: held back from household-wide
+    /// answers (0.9.20 and later).
+    pub unjudged_cards: Vec<String>,
 }
 
 impl Private {
     /// From a `private.json`.
     pub fn of(v: &Value) -> Private {
         let mut items = BTreeMap::new();
-        for kind in ["records", "documents", "events", "studies"] {
+        for kind in ["records", "documents", "events", "studies", "cards"] {
             for (id, w) in v[kind].as_object().into_iter().flatten() {
                 if let Some(a) = w["area"].as_str() {
                     items.insert(id.clone(), a.to_string());
                 }
             }
         }
-        let unreported_studies = v["unreported_studies"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|x| x.as_str().map(str::to_string))
-            .collect();
+        let ids = |k: &str| -> Vec<String> {
+            v[k].as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        };
         Private {
             items,
-            unreported_studies,
+            unreported_studies: ids("unreported_studies"),
+            unjudged_cards: ids("unjudged_cards"),
         }
     }
 

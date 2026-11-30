@@ -40,6 +40,22 @@ pub struct Marks {
     /// Clinicians they said are of no private area (0.9.10 and later).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clinicians: Vec<crate::clinicians::Opened>,
+    /// The card charges `medrec bills cards --write` kept, each of an
+    /// organization the person's events are of (0.9.20 and later). A write
+    /// replaces those of the days it read, except a day Spending cut short
+    /// that it does not give again, and keeps those of other days
+    /// ([`crate::cards::merged`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<crate::cards::Charge>,
+    /// The Spending ids of refunds a write applied to a kept charge, or that
+    /// cancelled a charge of a shop of the person's visits in a read (0.9.20
+    /// and later), so that none cancels twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards_refunds: Vec<String>,
+    /// When the last write read Spending, and the first and last days it
+    /// read (`YYYY-MM-DD`): of that write only, not of every charge kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cards_read: Option<crate::cards::ReadAt>,
     /// What a later medrec writes here, kept as it is.
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -56,6 +72,9 @@ impl Marks {
             providers: Vec::new(),
             providers_undone: Vec::new(),
             clinicians: Vec::new(),
+            cards: Vec::new(),
+            cards_refunds: Vec::new(),
+            cards_read: None,
             other: Map::new(),
         }
     }

@@ -830,9 +830,10 @@ enum EventsCmd {
 #[derive(Subcommand, Debug)]
 enum BillsCmd {
     /// Bills, newest first, with what is paid and left; then those worth
-    /// a call, a source's self-paid subscriptions and the shares not billed
-    /// yet. `--limit` bounds the bills; the other lists are given whole.
-    /// `--json` also has a source's `payments`.
+    /// a call, the card charges and what each paid (0.9.20 and later), a
+    /// source's self-paid subscriptions and the shares not billed yet.
+    /// `--limit` bounds the bills; the other lists are given whole. `--json`
+    /// also has a source's `payments` and the card charges, `cards`.
     List {
         #[arg(long)]
         person: Option<String>,
@@ -857,6 +858,34 @@ enum BillsCmd {
     },
     /// Drop a marked payment.
     Undo { id: String },
+    /// Card charges as evidence of what was paid at a visit (0.9.20 and
+    /// later): read from Huishouden Spending through `hh data spending
+    /// transactions`, as the signed-in person, and never written there. A
+    /// dry run of counts unless `--write`, which keeps each person's charges
+    /// in their marks.json for the bills to match.
+    Cards {
+        #[arg(long)]
+        person: Option<String>,
+        /// The first day read (YYYY-MM-DD); 365 days before today when not
+        /// given. It reads to today.
+        #[arg(long)]
+        since: Option<String>,
+        /// Spending's household, when the signed-in person has more than one.
+        #[arg(long)]
+        household: Option<String>,
+        /// A Spending read saved as a file, in place of running `hh` (whose
+        /// `--household` it then cannot take).
+        #[arg(long, value_name = "FILE", conflicts_with = "household")]
+        transactions: Option<PathBuf>,
+        /// Keep the charges in each person's marks.json. With `--person`,
+        /// other people's marks.json may change too: shared charges are
+        /// judged again, a refund takes away their kept copy of the charge,
+        /// and the refunds are remembered. The answer lists under `others`
+        /// those whose kept charges change; one for whom only a refund is
+        /// remembered is saved and not listed.
+        #[arg(long)]
+        write: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1891,6 +1920,324 @@ fn owner_of<'a>(
     )))
 }
 
+/// `medrec bills cards`: read Spending (or `--transactions`), keep each
+/// person's charges, and say in counts what the bills would make of them.
+fn bills_cards(
+    cli: &Cli,
+    store: &ConfigStore,
+    person: Option<&str>,
+    since: Option<&str>,
+    household: Option<&str>,
+    transactions: Option<&std::path::Path>,
+    write: bool,
+) -> Result<(), CliError> {
+    use medrec::cards;
+    let today = medrec::model::today();
+    let since = match since {
+        // The day as YYYY-MM-DD, so it compares with the charges' days.
+        Some(s) => pk_cli_core::dates::fmt_iso(pk_cli_core::dates::parse_iso(s)?),
+        None => {
+            let t = medrec::events::day_of(&today)
+                .ok_or_else(|| CliError::Other("today's date does not read".into()))?;
+            medrec::events::iso(t - 365)
+        }
+    };
+    if since > today {
+        return Err(CliError::Usage("--since is after today".into()));
+    }
+    // Its people first, so a wrong --person reads nothing of Spending; the
+    // folder's lock is taken only once Spending is read.
+    let cfg = load(store, cli)?;
+    {
+        let f = Folder::open(&cfg, Access::Read)?;
+        medrec::people::selected(&f.household()?, person)?;
+    }
+    let read = match transactions {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).map_err(|_| {
+                CliError::Usage(format!(
+                    "{} does not read",
+                    medrec::printable(&path.display().to_string())
+                ))
+            })?;
+            let v: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|_| CliError::Usage("--transactions is not JSON".into()))?;
+            cards::parse(&v).map_err(|m| CliError::Usage(format!("--transactions: {m}")))?
+        }
+        None => {
+            let mut r = cards::read_spending(&since, &today, household, cfg.import_timeout())?;
+            // hh is asked for every day from --since to today.
+            r.spans = vec![(since.clone(), today.clone())];
+            r
+        }
+    };
+    // A file covers the days its pages say: what was kept of others stays,
+    // as of a day Spending cut short.
+    let uncovered = read.uncovered(&since, &today);
+    let keep_days: std::collections::BTreeSet<String> =
+        read.cut.union(&uncovered).cloned().collect();
+    let f = Folder::open(&cfg, if write { Access::Write } else { Access::Read })?;
+    let h = f.household()?;
+    let selected = medrec::people::selected(&h, person)?;
+    let (mut charges, cleaned, lone_refunds, spent) = cards::charges(&read.transactions);
+    charges.retain(|c| c.date.as_str() >= since.as_str() && c.date.as_str() <= today.as_str());
+    // Every person's marks first: a write saves nobody's unless all read.
+    let mut all_marks: std::collections::BTreeMap<String, medrec::marks::Marks> =
+        Default::default();
+    for p in &h.people {
+        let Some(m) = f.marks_if_readable(p)? else {
+            return Err(CliError::Other(format!(
+                "{}'s marks.json does not read: fix or remove it first; nothing was written",
+                medrec::printable(&p.name)
+            )));
+        };
+        all_marks.insert(p.id.clone(), m);
+    }
+    // The refunds a write applied already, for anyone in the household.
+    let mut applied: std::collections::BTreeSet<String> = all_marks
+        .values()
+        .flat_map(|m| m.cards_refunds.iter().cloned())
+        .collect();
+    let mut events_of: std::collections::BTreeMap<String, serde_json::Value> = Default::default();
+    for p in &h.people {
+        events_of.insert(p.id.clone(), medrec::events::of_person(&f, &h, p)?);
+    }
+    // What each person keeps after this read: the selected their merged
+    // charges, the others what they kept.
+    let mut kept_of: std::collections::BTreeMap<String, Vec<cards::Charge>> = Default::default();
+    for p in &h.people {
+        let marks = &all_marks[&p.id];
+        let kept = if selected.iter().any(|q| q.id == p.id) {
+            let read_now = cards::of_person(&charges, &events_of[&p.id]);
+            // What was kept of days this read did not cover, or of a day
+            // Spending cut short, stays.
+            cards::merged(&marks.cards, read_now, &since, &today, &keep_days)
+        } else {
+            marks.cards.clone()
+        };
+        kept_of.insert(p.id.clone(), kept);
+    }
+    let mut refunds_of: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut refunded_of: std::collections::BTreeMap<String, usize> = Default::default();
+    // A charge the read cancelled goes from everyone who kept it, asked for
+    // or not. Who kept it is told by their marks.json: a day the read
+    // replaces has dropped it from the merged charges already.
+    for (refund, c) in &spent {
+        for (pid, cs) in kept_of.iter_mut() {
+            let before = cs.len();
+            cs.retain(|k| k.transaction != c.transaction);
+            let had = all_marks[pid]
+                .cards
+                .iter()
+                .any(|k| k.transaction == c.transaction);
+            if had || cs.len() < before {
+                refunds_of
+                    .entry(pid.clone())
+                    .or_default()
+                    .push(refund.clone());
+                *refunded_of.entry(pid.clone()).or_default() += 1;
+            }
+        }
+    }
+    // A refund read now of a charge kept from days not read takes it away
+    // from everyone who keeps it.
+    let mut pool: Vec<cards::Charge> = Vec::new();
+    for cs in kept_of.values() {
+        for c in cs {
+            if !pool.iter().any(|x| x.transaction == c.transaction) {
+                pool.push(c.clone());
+            }
+        }
+    }
+    pool.sort_by(|a, b| a.date.cmp(&b.date).then(a.transaction.cmp(&b.transaction)));
+    let taken = cards::refund_kept(&mut pool, &lone_refunds, &applied);
+    for (refund, tx) in &taken {
+        applied.insert(refund.clone());
+        for (pid, cs) in kept_of.iter_mut() {
+            let before = cs.len();
+            cs.retain(|c| &c.transaction != tx);
+            if cs.len() < before {
+                refunds_of
+                    .entry(pid.clone())
+                    .or_default()
+                    .push(refund.clone());
+                *refunded_of.entry(pid.clone()).or_default() += 1;
+            }
+        }
+    }
+    // A refund that cancelled a charge in the read is remembered by each
+    // person with a visit of its shop, so that a later read holding it
+    // alone spends it on nothing.
+    for (refund, c) in &spent {
+        for p in &h.people {
+            let shop_of_theirs = events_of[&p.id]["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|ev| cards::of_org(ev, &c.merchant));
+            let have = refunds_of.entry(p.id.clone()).or_default();
+            if shop_of_theirs
+                && !all_marks[&p.id].cards_refunds.contains(refund)
+                && !have.contains(refund)
+            {
+                have.push(refund.clone());
+            }
+        }
+    }
+    // Who has each charge kept by anyone or read now: a person who keeps
+    // it, or whose events it fits.
+    let mut seen: Vec<cards::Charge> = charges.clone();
+    for c in &pool {
+        if !seen.iter().any(|x| x.transaction == c.transaction) {
+            seen.push(c.clone());
+        }
+    }
+    let mut holders: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        Default::default();
+    for p in &h.people {
+        for c in cards::of_person(&seen, &events_of[&p.id]) {
+            holders
+                .entry(c.transaction)
+                .or_default()
+                .insert(p.id.clone());
+        }
+        for c in &kept_of[&p.id] {
+            holders
+                .entry(c.transaction.clone())
+                .or_default()
+                .insert(p.id.clone());
+        }
+    }
+    // Shared by two people: whose visit it paid is not known, so it pays
+    // neither. Judged for everyone's kept charges on each write.
+    let flag = |cs: &[cards::Charge]| -> Vec<cards::Charge> {
+        cs.iter()
+            .map(|c| cards::Charge {
+                other_person: holders.get(&c.transaction).is_some_and(|w| w.len() > 1),
+                ..c.clone()
+            })
+            .collect()
+    };
+    let mut people = Vec::new();
+    let mut others = Vec::new();
+    for p in &h.people {
+        let marks = &all_marks[&p.id];
+        let chosen = selected.iter().any(|q| q.id == p.id);
+        let kept = flag(&kept_of[&p.id]);
+        let refunds: Vec<String> = refunds_of.get(&p.id).cloned().unwrap_or_default();
+        let differs = marks.cards != kept || !refunds.is_empty();
+        let (idx, texts) = (f.index(p)?, f.text(p)?);
+        let build = |cs: &[cards::Charge]| {
+            medrec::bills::build_with_cards(p, &idx, &texts, &events_of[&p.id], &marks.payments, cs)
+        };
+        let (before, after) = (build(&marks.cards), build(&kept));
+        let change = cards::changed(&before, &after);
+        if write && differs {
+            let mut m = marks.clone();
+            m.cards = kept.clone();
+            for r in refunds {
+                if !m.cards_refunds.contains(&r) {
+                    m.cards_refunds.push(r);
+                }
+            }
+            if chosen {
+                m.cards_read = Some(cards::ReadAt {
+                    at: medrec::model::now_rfc3339(),
+                    from: since.clone(),
+                    to: today.clone(),
+                });
+            }
+            f.save_marks(p, &m)?;
+        }
+        if chosen {
+            let mut row = to_value(&cards::matched(&after));
+            row["person"] = p.id.clone().into();
+            row["person_name"] = p.name.clone().into();
+            row["changed"] = to_value(&change);
+            row["refunded_kept"] = refunded_of.get(&p.id).copied().unwrap_or(0).into();
+            row["written"] = (write && differs).into();
+            people.push(row);
+        } else if marks.cards != kept {
+            // Another person's kept charges this read changes: judged again
+            // as shared, or taken away by a refund.
+            others.push(serde_json::json!({
+                "person": p.id, "person_name": p.name, "changed": to_value(&change),
+                "refunded_kept": refunded_of.get(&p.id).copied().unwrap_or(0),
+                "written": write,
+            }));
+        }
+    }
+    let out = serde_json::json!({
+        "from": since,
+        "to": today,
+        "transactions": read.transactions.len(),
+        "complete": read.cut.is_empty() && uncovered.is_empty(),
+        "cut": read.cut.iter().collect::<Vec<_>>(),
+        "uncovered_days": uncovered.len(),
+        "cleaned": to_value(&cleaned),
+        "charges": charges.len(),
+        "write": write,
+        "people": people,
+        "others": others,
+    });
+    output::emit(cli.common.json, "bills-cards", out, |v| {
+        println!(
+            "{} transactions read ({} to {}), {} charges{}",
+            v["transactions"],
+            medrec::printable(v["from"].as_str().unwrap_or("")),
+            medrec::printable(v["to"].as_str().unwrap_or("")),
+            v["charges"],
+            if !v["cut"].as_array().is_none_or(Vec::is_empty) {
+                "; a day had more than Spending lists"
+            } else {
+                ""
+            },
+        );
+        if v["uncovered_days"].as_u64().is_some_and(|n| n > 0) {
+            println!(
+                "{} days the file does not cover: what was kept of them stays",
+                v["uncovered_days"]
+            );
+        }
+        for p in v["people"].as_array().into_iter().flatten() {
+            println!(
+                "{}: {} kept, {} paid a visit, {} paid one claim, {} pending, {} conflicts, {} the same as a source's payment, {} paid none; {} claims met; {} gained, {} lost, {} moved{}{}",
+                medrec::printable(p["person_name"].as_str().unwrap_or("")),
+                p["kept"], p["matched"], p["partial"], p["pending"], p["conflict"],
+                p["same_as_payment"], p["unmatched"], p["claims_met"],
+                p["changed"]["gained"], p["changed"]["lost"], p["changed"]["moved"],
+                match p["refunded_kept"].as_u64().unwrap_or(0) {
+                    0 => String::new(),
+                    n => format!("; {n} taken away by a refund"),
+                },
+                if p["written"] == true { "; written" } else { "" },
+            );
+        }
+        for p in v["others"].as_array().into_iter().flatten() {
+            println!(
+                "{}, not asked for: kept card charges change; {} gained, {} lost, {} moved{}{}",
+                medrec::printable(p["person_name"].as_str().unwrap_or("")),
+                p["changed"]["gained"],
+                p["changed"]["lost"],
+                p["changed"]["moved"],
+                match p["refunded_kept"].as_u64().unwrap_or(0) {
+                    0 => String::new(),
+                    n => format!("; {n} taken away by a refund"),
+                },
+                if p["written"] == true {
+                    "; written"
+                } else {
+                    ""
+                },
+            );
+        }
+        if v["write"] == false {
+            println!("A dry run: nothing written. --write keeps them.");
+        }
+    });
+    Ok(())
+}
+
 fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliError> {
     let json = cli.common.json;
     match cmd {
@@ -1898,6 +2245,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             let (f, h) = read(store, cli)?;
             let (mut items, mut calls, mut not_billed) = (Vec::new(), Vec::new(), Vec::new());
             let (mut paid_by_source, mut self_paid) = (Vec::new(), Vec::new());
+            let mut card_charges = Vec::new();
             let mut unreadable: Vec<String> = Vec::new();
             let mut notes: Vec<String> = Vec::new();
             let selected = medrec::people::selected(&h, person.as_deref())?;
@@ -1963,6 +2311,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                     ("not_billed", &mut not_billed),
                     ("payments", &mut paid_by_source),
                     ("self_paid", &mut self_paid),
+                    ("cards", &mut card_charges),
                 ] {
                     for mut row in v[key].as_array().cloned().unwrap_or_default() {
                         row["person"] = p.id.clone().into();
@@ -1984,6 +2333,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 "worth_a_call": calls,
                 "not_billed": not_billed,
                 "payments": paid_by_source,
+                "cards": card_charges,
                 "self_paid": self_paid,
             });
             let mut doc = noted(doc, &notes);
@@ -2013,7 +2363,69 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                         columns.push("asked_in_all");
                     }
                     columns.extend(["owed", "bill", "payment", "claim"]);
-                    table(&serde_json::json!({ "items": v["worth_a_call"] }), &columns);
+                    // A card that fits more than one visit names them.
+                    let conflict = calls.iter().any(|c| c["reason"] == "card_conflict");
+                    if conflict {
+                        columns.extend(["card", "events"]);
+                    }
+                    let rows: Vec<serde_json::Value> = v["worth_a_call"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|c| {
+                            let mut c = c.clone();
+                            if let Some(e) = c["events"].as_array() {
+                                let ids: Vec<&str> =
+                                    e.iter().filter_map(serde_json::Value::as_str).collect();
+                                c["events"] = ids.join(" ").into();
+                            }
+                            c
+                        })
+                        .collect();
+                    table(&serde_json::json!({ "items": rows }), &columns);
+                }
+                if !card_charges.is_empty() {
+                    println!();
+                    // What each card charge paid, in a word.
+                    let rows: Vec<serde_json::Value> = card_charges
+                        .iter()
+                        .map(|c| {
+                            let first = c["applied"].as_array().and_then(|a| a.first());
+                            let paid = if let Some(r) = c["same_as"].as_str() {
+                                format!("the same as {r}")
+                            } else if c["other_person"] == true {
+                                "also fits another person's visits: none".to_string()
+                            } else if c["conflict"] == true {
+                                "more than one visit or claim: none".to_string()
+                            } else if let Some(a) = first {
+                                let ev = a["event"].as_str().unwrap_or("");
+                                match (a["pending"] == true, a["equals"].as_str()) {
+                                    (true, _) => format!("pending at {ev}"),
+                                    (false, Some("claim")) => format!("one claim of {ev}"),
+                                    _ => ev.to_string(),
+                                }
+                            } else {
+                                "none".to_string()
+                            };
+                            serde_json::json!({
+                                "on": c["on"], "person_name": c["person_name"],
+                                "provider": c["provider"], "amount": c["amount"],
+                                "currency": c["currency"], "paid": paid, "card": c["card"],
+                            })
+                        })
+                        .collect();
+                    table(
+                        &serde_json::json!({ "items": rows }),
+                        &[
+                            "on",
+                            "person_name",
+                            "provider",
+                            "amount",
+                            "currency",
+                            "paid",
+                            "card",
+                        ],
+                    );
                 }
                 if !self_paid.is_empty() {
                     println!();
@@ -2039,6 +2451,23 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 }
                 notes.iter().for_each(|n| note(cli, n));
             });
+        }
+        BillsCmd::Cards {
+            person,
+            since,
+            household,
+            transactions,
+            write,
+        } => {
+            bills_cards(
+                cli,
+                store,
+                person.as_deref(),
+                since.as_deref(),
+                household.as_deref(),
+                transactions.as_deref(),
+                *write,
+            )?;
         }
         BillsCmd::Paid {
             document,

@@ -250,7 +250,28 @@ pub fn build(
     events: &Value,
     payments: &[Payment],
 ) -> Value {
-    table(p, &standing::index(idx), idx, texts, events, payments)
+    table(p, &standing::index(idx), idx, texts, events, payments, &[])
+}
+
+/// [`build`], with the card charges the household read (`marks.json`
+/// `cards`, 0.9.20 and later), which pay the visits they equal.
+pub fn build_with_cards(
+    p: &Person,
+    idx: &PersonIndex,
+    texts: &PersonText,
+    events: &Value,
+    payments: &[Payment],
+    cards: &[crate::cards::Charge],
+) -> Value {
+    table(
+        p,
+        &standing::index(idx),
+        idx,
+        texts,
+        events,
+        payments,
+        cards,
+    )
 }
 
 /// The pairs of [`ties`] with what is entered in error as well, of the events
@@ -261,7 +282,7 @@ pub fn whole_ties(
     texts: &PersonText,
     events: &Value,
 ) -> Vec<(String, String)> {
-    ties(&table(p, idx, idx, texts, events, &[]))
+    ties(&table(p, idx, idx, texts, events, &[], &[]))
 }
 
 /// The bills of the papers in `now`, of those the person has (`all`).
@@ -272,6 +293,7 @@ fn table(
     texts: &PersonText,
     events: &Value,
     payments: &[Payment],
+    cards: &[crate::cards::Charge],
 ) -> Value {
     let docs = &now.documents;
     let evs: Vec<&Value> = events
@@ -650,7 +672,16 @@ fn table(
     }
 
     // A source's own bills and payments (`bill` and `payment` records).
-    let from_records = from_records(&now.records, &evs, &mut met, &mut partial, &mut calls);
+    let cards: Vec<(String, &crate::cards::Charge)> =
+        cards.iter().map(|c| (c.id(&p.id), c)).collect();
+    let from_records = from_records(
+        &now.records,
+        &evs,
+        &cards,
+        &mut met,
+        &mut partial,
+        &mut calls,
+    );
     if !from_records.bills.is_empty() {
         // Newest first by date, then by id, as the paper bills are.
         let mut all_bills: Vec<(String, Value)> = std::mem::take(&mut out_bills)
@@ -852,6 +883,7 @@ fn table(
             .collect::<Map<String, Value>>(),
         "receipts": out_receipts,
         "payments": from_records.payments,
+        "cards": from_records.cards,
         "self_paid": from_records.self_paid,
         "marked_on_source": marked_on_source,
         "worth_a_call": calls,
@@ -914,7 +946,13 @@ struct FromRecords {
     bills: Vec<(String, Value)>,
     payments: Vec<Value>,
     self_paid: Vec<Value>,
+    /// The card charges (0.9.20 and later), apart from `payments`, whose
+    /// rows are records.
+    cards: Vec<Value>,
 }
+
+/// The visit a card charge pays: its event, the claims, and what it equals.
+type Chosen<'a> = Option<(usize, Vec<(usize, &'a Value)>, &'static str)>;
 
 /// What `paid` of claims `ids` (their members, of one event) does: meets
 /// them when it is at least their share, and is worth a call (`reason`) when
@@ -979,6 +1017,7 @@ fn meet(
 fn from_records(
     records: &[Record],
     evs: &[&Value],
+    cards: &[(String, &crate::cards::Charge)],
     met: &mut BTreeSet<String>,
     partial: &mut Vec<Partial>,
     calls: &mut Vec<Value>,
@@ -1058,7 +1097,10 @@ fn from_records(
     // or says was paid: its source may not have netted it yet.
     let mut by_equal: BTreeMap<&str, i128> = BTreeMap::new();
     let mut taken: BTreeSet<&str> = BTreeSet::new();
+    // What receipts met before: a card charge can still pay it.
+    let met_before = met.clone();
     let mut out_payments = Vec::new();
+    let mut out_cards = Vec::new();
     let mut self_paid = Vec::new();
     for (r, paid) in &payments {
         let id = r.id.as_str();
@@ -1238,6 +1280,175 @@ fn from_records(
         out_payments.push(row);
     }
 
+    // Card charges (0.9.20 and later): after the source's own payments, which
+    // come first, so a claim one of them met is paid already.
+    let met_by_records: BTreeSet<String> = met.difference(&met_before).cloned().collect();
+    let mut card_taken: BTreeSet<String> = BTreeSet::new();
+    let mut same_taken: BTreeSet<&str> = BTreeSet::new();
+    for (cid, c) in cards {
+        let Some(paid) = units(&c.amount.amount).map(|u| (u, c.amount.currency.clone())) else {
+            continue;
+        };
+        let on = day(&c.date);
+        let mut row = json!({
+            "card": cid,
+            "provider": c.merchant,
+            "on": c.date,
+            "amount": money(paid.0),
+            "currency": paid.1,
+            "evidence": {
+                "source": "card",
+                "transaction": c.transaction,
+                "merchant": c.merchant,
+                "date": c.date,
+                "amount": money(paid.0),
+                "currency": paid.1,
+                "card_last4": c.card_last4,
+            },
+        });
+        if c.pending {
+            row["pending"] = json!(true);
+        }
+        // The events of its shop in its window: privacy follows each.
+        let near: Vec<&str> = evs
+            .iter()
+            .filter(|ev| {
+                on.is_some_and(|on| crate::cards::in_window(ev, on))
+                    && crate::cards::of_org(ev, &c.merchant)
+            })
+            .filter_map(|ev| s(ev, "id"))
+            .collect();
+        row["events"] = json!(near);
+        // The same payment as one the source gives: its organization's, of
+        // the same amount, within a few days, not refunded, and not another
+        // charge's already.
+        let same_as = payments.iter().find(|(r, p)| {
+            *p == paid
+                && p.0 > 0
+                && !refunded.contains(r.id.as_str())
+                && !same_taken.contains(r.id.as_str())
+                && r.fields
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .is_some_and(|pr| same_org(&c.merchant, pr))
+                && match (on, r.date.as_deref().and_then(day)) {
+                    (Some(a), Some(b)) => (a - b).abs() <= crate::cards::NEAR_DAYS,
+                    _ => false,
+                }
+        });
+        if let Some((r, _)) = same_as {
+            same_taken.insert(r.id.as_str());
+            row["same_as"] = json!(r.id);
+            out_cards.push(row);
+            continue;
+        }
+        // The claims each visit of its organization it may pay owes: of that
+        // organization, else all of them, and none a source's payment met.
+        let mut by_share: Vec<(usize, Vec<(usize, &Value)>)> = Vec::new();
+        let mut by_claim: Vec<(usize, (usize, &Value))> = Vec::new();
+        for (i, ev) in evs.iter().enumerate() {
+            let Some(on) = on else { break };
+            if !crate::cards::in_window(ev, on) || !crate::cards::of_org(ev, &c.merchant) {
+                continue;
+            }
+            if currency_of(ev) != paid.1 {
+                continue;
+            }
+            let of_org: Vec<(usize, &Value)> = claims_of(ev)
+                .filter(|m| s(m, "provider").is_some_and(|pr| same_org(&c.merchant, pr)))
+                .map(|m| (i, m))
+                .collect();
+            let these: Vec<(usize, &Value)> = if of_org.is_empty() {
+                claims_of(ev).map(|m| (i, m)).collect()
+            } else {
+                of_org
+            }
+            .into_iter()
+            .filter(|(_, m)| {
+                s(m, "record")
+                    .is_some_and(|r| !met_by_records.contains(r) && !card_taken.contains(r))
+            })
+            .filter(|(_, m)| owed(m).is_some_and(|o| o > 0))
+            .collect();
+            let total = these
+                .iter()
+                .try_fold(0i128, |t, (_, m)| t.checked_add(owed(m)?));
+            if !these.is_empty() && total == Some(paid.0) {
+                by_share.push((i, these));
+            } else {
+                by_claim.extend(
+                    these
+                        .into_iter()
+                        .filter(|(_, m)| owed(m) == Some(paid.0))
+                        .map(|x| (i, x)),
+                );
+            }
+        }
+        // What it equals: a visit's whole share, else one claim's share; two
+        // of either and it pays neither.
+        let chosen: Chosen = match (by_share.as_slice(), by_claim.as_slice()) {
+            // Another person's visit fits it too: it is said, naming nobody.
+            _ if c.other_person => {
+                calls.push(json!({
+                    "reason": "card_conflict",
+                    "card": cid,
+                    "events": [],
+                    "other_person": true,
+                    "asked": money(paid.0),
+                    "currency": paid.1,
+                }));
+                row["conflict"] = json!(true);
+                row["other_person"] = json!(true);
+                None
+            }
+            ([(i, these)], _) => Some((*i, these.clone(), "share")),
+            ([], [(i, m)]) => Some((*i, vec![*m], "claim")),
+            ([], []) => None,
+            _ => {
+                let mut events: Vec<&str> = by_share
+                    .iter()
+                    .map(|(i, _)| *i)
+                    .chain(by_claim.iter().map(|(i, _)| *i))
+                    .filter_map(|i| s(evs[i], "id"))
+                    .collect();
+                events.sort_unstable();
+                events.dedup();
+                calls.push(json!({
+                    "reason": "card_conflict",
+                    "card": cid,
+                    "events": events,
+                    "asked": money(paid.0),
+                    "currency": paid.1,
+                }));
+                row["conflict"] = json!(true);
+                None
+            }
+        };
+        if let Some((i, these, by)) = chosen {
+            let claims: Vec<&str> = these.iter().filter_map(|(_, m)| s(m, "record")).collect();
+            let mut a = json!({"event": s(evs[i], "id"), "claims": claims, "amount": money(paid.0), "by": "card", "equals": by});
+            if c.pending {
+                // Not paid until a settled charge confirms it.
+                a["pending"] = json!(true);
+            } else {
+                card_taken.extend(claims.iter().map(|x| x.to_string()));
+                meet(
+                    evs,
+                    &these,
+                    &paid,
+                    json!({"from": "card", "card": cid}),
+                    "paid_more",
+                    cid,
+                    met,
+                    partial,
+                    calls,
+                );
+            }
+            row["applied"] = json!([a]);
+        }
+        out_cards.push(row);
+    }
+
     let mut out_bills = Vec::new();
     for b in &source_bills {
         let r = b.rec;
@@ -1391,6 +1602,7 @@ fn from_records(
         bills: out_bills,
         payments: out_payments,
         self_paid,
+        cards: out_cards,
     }
 }
 
@@ -1470,8 +1682,26 @@ pub fn ties(bills: &Value) -> Vec<(String, String)> {
 /// payment)`: the bill or event it was matched to. Privacy follows each.
 pub fn record_ties(bills: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for p in bills["payments"].as_array().into_iter().flatten() {
-        let Some(id) = s(p, "record") else { continue };
+    // A card charge is private with any event of its shop in its window, and
+    // with the source's payment it is the same as.
+    for c in bills["cards"].as_array().into_iter().flatten() {
+        let Some(id) = s(c, "card") else { continue };
+        let near = c["events"].as_array().into_iter().flatten();
+        for of in near.filter_map(Value::as_str).chain(s(c, "same_as")) {
+            out.push((of.to_string(), id.to_string()));
+        }
+    }
+    let cards = bills["cards"].as_array().into_iter().flatten();
+    for p in bills["payments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(cards)
+    {
+        // A source's payment record, or a card charge (`c_…`).
+        let Some(id) = s(p, "record").or_else(|| s(p, "card")) else {
+            continue;
+        };
         for a in p["applied"].as_array().into_iter().flatten() {
             for k in ["bill", "event"] {
                 if let Some(of) = s(a, k) {
@@ -1514,7 +1744,7 @@ pub fn of_person(
     let idx = folder.index(p)?;
     // A marks file that does not read is left out, and the bills say so.
     let marks = folder.marks_if_readable(p)?;
-    let mut v = build(
+    let mut v = build_with_cards(
         p,
         &idx,
         &folder.text(p)?,
@@ -1522,6 +1752,10 @@ pub fn of_person(
         marks
             .as_ref()
             .map(|m| m.payments.as_slice())
+            .unwrap_or_default(),
+        marks
+            .as_ref()
+            .map(|m| m.cards.as_slice())
             .unwrap_or_default(),
     );
     if marks.is_none() {
@@ -1918,7 +2152,7 @@ pub fn into_events(
 /// [`build`] of every item the person has, entered in error too: the bills
 /// that place a source's in the events with all of them (`events::Built::whole`).
 pub fn build_whole(p: &Person, idx: &PersonIndex, texts: &PersonText, events: &Value) -> Value {
-    table(p, idx, idx, texts, events, &[])
+    table(p, idx, idx, texts, events, &[], &[])
 }
 
 /// An event's expected bill, confidence and status once its members
@@ -1976,6 +2210,204 @@ fn settle_bill(ev: &mut Value) {
 
 #[cfg(test)]
 mod tests {
+
+    /// A charge another person's visit fits too pays neither: it is a
+    /// conflict that names no event, so nothing of the other is told.
+    #[test]
+    fn a_charge_two_people_fit_pays_neither() {
+        let clinic = "Example Valley Clinic";
+        let events = json!({"events": [{"id": "e_oneaaaaaaaaaaaaaaaaa", "kind": "office",
+            "start": "2024-05-06", "end": "2024-05-06", "place": clinic, "confidence": "sure",
+            "status": "complete", "money": {"currency": "USD"},
+            "members": [{"record": "r_oneclaimaaaaaaaaaaaa", "kind": "claim", "role": "office",
+                "rule": "C1", "confidence": "sure", "provider": clinic, "you_owe": "25.00"}]}]});
+        let card = crate::cards::Charge {
+            transaction: "tx-shared".into(),
+            merchant: clinic.into(),
+            date: "2024-05-08".into(),
+            amount: Amount {
+                amount: "25.00".into(),
+                currency: "USD".into(),
+            },
+            card_last4: None,
+            pending: false,
+            other_person: true,
+        };
+        let v = build_with_cards(
+            &person(),
+            &PersonIndex::new("p_test"),
+            &PersonText::new("p_test"),
+            &events,
+            &[],
+            std::slice::from_ref(&card),
+        );
+        let row = &v["cards"][0];
+        assert_eq!(
+            (&row["conflict"], &row["other_person"]),
+            (&json!(true), &json!(true)),
+            "{v}"
+        );
+        assert!(row.get("applied").is_none(), "{v}");
+        let call = v["worth_a_call"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["reason"] == "card_conflict")
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(
+            (&call["events"], &call["other_person"]),
+            (&json!([]), &json!(true))
+        );
+        let m = crate::cards::matched(&v);
+        assert_eq!((m.conflict, m.other_person), (1, 1));
+    }
+
+    /// A card charge pays the visit of its shop whose share it equals, from
+    /// the visit's day to 30 days after; else the one claim it equals, the
+    /// rest still owed. Two visits it fits are a conflict, a pending one is
+    /// only pending, and one it fits none of pays nothing.
+    #[test]
+    fn a_card_charge_pays_the_visit_whose_share_it_equals() {
+        let claim = |id: &str, org: &str, owe: &str| {
+            json!({"record": id, "kind": "claim", "role": "office", "rule": "C1",
+                   "confidence": "sure", "provider": org, "you_owe": owe})
+        };
+        let ev = |id: &str, day: &str, org: &str, claims: Vec<Value>| {
+            json!({"id": id, "kind": "office", "start": day, "end": day, "place": org,
+                   "confidence": "sure", "status": "complete",
+                   "money": {"currency": "USD"}, "members": claims})
+        };
+        let (clinic, dental) = ("Example Valley Clinic", "Example Lake Dental");
+        let events = json!({"events": [
+            ev("e_oneaaaaaaaaaaaaaaaaa", "2024-05-06", clinic, vec![claim("r_oneclaimaaaaaaaaaaaa", clinic, "25.00")]),
+            ev("e_twoaaaaaaaaaaaaaaaaa", "2024-05-20", clinic, vec![
+                claim("r_twoclaimaaaaaaaaaaaa", clinic, "30.00"),
+                claim("r_twoclaimbaaaaaaaaaaa", clinic, "15.00")]),
+            ev("e_threeaaaaaaaaaaaaaaa", "2024-06-03", dental, vec![claim("r_threeclaimaaaaaaaaaa", dental, "40.00")]),
+            ev("e_fouraaaaaaaaaaaaaaaa", "2024-06-10", dental, vec![claim("r_fourclaimaaaaaaaaaaa", dental, "40.00")]),
+        ]});
+        let charge =
+            |tx: &str, shop: &str, day: &str, amount: &str, pending: bool| crate::cards::Charge {
+                transaction: tx.into(),
+                merchant: shop.into(),
+                date: day.into(),
+                amount: Amount {
+                    amount: amount.into(),
+                    currency: "USD".into(),
+                },
+                card_last4: Some("0000".into()),
+                pending,
+                other_person: false,
+            };
+        let cards = [
+            charge("tx-one", clinic, "2024-05-08", "25.00", false),
+            // The claim tx-one met is taken: a second charge of it pays none.
+            charge("tx-one-again", clinic, "2024-05-09", "25.00", false),
+            charge("tx-pending", clinic, "2024-05-22", "45.00", true),
+            charge("tx-part", clinic, "2024-05-25", "15.00", false),
+            charge("tx-both", dental, "2024-06-12", "40.00", false),
+            charge("tx-none", clinic, "2024-05-26", "99.00", false),
+            charge("tx-late", dental, "2024-08-01", "40.00", false),
+        ];
+        let v = build_with_cards(
+            &person(),
+            &PersonIndex::new("p_test"),
+            &PersonText::new("p_test"),
+            &events,
+            &[],
+            &cards,
+        );
+        let row = |tx: &str| {
+            v["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["evidence"]["transaction"] == tx)
+                .unwrap_or_else(|| panic!("{tx}: {v}"))
+                .clone()
+        };
+        let one = row("tx-one");
+        assert_eq!(one["card"], json!(cards[0].id("p_test")));
+        assert_eq!(
+            one["evidence"],
+            json!({"source": "card", "transaction": "tx-one", "merchant": clinic, "date": "2024-05-08",
+                   "amount": "25.00", "currency": "USD", "card_last4": "0000"})
+        );
+        assert_eq!(
+            one["applied"],
+            json!([{"event": "e_oneaaaaaaaaaaaaaaaaa", "claims": ["r_oneclaimaaaaaaaaaaaa"],
+                    "amount": "25.00", "by": "card", "equals": "share"}])
+        );
+        let pending = row("tx-pending");
+        assert_eq!(pending["pending"], true);
+        assert_eq!(pending["applied"][0]["event"], "e_twoaaaaaaaaaaaaaaaaa");
+        assert_eq!(pending["applied"][0]["pending"], true);
+        let part = row("tx-part");
+        assert_eq!(
+            part["applied"][0]["claims"],
+            json!(["r_twoclaimbaaaaaaaaaaa"])
+        );
+        assert_eq!(part["applied"][0]["equals"], "claim");
+        assert_eq!(row("tx-both")["conflict"], true);
+        assert!(row("tx-none").get("applied").is_none());
+        assert!(row("tx-late").get("applied").is_none(), "past the 30 days");
+        let calls = v["worth_a_call"].as_array().unwrap();
+        let conflict = calls
+            .iter()
+            .find(|c| c["reason"] == "card_conflict")
+            .unwrap();
+        assert_eq!(
+            conflict["events"],
+            json!(["e_fouraaaaaaaaaaaaaaaa", "e_threeaaaaaaaaaaaaaaa"])
+        );
+        // Met: the first visit's claim and the one claim of the second; the
+        // pending charge meets nothing.
+        let nb: Vec<&str> = v["not_billed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|n| n["claims"].as_array().unwrap())
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(!nb.contains(&"r_oneclaimaaaaaaaaaaaa"), "{v}");
+        assert!(!nb.contains(&"r_twoclaimbaaaaaaaaaaa"), "{v}");
+        assert!(nb.contains(&"r_twoclaimaaaaaaaaaaaa"), "{v}");
+        assert_eq!(
+            crate::cards::matched(&v),
+            crate::cards::Matched {
+                kept: 7,
+                matched: 1,
+                partial: 1,
+                pending: 1,
+                conflict: 1,
+                other_person: 0,
+                same_as_payment: 0,
+                unmatched: 3,
+                claims_met: 2,
+            }
+        );
+        // Privacy follows each to its event.
+        let ties = record_ties(&v);
+        assert!(ties.contains(&("e_oneaaaaaaaaaaaaaaaaa".to_string(), cards[0].id("p_test"))));
+        assert!(row("tx-one-again").get("applied").is_none());
+        // A charge that pays none is private with each visit of its shop in
+        // its window, and a conflict with each it fits.
+        let tie = |ev: &str, tx: &str| {
+            let id = cards
+                .iter()
+                .find(|c| c.transaction == tx)
+                .unwrap()
+                .id("p_test");
+            ties.contains(&(ev.to_string(), id))
+        };
+        assert!(
+            tie("e_oneaaaaaaaaaaaaaaaaa", "tx-none") && tie("e_twoaaaaaaaaaaaaaaaaa", "tx-none")
+        );
+        assert!(
+            tie("e_threeaaaaaaaaaaaaaaa", "tx-both") && tie("e_fouraaaaaaaaaaaaaaaa", "tx-both")
+        );
+        assert!(!tie("e_threeaaaaaaaaaaaaaaa", "tx-one"));
+    }
 
     /// A source's bill, the paper it lists and its payments join the bill's
     /// event; the paper leaves the event its date put it in, which then
@@ -2470,6 +2902,57 @@ mod tests {
             !calls.iter().any(|c| c["bill"] == "r_eyebillaaaaaaaaaaaaa"),
             "{v}"
         );
+
+        // A card charge of the desk payment's amount, at its shop, two days
+        // after: the same payment, which the source's record already paid.
+        let card = |tx: &str, day: &str, amount: &str| crate::cards::Charge {
+            transaction: tx.into(),
+            merchant: "Example Foot Office".into(),
+            date: day.into(),
+            amount: Amount {
+                amount: amount.into(),
+                currency: "USD".into(),
+            },
+            card_last4: None,
+            pending: false,
+            other_person: false,
+        };
+        let w = build_with_cards(
+            &person(),
+            &idx,
+            &PersonText::new("p_test"),
+            &f["events"],
+            &[],
+            &[
+                card("tx-desk", "2024-05-16", "25.00"),
+                // A second charge of that amount is not the same payment
+                // again, and the claim the desk payment met is not its.
+                card("tx-desk-again", "2024-05-17", "25.00"),
+                // The amount of a payment the source refunded: not it.
+                card("tx-after-refund", "2024-07-02", "15.00"),
+            ],
+        );
+        let row = |tx: &str| {
+            w["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["evidence"]["transaction"] == tx)
+                .unwrap()
+                .clone()
+        };
+        let desk = row("tx-desk");
+        assert_eq!(desk["same_as"], "r_deskpayaaaaaaaaaaaaa", "{desk}");
+        assert!(desk.get("applied").is_none(), "{desk}");
+        let again = row("tx-desk-again");
+        assert!(again.get("same_as").is_none(), "{again}");
+        assert!(again.get("applied").is_none(), "{again}");
+        assert!(row("tx-after-refund").get("same_as").is_none());
+        // Private with the payment it is the same as.
+        let ties = record_ties(&w);
+        assert!(ties
+            .iter()
+            .any(|(of, id)| of == "r_deskpayaaaaaaaaaaaaa" && *id == desk["card"]));
     }
 
     /// A part payment of a visit with a claim of no share still counts

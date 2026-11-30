@@ -57,8 +57,10 @@ const BUILD: &str = env!("BUILD_COMMIT");
 /// 0.9.18 `medicines.json`, whose fills and prescriptions a reader holds
 /// back one by one, and whose `derived.open` it uses for the household;
 /// 0.9.19 `changes-YYYY-MM.json`, whose entries name private ids, and whose
-/// `open` it uses for the household.
-pub const READER: &str = "0.9.19";
+/// `open` it uses for the household; 0.9.20 the card charges of `bills.json`
+/// and `private.json` (`cards`, `unjudged_cards`), which a reader holds back
+/// from the household.
+pub const READER: &str = "0.9.20";
 
 /// The views every person has. A person whose `views.json` entry lacks
 /// one was written by an earlier build of the same version, before that
@@ -669,7 +671,14 @@ fn make(
             .and_then(|m| m.as_ref().ok())
             .unwrap_or(&none);
         let payments = read.payments.as_slice();
-        let mut bills = crate::bills::build(p, &me.idx, &me.texts, &events.events, payments);
+        let mut bills = crate::bills::build_with_cards(
+            p,
+            &me.idx,
+            &me.texts,
+            &events.events,
+            payments,
+            &read.cards,
+        );
         let private_marks = read.private.as_slice();
         let last = old
             .as_ref()

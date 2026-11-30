@@ -5085,6 +5085,492 @@ fn init_refuses_to_adopt_a_folder_holding_a_views_folder() {
     let _ = std::fs::remove_dir_all(&e.root);
 }
 
+/// `bills cards` reads Spending's transactions, keeps the charges of the
+/// shops of a person's visits, and writes them only with `--write`; a
+/// second write of the same read changes nothing. `hh` is a stand-in.
+#[test]
+fn a_charge_two_people_fit_pays_neither() {
+    let base = Env::new("cards-two");
+    setup(&base);
+    let e = provider_env(&base, &medrec::testdata::stream_with_payments());
+    for (who, patient) in [("Robin", "pat-0001"), ("Alex", "pat-0002")] {
+        // One synthetic stream for both: its birth date is Robin's.
+        e.ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            patient,
+            "--person",
+            who,
+            "--allow-birth-date-mismatch",
+        ]);
+    }
+    let page = serde_json::json!({"ok": true, "data": {
+    "schema": "huishouden.spending_transactions/1", "household": "h_example",
+    "from": "2026-03-01", "to": "2026-03-31", "clipped": false, "time_zone": "America/New_York",
+    "currency": "USD", "complete": true, "next": null, "count": 1, "url": "https://example.invalid",
+    "transactions": [{"id": "tx-visit", "date": "2026-03-06", "description": "Example Health",
+        "merchant": "Example Health", "amount": 99.0, "currency": "USD", "kind": "charge",
+        "card": "Example card", "last4": "0000", "source": "statement", "pending": false,
+        "category": "Medical", "counted": true, "url": "https://example.invalid"}]}});
+    let file = e.root.join("transactions.json");
+    std::fs::write(&file, page.to_string()).unwrap();
+    let out = e.ok(&[
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-01-01",
+        "--transactions",
+        file.to_str().unwrap(),
+    ]);
+    let robin = &out["people"][0];
+    assert_eq!(
+        (&robin["kept"], &robin["conflict"], &robin["other_person"]),
+        (&1.into(), &1.into(), &1.into()),
+        "{out}"
+    );
+    let pid = robin["person"].as_str().unwrap().to_string();
+    let marks = || -> Value {
+        for entry in std::fs::read_dir(e.records()).unwrap() {
+            let p = entry.unwrap().path().join("marks.json");
+            if let Ok(t) = std::fs::read_to_string(&p) {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["person"] == pid.as_str() {
+                    return v;
+                }
+            }
+        }
+        Value::Null
+    };
+    let write = |since: &str, path: &std::path::Path, person: bool| {
+        let mut a = vec!["bills", "cards", "--since", since, "--transactions"];
+        a.push(path.to_str().unwrap());
+        a.push("--write");
+        if person {
+            a.extend(["--person", "Robin"]);
+        }
+        e.ok(&a)
+    };
+    write("2026-01-01", &file, true);
+    assert_eq!(marks()["cards"][0]["other_person"], true, "{}", marks());
+    // Held back from answers about the whole household: the other person's
+    // privacy is not judged in Robin's views.
+    let views = e.records().join("views").join(&pid);
+    let private = std::fs::read_dir(&views)
+        .unwrap()
+        .map(|x| x.unwrap().path())
+        .find(|x| {
+            let n = x.file_name().unwrap().to_str().unwrap();
+            n.starts_with("private.") && n.ends_with(".json")
+        })
+        .unwrap();
+    let private: Value = serde_json::from_slice(&std::fs::read(private).unwrap()).unwrap();
+    assert_eq!(
+        private["unjudged_cards"].as_array().map(Vec::len),
+        Some(1),
+        "{private}"
+    );
+    // A later read of other days keeps it shared: Alex's visit still fits.
+    let mut empty = page.clone();
+    empty["data"]["from"] = "2026-03-21".into();
+    empty["data"]["transactions"] = serde_json::json!([]);
+    let empty_file = e.root.join("empty.json");
+    std::fs::write(&empty_file, empty.to_string()).unwrap();
+    write("2026-03-21", &empty_file, true);
+    assert_eq!(marks()["cards"][0]["other_person"], true, "{}", marks());
+    // Kept by both, then refunded: both copies go.
+    write("2026-01-01", &file, false);
+    let mut back = empty.clone();
+    back["data"]["transactions"] = serde_json::json!([{"id": "tx-visit-back",
+        "date": "2026-03-25", "description": "Example Health", "merchant": "Example Health",
+        "amount": -99.0, "currency": "USD", "kind": "refund", "card": "Example card",
+        "last4": "0000", "source": "statement", "pending": false, "category": "Medical",
+        "counted": true, "url": "https://example.invalid"}]);
+    std::fs::write(&empty_file, back.to_string()).unwrap();
+    // Read again with its refund, for Robin alone: both copies go, and
+    // each is counted.
+    let mut both = page.clone();
+    both["data"]["transactions"]
+        .as_array_mut()
+        .unwrap()
+        .push(back["data"]["transactions"][0].clone());
+    let both_file = e.root.join("both.json");
+    std::fs::write(&both_file, both.to_string()).unwrap();
+    let dry = e.ok(&[
+        "bills",
+        "cards",
+        "--since",
+        "2026-01-01",
+        "--transactions",
+        both_file.to_str().unwrap(),
+        "--person",
+        "Robin",
+    ]);
+    assert_eq!(dry["people"][0]["refunded_kept"], 1, "{dry}");
+    assert_eq!(dry["others"][0]["refunded_kept"], 1, "{dry}");
+    // Kept by both again, for the refund read alone.
+    write("2026-01-01", &file, false);
+    // Asked for Robin alone: Alex's copy goes too, and the answer says so,
+    // in a dry run first.
+    let dry = e.ok(&[
+        "bills",
+        "cards",
+        "--since",
+        "2026-03-21",
+        "--transactions",
+        empty_file.to_str().unwrap(),
+        "--person",
+        "Robin",
+    ]);
+    let alex = &dry["others"][0];
+    assert_eq!(
+        (
+            &alex["person_name"],
+            &alex["refunded_kept"],
+            &alex["written"]
+        ),
+        (&"Alex Testperson".into(), &1.into(), &false.into()),
+        "{dry}"
+    );
+    let undone = write("2026-03-21", &empty_file, true);
+    assert_eq!(undone["people"][0]["refunded_kept"], 1, "{undone}");
+    let alex = &undone["others"][0];
+    assert_eq!(
+        (
+            &alex["person_name"],
+            &alex["refunded_kept"],
+            &alex["written"]
+        ),
+        (&"Alex Testperson".into(), &1.into(), &true.into()),
+        "{undone}"
+    );
+    let kept_anywhere = std::fs::read_dir(e.records())
+        .unwrap()
+        .filter_map(|d| std::fs::read_to_string(d.unwrap().path().join("marks.json")).ok())
+        .any(|t| t.contains("\"tx-visit\""));
+    assert!(!kept_anywhere, "a copy of the refunded charge is kept");
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+#[test]
+fn card_charges_are_counted_then_kept_on_write() {
+    let base = Env::new("cards");
+    setup(&base);
+    let e = provider_env(&base, &medrec::testdata::stream_with_payments());
+    e.ok(&[
+        "import",
+        "--from",
+        "fakeprov",
+        "--from-profile",
+        "adult1",
+        "--patient",
+        "pat-0001",
+        "--person",
+        "Robin",
+    ]);
+    let tx = |id: &str, day: &str, shop: &str, amount: f64, kind: &str| {
+        serde_json::json!({"id": id, "date": day, "description": shop, "merchant": shop,
+            "amount": amount, "currency": "USD", "kind": kind, "card": "Example card",
+            "last4": "0000", "source": "statement", "pending": false, "category": "Medical",
+            "counted": true, "url": "https://example.invalid"})
+    };
+    let page = serde_json::json!({"ok": true, "data": {
+    "schema": "huishouden.spending_transactions/1", "household": "h_example",
+    "from": "2026-03-01", "to": "2026-03-31", "clipped": false, "time_zone": "America/New_York",
+    "currency": "USD", "complete": true, "next": null, "count": 4, "url": "https://example.invalid",
+    "transactions": [
+        tx("tx-visit", "2026-03-06", "Example Health", 99.0, "charge"),
+        tx("tx-shop", "2026-03-07", "Example Tea House", 4.5, "charge"),
+        tx("tx-back", "2026-03-09", "Example Tea House", -4.5, "refund"),
+        tx("tx-pay", "2026-03-20", "Example Card Payment", -200.0, "payment"),
+    ]}});
+    let file = e.root.join("transactions.json");
+    std::fs::write(&file, page.to_string()).unwrap();
+    let file = file.to_str().unwrap();
+    let marks = || {
+        let mut n = None;
+        for entry in std::fs::read_dir(e.records()).unwrap() {
+            let p = entry.unwrap().path().join("marks.json");
+            if let Ok(t) = std::fs::read_to_string(&p) {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                n = Some(v["cards"].as_array().map_or(0, Vec::len));
+            }
+        }
+        n
+    };
+    let args = [
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-01-01",
+        "--transactions",
+        file,
+    ];
+    let dry = e.ok(&args);
+    assert_eq!(
+        (&dry["transactions"], &dry["charges"]),
+        (&4.into(), &1.into()),
+        "{dry}"
+    );
+    assert_eq!(dry["cleaned"]["refunded"], 2);
+    assert_eq!(dry["cleaned"]["card_payments"], 1);
+    let robin = &dry["people"][0];
+    assert_eq!(robin["kept"], 1, "{dry}");
+    assert_eq!(robin["written"], false);
+    assert_eq!(marks().unwrap_or(0), 0, "a dry run writes nothing");
+
+    let mut w = args.to_vec();
+    w.push("--write");
+    let wrote = e.ok(&w);
+    assert_eq!(wrote["people"][0]["written"], true, "{wrote}");
+    assert_eq!(marks(), Some(1));
+    let again = e.ok(&w);
+    assert_eq!(again["people"][0]["written"], false, "{again}");
+    // The bills show it, with its evidence.
+    let list = e.ok(&["bills", "list"]);
+    let card = list["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p.get("card").is_some())
+        .unwrap_or_else(|| panic!("{list}"));
+    assert_eq!(card["evidence"]["transaction"], "tx-visit", "{card}");
+    assert_eq!(card["evidence"]["card_last4"], "0000");
+
+    // A narrower read keeps what was kept of the days it does not cover.
+    let narrow = [
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-03-08",
+        "--transactions",
+        file,
+        "--write",
+    ];
+    let kept = e.ok(&narrow);
+    assert_eq!(kept["people"][0]["written"], false, "{kept}");
+    assert_eq!(marks(), Some(1));
+    // An unpadded --since is the same day.
+    let unpadded = e.ok(&[
+        "bills",
+        "cards",
+        "--since",
+        "2026-1-1",
+        "--transactions",
+        file,
+    ]);
+    assert_eq!(unpadded["from"], "2026-01-01", "{unpadded}");
+
+    // Read through hh: a stand-in that writes down what it was asked and
+    // gives the first range's newer days, then, through `next`, its older.
+    let mut older = page.clone();
+    older["data"]["transactions"] = serde_json::json!([tx(
+        "tx-older",
+        "2026-02-10",
+        "Example Tea House",
+        6.0,
+        "charge"
+    )]);
+    let mut newer = page.clone();
+    newer["data"]["next"] = serde_json::json!({"from": "2026-01-01", "to": "2026-02-28"});
+    let mut empty = page.clone();
+    empty["data"]["transactions"] = serde_json::json!([]);
+    for (name, v) in [("newer", &newer), ("older", &older), ("empty", &empty)] {
+        std::fs::write(e.root.join(format!("{name}.json")), v.to_string()).unwrap();
+    }
+    let hh = e.root.join("hh");
+    let asked = e.root.join("asked.txt");
+    let script = |body: &str| {
+        std::fs::write(
+            &hh,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nd='{}'\n{body}\n",
+                asked.display(),
+                e.root.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    script(
+        r#"case "$5 $7" in
+  "2026-01-01 2026-04-02") cat "$d/newer.json" ;;
+  "2026-01-01 2026-02-28") cat "$d/older.json" ;;
+  *) cat "$d/empty.json" ;;
+esac"#,
+    );
+    let via_hh = |extra: &[&str]| {
+        let mut a = vec!["--json", "bills", "cards", "--since", "2026-01-01"];
+        a.extend(extra);
+        e.run_env(&a, &[("MEDREC_TEST_HH", hh.to_str().unwrap())])
+    };
+    let out = via_hh(&["--household", "h_example"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let via: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(via["charges"], 2, "the older page too: {via}");
+    let log = std::fs::read_to_string(&asked).unwrap();
+    assert!(
+        log.contains("data spending transactions --from 2026-01-01 --to 2026-04-02 --json --household h_example"),
+        "{log}"
+    );
+    assert!(log.contains("--from 2026-01-01 --to 2026-02-28"), "{log}");
+    assert!(
+        log.contains("--from 2026-04-03 --to 2026-07-03"),
+        "92 days a read: {log}"
+    );
+    // A next that does not move on is refused, not followed for ever.
+    newer["data"]["next"] = serde_json::json!({"from": "2026-01-01", "to": "2026-04-02"});
+    std::fs::write(e.root.join("newer.json"), newer.to_string()).unwrap();
+    let out = via_hh(&[]);
+    assert_eq!(out.status.code(), Some(5));
+    // One that fails is said by its error code alone, as the family's: hh
+    // exits 1 with {ok: false, error} and words of its own.
+    script(
+        r#"echo '{"ok":false,"error":"not_signed_in","message":"private"}'; echo private >&2; exit 1"#,
+    );
+    let out = via_hh(&[]);
+    assert_eq!(out.status.code(), Some(3));
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("hh login"), "{text}");
+    assert!(!text.contains("private"), "{text}");
+    script(r#"echo '{"ok":false,"error":"no_household","text":"private"}'; exit 1"#);
+    assert_eq!(via_hh(&[]).status.code(), Some(4));
+    script(r#"echo '{"ok":false,"error":"same_name"}'; exit 1"#);
+    assert_eq!(via_hh(&[]).status.code(), Some(2));
+    script(r#"echo '{"ok":false,"error":"not_found"}'; exit 1"#);
+    assert_eq!(via_hh(&[]).status.code(), Some(4));
+    // Exit 2's error is words, not a code: it is an hh without the command.
+    script(r#"echo '{"ok":false,"error":"private words"}'; exit 2"#);
+    let out = via_hh(&[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
+    script(r#"echo '{"ok":false,"text":"private"}'; exit 1"#);
+    let out = via_hh(&[]);
+    assert_eq!(out.status.code(), Some(5));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
+    script("exit 2");
+    assert_eq!(
+        via_hh(&[]).status.code(),
+        Some(2),
+        "an hh without the command"
+    );
+    script("exit 7");
+    assert_eq!(via_hh(&[]).status.code(), Some(1));
+    // A --since that is not a day is refused.
+    let out = e.run(&[
+        "--json",
+        "bills",
+        "cards",
+        "--since",
+        "2026-13-01",
+        "--transactions",
+        file,
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    // A file of fewer days than --since to today replaces only its own:
+    // the charge of a day it does not cover stays.
+    let mut part = page.clone();
+    part["data"]["from"] = "2026-03-10".into();
+    part["data"]["transactions"] = serde_json::json!([]);
+    let part_file = e.root.join("part.json");
+    std::fs::write(&part_file, part.to_string()).unwrap();
+    let partial = e.ok(&[
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-03-01",
+        "--transactions",
+        part_file.to_str().unwrap(),
+        "--write",
+    ]);
+    assert_eq!(partial["complete"], false, "{partial}");
+    assert!(
+        partial["uncovered_days"].as_u64().unwrap() >= 9,
+        "{partial}"
+    );
+    assert_eq!(partial["people"][0]["written"], false, "{partial}");
+    assert_eq!(marks(), Some(1));
+    // Two charges of one amount and a refund of the later: the refund is
+    // spent in the read, and a later read holding the refund alone does
+    // not spend it on the earlier charge.
+    let mut twice = page.clone();
+    twice["data"]["transactions"] = serde_json::json!([
+        tx("tx-visit", "2026-03-06", "Example Health", 99.0, "charge"),
+        tx("tx-a", "2026-03-06", "Example Health", 30.0, "charge"),
+        tx("tx-b", "2026-03-07", "Example Health", 30.0, "charge"),
+        tx("tx-b-back", "2026-03-10", "Example Health", -30.0, "refund"),
+    ]);
+    let twice_file = e.root.join("twice.json");
+    std::fs::write(&twice_file, twice.to_string()).unwrap();
+    let run = |since: &str| {
+        e.ok(&[
+            "bills",
+            "cards",
+            "--person",
+            "Robin",
+            "--since",
+            since,
+            "--transactions",
+            twice_file.to_str().unwrap(),
+            "--write",
+        ])
+    };
+    let first = run("2026-03-01");
+    assert_eq!(first["people"][0]["written"], true, "{first}");
+    let kept_a = marks();
+    let later = run("2026-03-08");
+    assert_eq!(later["people"][0]["refunded_kept"], 0, "{later}");
+    assert_eq!(marks(), kept_a, "{later}");
+    // A refund read later, of a charge kept from days it does not read,
+    // takes the charge away, once.
+    let mut back = page.clone();
+    back["data"]["transactions"] = serde_json::json!([tx(
+        "tx-visit-back",
+        "2026-03-25",
+        "Example Health",
+        -99.0,
+        "refund"
+    )]);
+    let back_file = e.root.join("back.json");
+    std::fs::write(&back_file, back.to_string()).unwrap();
+    let later = [
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-03-21",
+        "--transactions",
+        back_file.to_str().unwrap(),
+        "--write",
+    ];
+    let undone = e.ok(&later);
+    assert_eq!(undone["people"][0]["refunded_kept"], 1, "{undone}");
+    assert_eq!(undone["people"][0]["written"], true, "{undone}");
+    assert_eq!(marks(), Some(1), "tx-a stays");
+    let again = e.ok(&later);
+    assert_eq!(again["people"][0]["refunded_kept"], 0, "{again}");
+    assert_eq!(again["people"][0]["written"], false, "{again}");
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
 #[test]
 fn each_update_is_kept_in_the_history_with_what_it_changed() {
     let base = Env::new("history");

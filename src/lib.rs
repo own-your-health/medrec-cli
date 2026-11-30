@@ -7,6 +7,7 @@ pub mod against;
 pub mod batch;
 pub mod bill;
 pub mod bills;
+pub mod cards;
 pub mod ccda;
 pub mod changes;
 pub mod claims;

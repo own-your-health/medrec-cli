@@ -745,6 +745,11 @@ impl PrivateItems {
                                 .filter_map(|e| e["id"].as_str().map(str::to_string)),
                         ),
                 );
+                // The card charges kept, when marks.json reads (labels that
+                // do not read): any may be of a private visit.
+                if let Some(m) = f.marks_if_readable(p)? {
+                    out.held.extend(m.cards.iter().map(|c| c.id(&p.id)));
+                }
             }
             let standings = Standings::of(&h.sources, p, &idx);
             out.errors.extend(standings.errors().cloned());
@@ -754,6 +759,7 @@ impl PrivateItems {
             out.clear
                 .extend(clear.filter_map(|id| id.as_str().map(str::to_string)));
             out.held.extend(items.unreported_studies);
+            out.held.extend(items.unjudged_cards);
             out.areas.extend(items.items);
         }
         Ok(out)
@@ -1773,6 +1779,67 @@ impl MedrecTools {
                             ..Default::default()
                         });
                     }
+                    // Card charges the household read (0.9.20 and later):
+                    // what paid a visit, with where and when, never the
+                    // card's digits. One of a private visit is left out of
+                    // an answer about the whole household.
+                    let cards = of_bills["cards"].as_array().into_iter().flatten();
+                    for c in cards {
+                        let Some(id) = c["card"].as_str() else {
+                            continue;
+                        };
+                        let date = c["on"].as_str().map(str::to_string);
+                        // A private one is left out by `keep`, which counts it;
+                        // its title is the same for every charge, so no name
+                        // opens it there.
+                        if doc_type.is_some_and(|t| t != "payment") || !r.holds(date.as_deref()) {
+                            continue;
+                        }
+                        let currency = c["currency"].as_str().unwrap_or("USD");
+                        let amount = c["amount"].as_str().unwrap_or("");
+                        let applied = c["applied"].as_array().and_then(|a| a.first());
+                        let what = if c.get("same_as").is_some() {
+                            "the same as the source's payment".to_string()
+                        } else if c["other_person"] == true {
+                            "also fits another person's visits, so it pays none".to_string()
+                        } else if c["conflict"] == true {
+                            "fits more than one visit or claim, so it pays none".to_string()
+                        } else if let Some(a) = applied {
+                            let event = a["event"].as_str().unwrap_or("");
+                            let shown = person.is_some() || !private.held_back(event);
+                            let at = if shown {
+                                format!(" ({event})")
+                            } else {
+                                String::new()
+                            };
+                            match (a["pending"] == true, a["equals"] == "claim") {
+                                (true, _) => format!("payment pending at a visit{at}"),
+                                (false, true) => format!("paid one claim of a visit{at}"),
+                                (false, false) => format!("paid a visit{at}"),
+                            }
+                        } else {
+                            "paid no visit".to_string()
+                        };
+                        let merchant = c["provider"].as_str().map(str::to_string);
+                        let title = format!("Card charge {amount} {currency}");
+                        // By the shop as well: a charge is asked for by where.
+                        if !named(&title) && !merchant.as_deref().is_some_and(&named) {
+                            continue;
+                        }
+                        items.push(Item {
+                            kind: "payment".into(),
+                            person: p.name.clone(),
+                            date,
+                            title,
+                            detail: Some(format!("card charge, {what}")),
+                            source: merchant.clone(),
+                            id: id.to_string(),
+                            doc_type: Some("payment".into()),
+                            person_id: p.id.clone(),
+                            printed: Printed::of_document(merchant.as_deref()),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
         }
@@ -1780,7 +1847,9 @@ impl MedrecTools {
             let date = || b.date.cmp(&a.date).then(a.title.cmp(&b.title));
             a.group.cmp(&b.group).then_with(date)
         });
-        let (mut items, left_out) = private.keep(items, |i| open(&i.title));
+        let (mut items, left_out) = private.keep(items, |i| {
+            open(&i.title) && (person.is_some() || !i.id.starts_with("c_"))
+        });
         // A document's row shows none of its text.
         for i in items.iter_mut().filter(|i| i.kind != "document") {
             i.not_shown = private.parts.says(&i.id).map(str::to_string);

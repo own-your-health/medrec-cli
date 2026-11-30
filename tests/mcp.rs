@@ -397,6 +397,166 @@ fn a_sources_bill_is_listed_with_the_bills() {
         !items.iter().any(|i| i["kind"] == "document"),
         "the statement is the bill's paper: {v}"
     );
+    // A card charge read from Spending is listed with the bills, by where
+    // and when, and never with the card's digits.
+    let page = json!({"ok": true, "data": {
+        "schema": "huishouden.spending_transactions/1", "from": "2026-03-01", "to": "2026-03-31",
+        "complete": true, "next": null, "transactions": [
+            {"id": "tx-visit", "date": "2026-03-06", "description": "EXAMPLE HEALTH", "merchant": "Example Health",
+             "amount": 99.0, "currency": "USD", "kind": "charge", "card": "Example card", "last4": "0000",
+             "source": "statement", "pending": false}]}});
+    let file = e.records().parent().unwrap().join("cards.json");
+    std::fs::write(&file, page.to_string()).unwrap();
+    e.ok(&[
+        "bills",
+        "cards",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-01-01",
+        "--transactions",
+        file.to_str().unwrap(),
+        "--write",
+    ]);
+    let r = call(&t, RECORDS, json!({"kind": "bills", "person": "Robin"}));
+    let v = assert_fits(&t, RECORDS, &r).clone();
+    let card = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "payment")
+        .unwrap_or_else(|| panic!("{v}"))
+        .clone();
+    assert!(card["id"].as_str().unwrap().starts_with("c_"), "{card}");
+    assert_eq!(
+        (
+            &card["title"],
+            &card["detail"],
+            &card["source"],
+            &card["date"]
+        ),
+        (
+            &json!("Card charge 99.00 USD"),
+            &json!("card charge, paid no visit"),
+            &json!("Example Health"),
+            &json!("2026-03-06")
+        ),
+        "{card}"
+    );
+    assert!(!v.to_string().contains("0000"), "{v}");
+    // A charge at a private visit is private with it: an answer about the
+    // whole household leaves it out, one about Robin has it.
+    let list = e.ok(&["bills", "list", "--person", "Robin"]);
+    let near = list["cards"][0]["events"][0]
+        .as_str()
+        .unwrap_or_else(|| panic!("{list}"))
+        .to_string();
+    let left_out = |v: &Value| {
+        v["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|w| w["code"] == "private-left-out")
+    };
+    let open = call(&t, RECORDS, json!({"kind": "bills"}));
+    let open = assert_fits(&t, RECORDS, &open).clone();
+    assert!(!left_out(&open), "{open}");
+    assert!(
+        open.to_string().contains(card["id"].as_str().unwrap()),
+        "{open}"
+    );
+    e.ok(&["private", "mark", &near]);
+    let everyone = call(&t, RECORDS, json!({"kind": "bills"}));
+    let everyone = assert_fits(&t, RECORDS, &everyone).clone();
+    assert!(
+        !everyone.to_string().contains(card["id"].as_str().unwrap()),
+        "{everyone}"
+    );
+    // Left out, and counted as left out.
+    assert!(left_out(&everyone), "{everyone}");
+    // A card charge's title is the same for every charge: no name opens a
+    // private one in an answer about the whole household.
+    for word in ["card", "charge", "Card charge 99.00 USD", "USD"] {
+        let v = call(&t, RECORDS, json!({"kind": "bills", "name": word}));
+        let v = assert_fits(&t, RECORDS, &v).clone();
+        assert!(
+            !v.to_string().contains(card["id"].as_str().unwrap()),
+            "{word}: {v}"
+        );
+    }
+    let robin = call(&t, RECORDS, json!({"kind": "bills", "person": "Robin"}));
+    let robin = assert_fits(&t, RECORDS, &robin).clone();
+    assert!(
+        robin.to_string().contains(card["id"].as_str().unwrap()),
+        "{robin}"
+    );
+    e.ok(&["private", "reset", &near]);
+    // Asked for by its shop.
+    let by_shop = call(
+        &t,
+        RECORDS,
+        json!({"kind": "bills", "person": "Robin", "name": "Example Health"}),
+    );
+    let by_shop = assert_fits(&t, RECORDS, &by_shop).clone();
+    assert!(
+        by_shop.to_string().contains(card["id"].as_str().unwrap()),
+        "{by_shop}"
+    );
+    // Labels that do not read hold Robin's charges back from the household.
+    let h: Value =
+        serde_json::from_slice(&std::fs::read(e.records().join("household.json")).unwrap())
+            .unwrap();
+    let robin_dir = h["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"].as_str().unwrap().starts_with("Robin"))
+        .map(|p| e.records().join(p["folder"].as_str().unwrap()))
+        .unwrap();
+    let state = robin_dir.join("provider-state.json");
+    let had = std::fs::read(&state).ok();
+    std::fs::write(&state, "{").unwrap();
+    let lost = call(&t, RECORDS, json!({"kind": "bills"}));
+    let lost = assert_fits(&t, RECORDS, &lost).clone();
+    assert!(
+        !lost.to_string().contains(card["id"].as_str().unwrap()),
+        "{lost}"
+    );
+    match had {
+        Some(b) => std::fs::write(&state, b).unwrap(),
+        None => std::fs::remove_file(&state).unwrap(),
+    }
+    // A charge kept near no event and the same as no payment: nothing judges
+    // it, so only an answer about Robin has it.
+    let marks = robin_dir.join("marks.json");
+    let mut m: Value = serde_json::from_slice(&std::fs::read(&marks).unwrap()).unwrap();
+    m["cards"].as_array_mut().unwrap().push(json!({
+        "transaction": "tx-alone", "merchant": "Example Nowhere Shop", "date": "2026-03-20",
+        "amount": {"amount": "7.00", "currency": "USD"}}));
+    std::fs::write(&marks, serde_json::to_vec(&m).unwrap()).unwrap();
+    e.ok(&["views", "write"]);
+    let mine = call(&t, RECORDS, json!({"kind": "bills", "person": "Robin"}));
+    let mine = assert_fits(&t, RECORDS, &mine).clone();
+    let alone = mine["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["source"] == "Example Nowhere Shop")
+        .unwrap_or_else(|| panic!("{mine}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let all = call(&t, RECORDS, json!({"kind": "bills"}));
+    let all = assert_fits(&t, RECORDS, &all).clone();
+    assert!(!all.to_string().contains(&alone), "{all}");
+    assert!(left_out(&all), "{all}");
+    let named = call(&t, RECORDS, json!({"kind": "bills", "name": "charge"}));
+    let named = assert_fits(&t, RECORDS, &named).clone();
+    assert!(!named.to_string().contains(&alone), "{named}");
+    assert!(
+        all.to_string().contains(card["id"].as_str().unwrap()),
+        "{all}"
+    );
     // The summary lists the bill by what it says is owed, not its statement.
     let r = call(&t, SUMMARY, json!({"person": "Robin"}));
     let v = assert_fits(&t, SUMMARY, &r).clone();
