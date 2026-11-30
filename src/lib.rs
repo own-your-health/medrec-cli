@@ -22,6 +22,7 @@ pub mod fills;
 pub mod folder;
 pub mod given;
 pub mod hash;
+pub mod history;
 pub mod ids;
 pub mod imaging;
 pub mod import;

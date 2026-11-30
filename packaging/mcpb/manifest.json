@@ -49,7 +49,7 @@
   "tools": [
     {
       "name": "medrec_summary",
-      "description": "The household's people, and one person's current medicines, conditions, allergies, immunizations, latest results, recent visits and bills due."
+      "description": "The household's people, and one person's current medicines, conditions, allergies, immunizations, latest results, recent visits, bills due and the data updates of the last 30 days."
     },
     {
       "name": "medrec_search",
@@ -57,7 +57,7 @@
     },
     {
       "name": "medrec_records",
-      "description": "One kind of record, newest first: medications, conditions, allergies, immunizations, visits, procedures, portal messages, results (one test over time), tests (the latest of each), reports, claims, coverage, bills, documents, notes, the timeline, events: what happened, one per visit, ER trip, stay, test or fill, with its cost, or a person's schedule: the vaccine doses CDC's schedule recommends by age, on the dates they fall on, beside those on file."
+      "description": "One kind of record, newest first: medications, conditions, allergies, immunizations, visits, procedures, portal messages, results (one test over time), tests (the latest of each), reports, claims, coverage, bills, documents, notes, the timeline, events: what happened, one per visit, ER trip, stay, test or fill, with its cost, or a person's schedule: the vaccine doses CDC's schedule recommends by age, on the dates they fall on, beside those on file, or the changes: each data update, with what it added, changed and removed."
     },
     {
       "name": "medrec_document",

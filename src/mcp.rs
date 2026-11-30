@@ -167,7 +167,7 @@ impl MedrecTools {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SummaryArgs {
-    /// Name, alias or id; omit for the people.
+    /// Name, alias, id. omit for the people.
     #[serde(default)]
     pub person: Option<String>,
 }
@@ -234,13 +234,13 @@ pub struct Line {
 pub struct SearchArgs {
     /// Words to find.
     pub query: String,
-    /// Name, alias or id.
+    /// Name, alias, id.
     #[serde(default)]
     pub person: Option<String>,
     /// YYYY-MM-DD.
     #[serde(default)]
     pub since: Option<String>,
-    /// YYYY-MM-DD, inclusive.
+    /// YYYY-MM-DD, included.
     #[serde(default)]
     pub until: Option<String>,
     #[serde(flatten)]
@@ -292,10 +292,11 @@ pub enum Kind {
     Timeline,
     Events,
     Schedule,
+    Changes,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 18] = [
+    pub const ALL: [Kind; 19] = [
         Kind::Medications,
         Kind::Conditions,
         Kind::Allergies,
@@ -314,6 +315,7 @@ impl Kind {
         Kind::Timeline,
         Kind::Events,
         Kind::Schedule,
+        Kind::Changes,
     ];
 
     /// Its name in calls, `medications`.
@@ -343,7 +345,8 @@ impl Kind {
             | Kind::Notes
             | Kind::Timeline
             | Kind::Events
-            | Kind::Schedule => return None,
+            | Kind::Schedule
+            | Kind::Changes => return None,
         })
     }
 }
@@ -351,24 +354,24 @@ impl Kind {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordsArgs {
     /// tests: each test's latest. bills: papers; kind bill: open fields.papers.
-    /// timeline: all. schedule: vaccines by age.
+    /// timeline: all. schedule: vaccines by age. changes: updates.
     pub kind: Kind,
-    /// Name, alias or id.
+    /// Name, alias, id.
     #[serde(default)]
     pub person: Option<String>,
     /// YYYY-MM-DD.
     #[serde(default)]
     pub since: Option<String>,
-    /// YYYY-MM-DD, inclusive.
+    /// YYYY-MM-DD, included.
     #[serde(default)]
     pub until: Option<String>,
-    /// Current ones only.
+    /// Current only.
     #[serde(default)]
     pub active: Option<bool>,
     /// A code (`4548-4`) or words.
     #[serde(default)]
     pub name: Option<String>,
-    /// `lab_report`, `bill`, `eob`... (`documents`).
+    /// `lab_report`, `bill`... (`documents`).
     #[serde(default)]
     pub doc_type: Option<String>,
     /// One event (`events`).
@@ -624,7 +627,7 @@ impl Toolset for MedrecTools {
                 RECORDS,
                 "List records",
                 "One kind, newest first. events: per visit, stay or fill, with \
-                 you_owe; id gives one. results with name: one test over time.",
+                 you_owe; id: one. results+name: one test over time.",
             )
             .input::<RecordsArgs>()
             .output::<Page<Item>>(),
@@ -1280,6 +1283,11 @@ impl MedrecTools {
                 "active does not apply to kind `messages`: a message is not current or ended",
             ));
         }
+        if active && a.kind == Kind::Changes {
+            return Err(ToolError::usage(
+                "active does not apply to kind `changes`: an update is not current or ended",
+            ));
+        }
         if active && a.kind == Kind::Events {
             return Err(ToolError::usage(
                 "active does not apply to kind `events`; status says which are still waiting",
@@ -1321,6 +1329,12 @@ impl MedrecTools {
         let named =
             |title: &str| name.is_none_or(|n| classify::fold(title).contains(&classify::fold(n)));
         let today = today();
+        // The people whose history does not read, left out of an answer
+        // about the whole household.
+        let mut unread_history: Vec<String> = Vec::new();
+        // The updates whose private part an answer about the household
+        // leaves out.
+        let mut held_back = 0usize;
         let mut items: Vec<Item> = Vec::new();
         let mut private = PrivateItems::of(&f, &h, &selected)?;
         private.parts.named(person);
@@ -1479,6 +1493,92 @@ impl MedrecTools {
                             title: row.title,
                             detail: Some(row.detail),
                             members: row.members,
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+            (Kind::Changes, None) => {
+                // An answer about the whole household names no private id
+                // and gives each update's open counts; an update of nothing
+                // open is left out.
+                let closed: BTreeSet<String> = private
+                    .areas
+                    .keys()
+                    .chain(private.held.iter())
+                    .cloned()
+                    .collect();
+                for p in &selected {
+                    // About one person, the error says which file to move
+                    // aside; about the household, the others still answer.
+                    let held = crate::history::read_all(&f, p)?;
+                    if let Some(why) = &held.unreadable {
+                        if person.is_some() {
+                            return Err(CliError::Other(why.clone()).into());
+                        }
+                        unread_history.push(p.name.clone());
+                        continue;
+                    }
+                    let mut hidden: BTreeSet<String> = crate::about::shown(p, f.index(p)?)
+                        .about_another
+                        .into_iter()
+                        .collect();
+                    // What left while private, or about another person, is
+                    // judged as it was then.
+                    hidden.extend(held.state.iter().flat_map(crate::history::State::hidden));
+                    let closed: BTreeSet<String> = closed
+                        .iter()
+                        .cloned()
+                        .chain(held.state.iter().flat_map(crate::history::State::not_open))
+                        .collect();
+                    let entries = held.months.iter().flat_map(|m| &m.entries);
+                    let entries = entries.map(|e| e.without(&hidden)).filter(|e| e.tells());
+                    for e in entries {
+                        let e = &e;
+                        let day = e.at.get(..10).unwrap_or_default().to_string();
+                        let before = r.since.as_deref().is_some_and(|s| day.as_str() < s);
+                        let after = r.until.as_deref().is_some_and(|u| day.as_str() > u);
+                        let title = crate::history::title(&e.by);
+                        if before || after || !named(&title) {
+                            continue;
+                        }
+                        let (fields, counts) = match person {
+                            Some(_) => {
+                                let v = e.given();
+                                let mut m = v.as_object().cloned().unwrap_or_default();
+                                for k in ["id", "at"] {
+                                    m.remove(k);
+                                }
+                                (m, e.counts.clone())
+                            }
+                            None => {
+                                let o = crate::history::open(e, &closed);
+                                let c: crate::history::Counts =
+                                    serde_json::from_value(o["counts"].clone()).unwrap_or_default();
+                                if c != e.counts {
+                                    held_back += 1;
+                                }
+                                if c.is_empty() {
+                                    continue;
+                                }
+                                let mut m = Map::new();
+                                m.insert(
+                                    "by".into(),
+                                    serde_json::to_value(&e.by).unwrap_or(Value::Null),
+                                );
+                                m.insert("open".into(), o);
+                                (m, c)
+                            }
+                        };
+                        items.push(Item {
+                            kind: "change".into(),
+                            person: p.name.clone(),
+                            person_id: p.id.clone(),
+                            date: Some(day),
+                            title: format!("Data update: {title}"),
+                            detail: Some(crate::history::said(&counts)),
+                            id: e.id.clone(),
+                            fields: Some(fields),
                             ..Default::default()
                         });
                     }
@@ -1761,11 +1861,29 @@ impl MedrecTools {
         // Only what the kind takes: `active` is refused for messages.
         let narrow = match a.kind {
             Kind::Schedule => "name",
-            Kind::Messages => "person, since/until or name",
+            Kind::Messages | Kind::Changes => "person, since/until or name",
             _ => "person, since/until, active or name",
         };
         let mut out = page.page(items, narrow)?;
         warn_labels(&mut out);
+        if held_back > 0 {
+            out.warn(
+                "private-left-out",
+                format!(
+                    "{held_back} update{} of a household-wide answer hold back what is private: ask about one person to include it",
+                    if held_back == 1 { "" } else { "s" },
+                ),
+            );
+        }
+        if !unread_history.is_empty() {
+            out.warn(
+                "history-unreadable",
+                format!(
+                    "the history of {} does not read and is left out: `medrec changes` names the file",
+                    unread_history.join(", ")
+                ),
+            );
+        }
         // Only for the people on the page, and after the private items are
         // out: what is kept is decided from the source's own words.
         if a.kind == Kind::Conditions {
@@ -2116,6 +2234,20 @@ fn sections(s: summary::Summary) -> PersonSummary {
             })
             .collect(),
     );
+    // The data updates of the last 30 days, in one line.
+    if let Some(c) = &s.changes {
+        let line = Line {
+            name: format!(
+                "{} data update{} since {}",
+                c.updates,
+                if c.updates == 1 { "" } else { "s" },
+                c.since
+            ),
+            detail: Some(crate::history::said(&c.counts)),
+            ..Line::default()
+        };
+        section("changes", 0, vec![line]);
+    }
     section(
         "latest_results",
         s.latest_results.more,
@@ -2163,6 +2295,15 @@ fn sections(s: summary::Summary) -> PersonSummary {
             })
             .collect(),
     );
+    // A history that does not read has its section, of no line, to say so.
+    if s.notes.iter().any(|(n, _)| *n == "changes") && !out.iter().any(|x| x.section == "changes") {
+        out.push(Section {
+            section: "changes".into(),
+            items: Vec::new(),
+            more: 0,
+            note: None,
+        });
+    }
     for (name, note) in s.notes {
         if let Some(of) = out.iter_mut().find(|x| x.section == name) {
             of.note = Some(match of.note.take() {

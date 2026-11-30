@@ -83,6 +83,7 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "cerner",
     "artemis",
     "cordblood",
+    "walgreens",
 ];
 const INFO_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -989,6 +990,12 @@ fn file_streamed(
     });
     let not_served = not_served.flatten();
     let records_not_served = not_served.as_ref().map(|n| n.values().sum());
+    crate::history::filed(
+        &person.id,
+        &header.source.cli,
+        &header.source.version,
+        &import_id,
+    );
     index.imports.push(ImportRun {
         id: import_id.clone(),
         source_dir: source_dir.clone(),
@@ -3903,6 +3910,14 @@ fn record_source(h: &mut Household, pid: &str, cli: &str, header: &Header) {
             last_pull: Some(header.pulled_at.clone()),
         }),
     }
+    let source = h.sources.iter().find(|s| {
+        s.person == pid
+            && s.cli.as_deref() == Some(cli)
+            && s.patient_id.as_deref() == Some(header.patient.id.as_str())
+            && s.organization.as_deref() == Some(header.organization.id.as_str())
+    });
+    let source = source.map(|s| s.id.clone());
+    crate::history::source_of(pid, source);
     // One FHIR base can serve many practices (athenahealth's), so an
     // organization is told apart by its name.
     if !h

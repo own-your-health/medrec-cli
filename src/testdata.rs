@@ -93,6 +93,32 @@ pub const CCDA_XML: &str = include_str!("../tests/fixtures/ccda/record.xml");
 /// [`STREAM`] with `doc-0001`'s Binary served as [`CCDA_XML`], and its
 /// Condition the C-CDA's first problem as a FHIR source gives it: the same
 /// code and onset.
+/// [`STREAM`] a day later: its condition resolved and its result high, each
+/// as a second version.
+pub fn stream_later() -> String {
+    let mut out = String::new();
+    for line in STREAM.lines() {
+        let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+        match (v["resourceType"].as_str(), v["id"].as_str()) {
+            (Some("Condition"), Some("cond-0001")) => {
+                v["clinicalStatus"]["coding"][0]["code"] = "resolved".into();
+                v["meta"]["versionId"] = "2".into();
+                v["meta"]["lastUpdated"] = "2026-03-07T11:00:00Z".into();
+            }
+            (Some("Observation"), Some("obs-0001")) => {
+                v["interpretation"][0]["coding"][0]["code"] = "H".into();
+                v["interpretation"][0]["coding"][0]["display"] = "High".into();
+                v["meta"]["versionId"] = "2".into();
+                v["meta"]["lastUpdated"] = "2026-03-07T11:00:00Z".into();
+            }
+            _ => {}
+        }
+        out.push_str(&serde_json::to_string(&v).unwrap());
+        out.push('\n');
+    }
+    out
+}
+
 pub fn stream_with_ccda() -> String {
     use base64::Engine;
     let data = base64::engine::general_purpose::STANDARD.encode(CCDA_XML);

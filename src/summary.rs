@@ -220,6 +220,20 @@ pub struct Summary {
     pub recent_visits: Listed<Line>,
     /// The newest statement of each billing account with an amount due.
     pub bills: Listed<Bill>,
+    /// The data updates of the last 30 days, as the history keeps them
+    /// (0.9.19 and later): absent when there were none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Changed>,
+}
+
+/// The data updates of 30 days.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Changed {
+    pub since: String,
+    #[schemars(with = "i64")]
+    pub updates: usize,
+    #[schemars(with = "serde_json::Value")]
+    pub counts: crate::history::Counts,
 }
 
 /// Everyone in the household, with what their records hold.
@@ -246,6 +260,41 @@ pub fn person(
     let mut out = of_index(h, p, &idx, notes, today, limits, &settled, codes, held);
     let gone = crate::bills::in_error(&bills, &|_| true);
     out.notes.extend(gone.map(|n| ("bills", n)));
+    let since = crate::events::day(today).map(|d| crate::events::iso(d - 30));
+    // A history that does not read leaves the summary without its line,
+    // and says so; a store error is an error.
+    let held = crate::history::read_all(folder, p)?;
+    if held.unreadable.is_some() {
+        out.notes.push((
+            "changes",
+            "the history does not read: `medrec changes` names the file and what to do".into(),
+        ));
+    }
+    let held = Some(held).filter(|h| h.unreadable.is_none());
+    if let (Some(since), Some(held)) = (since, held) {
+        let mut hidden: std::collections::BTreeSet<String> =
+            idx.about_another.iter().cloned().collect();
+        hidden.extend(held.state.iter().flat_map(crate::history::State::hidden));
+        let recent: Vec<crate::history::Entry> = held
+            .months
+            .iter()
+            .flat_map(|m| &m.entries)
+            .filter(|e| e.at.get(..10).is_some_and(|d| d >= since.as_str()))
+            .map(|e| e.without(&hidden))
+            .filter(crate::history::Entry::tells)
+            .collect();
+        if !recent.is_empty() {
+            let mut counts = crate::history::Counts::default();
+            for e in &recent {
+                counts.add(&e.counts);
+            }
+            out.changes = Some(Changed {
+                since,
+                updates: recent.len(),
+                counts,
+            });
+        }
+    }
     Ok(out)
 }
 
@@ -358,6 +407,7 @@ pub(crate) fn of_index(
             n,
         ),
         bills: Listed::cut(bills(&standing::index(idx), today, settled), n),
+        changes: None,
     }
 }
 

@@ -37,18 +37,22 @@ pub const REQUEST_GUARD: u64 = 15 * 60;
 /// known. A provider whose `auth status` gives `renews` overrides it.
 pub fn renews(cli: &str) -> Option<bool> {
     match cli {
-        "uhc" | "fertemr" | "caremark" | "oneblood" | "flywire" | "peryourhealth" => Some(false),
+        "uhc" | "fertemr" | "caremark" | "oneblood" | "flywire" | "peryourhealth" | "walgreens" => {
+            Some(false)
+        }
         "mychart" | "athena" | "kp" | "modmed" | "icanotes" => Some(true),
         _ => None,
     }
 }
 
 /// About how long a fresh sign-in lasts, where measured: uhc's survived 40
-/// minutes idle and ended at about 45. A provider whose `auth status`
-/// gives `lasts_secs` overrides it.
+/// minutes idle and ended at about 45; walgreens' lasts 10 to 30 minutes
+/// outside the browser (its README), so the shorter. A provider whose
+/// `auth status` gives `lasts_secs` overrides it.
 pub fn lasts_secs(cli: &str) -> Option<u64> {
     match cli {
         "uhc" => Some(2400),
+        "walgreens" => Some(600),
         _ => None,
     }
 }
@@ -100,6 +104,7 @@ mod tests {
             "oneblood",
             "flywire",
             "peryourhealth",
+            "walgreens",
         ] {
             assert_eq!(renews(cli), Some(false), "{cli}");
         }
@@ -108,6 +113,7 @@ mod tests {
         }
         assert_eq!(renews("labcorp"), None);
         assert_eq!(lasts_secs("uhc"), Some(2400));
+        assert_eq!(lasts_secs("walgreens"), Some(600));
         assert_eq!(lasts_secs("mychart"), None);
     }
 
@@ -120,6 +126,7 @@ mod tests {
             "oneblood",
             "flywire",
             "peryourhealth",
+            "walgreens",
             "mychart",
         ] {
             assert_eq!(keep_alive_within(cli), None, "{cli}");
