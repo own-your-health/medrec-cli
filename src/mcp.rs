@@ -37,6 +37,11 @@ pub const SEARCH: &str = "medrec_search";
 pub const RECORDS: &str = "medrec_records";
 pub const DOCUMENT: &str = "medrec_document";
 
+/// The warning every answer about the whole household carries, whether or not
+/// it left anything out (0.9.20): it gives no count of what is private.
+pub const PER_PERSON: &str = "private-per-person";
+pub const PER_PERSON_LINE: &str = "Private items show only in their person's own answers.";
+
 /// Lines per section of a summary.
 pub(crate) const SUMMARY_LINES: usize = 25;
 /// Characters of a document's text one call returns at most, before JSON
@@ -588,7 +593,8 @@ impl Toolset for MedrecTools {
                  item per visit, ER trip, stay, test or fill, with the household's share. Items \
                  about mental health, reproductive or sexual health or substance use carry \
                  private, with its area: an answer about the whole household leaves them out \
-                 and its warnings say how many, and leaves such lines out of a claim, an event \
+                 (medrec_records and medrec_search always warn private-per-person, whether or \
+                 not any were, never how many), and leaves such lines out of a claim, an event \
                  or a paper's text, which not_shown or hint says; they are in answers about that \
                  person, or that name the item. Keep them out of anything shared. Give the date and \
                  source of each fact you use, and say when the records \
@@ -793,8 +799,8 @@ impl PrivateItems {
         }
     }
 
-    /// Leaves out of an event what an answer may not show with it, counted in
-    /// `private_members`: its private members, in an answer about the whole
+    /// Leaves out of an event what an answer may not show with it, and never
+    /// says how much: its private members, in an answer about the whole
     /// household (`whole`) that the event itself is not private in; and
     /// another person's (of `self`, else `others`), in any. So with the
     /// events it tells of, and a place it has of one that is private or holds
@@ -842,11 +848,8 @@ impl PrivateItems {
                 }
             }
         }
-        let mut left_out = 0;
         if let Some(members) = e["members"].as_array_mut() {
-            let all = members.len();
             members.retain(|m| shown(m, m.get("record").unwrap_or(&m["document"])));
-            left_out = all - members.len();
         }
         // What a member or a difference says of a member left out goes too:
         // that it was the same visit, and the words of its place.
@@ -883,9 +886,6 @@ impl PrivateItems {
         }
         if let Some(links) = e["links"].as_array_mut() {
             links.retain(|l| shown(l, &l["event"]));
-        }
-        if left_out > 0 {
-            e["private_members"] = left_out.into();
         }
         if let Some(ids) = e["could_join"].as_array_mut() {
             ids.retain(|x| x.as_str().is_some_and(|id| !whole || !self.held_back(id)));
@@ -985,9 +985,12 @@ impl PrivateItems {
         }
     }
 
-    /// Says on a page, starting at `offset`, how many items it left out,
-    /// and whose marks did not read.
-    fn warn<T>(&self, page: &mut Page<T>, offset: usize, left_out: &views::LeftOut) {
+    /// Says on a page, starting at `offset`, how many items in error it left
+    /// out, and whose marks did not read. An answer about the whole household
+    /// (`whole`) says, always and in the same words, that private items show
+    /// only in their person's answers: never how many it left out, nor
+    /// whether it left out any.
+    fn warn<T>(&self, page: &mut Page<T>, offset: usize, left_out: &views::LeftOut, whole: bool) {
         let (returned, last) = (page.info.returned, page.info.next_cursor.is_none());
         let n = left_out.on_page(views::Why::Error, offset, returned, last);
         let paid = left_out.on_page(views::Why::PaidError, offset, returned, last);
@@ -998,16 +1001,8 @@ impl PrivateItems {
             };
             page.warn("entered-in-error", line);
         }
-        let n = left_out.on_page(views::Why::Private, offset, returned, last);
-        if n > 0 {
-            page.warn(
-                "private-left-out",
-                format!(
-                    "{n} private item{} left out of this page of a household-wide answer: ask about one person, or name the item, to include {}",
-                    if n == 1 { "" } else { "s" },
-                    if n == 1 { "it" } else { "them" },
-                ),
-            );
+        if whole {
+            page.warn(PER_PERSON, PER_PERSON_LINE);
         }
         for (_, name, what) in &self.unreadable {
             let (code, message) = match what {
@@ -1117,7 +1112,6 @@ fn event_item(e: &Value, detailed: bool) -> Item {
             "confidence",
             "money",
             "members",
-            "private_members",
             "expected",
             "differences",
             "links",
@@ -1258,7 +1252,7 @@ impl MedrecTools {
             })
             .collect();
         let mut out = page.page(items, "person, since/until, or more words")?;
-        private.warn(&mut out, page.offset(), &left_out);
+        private.warn(&mut out, page.offset(), &left_out, person.is_none());
         ToolOutput::new(&out)
     }
 
@@ -1332,9 +1326,6 @@ impl MedrecTools {
         // The people whose history does not read, left out of an answer
         // about the whole household.
         let mut unread_history: Vec<String> = Vec::new();
-        // The updates whose private part an answer about the household
-        // leaves out.
-        let mut held_back = 0usize;
         let mut items: Vec<Item> = Vec::new();
         let mut private = PrivateItems::of(&f, &h, &selected)?;
         private.parts.named(person);
@@ -1555,9 +1546,6 @@ impl MedrecTools {
                                 let o = crate::history::open(e, &closed);
                                 let c: crate::history::Counts =
                                     serde_json::from_value(o["counts"].clone()).unwrap_or_default();
-                                if c != e.counts {
-                                    held_back += 1;
-                                }
                                 if c.is_empty() {
                                     continue;
                                 }
@@ -1868,15 +1856,6 @@ impl MedrecTools {
         };
         let mut out = page.page(items, narrow)?;
         warn_labels(&mut out);
-        if held_back > 0 {
-            out.warn(
-                "private-left-out",
-                format!(
-                    "{held_back} update{} of a household-wide answer hold back what is private: ask about one person to include it",
-                    if held_back == 1 { "" } else { "s" },
-                ),
-            );
-        }
         if !unread_history.is_empty() {
             out.warn(
                 "history-unreadable",
@@ -1921,7 +1900,7 @@ impl MedrecTools {
                 out.warn("about-another", line);
             }
         }
-        private.warn(&mut out, page.offset(), &left_out);
+        private.warn(&mut out, page.offset(), &left_out, person.is_none());
         ToolOutput::new(&out)
     }
 
@@ -2040,7 +2019,7 @@ impl MedrecTools {
         private.label(&f, &h, &selected, &page, &mut items, person.is_none());
         let mut out = page.page(items, "person, since/until or name")?;
         warn_labels(&mut out);
-        private.warn(&mut out, page.offset(), &left_out);
+        private.warn(&mut out, page.offset(), &left_out, person.is_none());
         // A row without detail shows no member of it.
         if person.is_some() && detailed {
             let of = |i: &Item| unknown.get(&i.id).into_iter().flatten();
@@ -2619,7 +2598,7 @@ mod tests {
             e["members"],
             serde_json::json!([{"record": "r_aaaaaaaaaaaaaaaaaaaa"}])
         );
-        assert_eq!(e["private_members"], 1);
+        assert!(e.get("private_members").is_none());
         assert_eq!(e["differences"].as_array().unwrap().len(), 1);
         assert_eq!(e["differences"][0]["field"], "date");
         // About the person, all of it stays.

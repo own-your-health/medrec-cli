@@ -744,7 +744,7 @@ medrec private reset <record id> --clinician    # back to the rules for them
 A claim of several services, a paper and an event stay open when only a part of
 them is private. That part (a claim's line, its diagnosis or its payer's note, a
 line of a paper's text, what an event says by them) is left out where private
-items are, with a count such as "1 service not shown", and the amounts stay.
+items are, with a line such as "services not shown", and the amounts stay.
 `medrec private list` lists the items with one, and `medrec private unmark` shows
 all of one.
 

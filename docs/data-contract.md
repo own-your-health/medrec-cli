@@ -2195,7 +2195,8 @@ medicine's `private` for an answer about the whole household; (0.9.19)
 reader uses for the household; and (0.9.20) the card charges, `bills.json`
 `cards` and `private.json` `cards` and `unjudged_cards`, which a reader that
 does not know them shows in an answer about the whole household with no
-visit's privacy reaching them.
+visit's privacy reaching them, and the months of `changes.json`, which
+have `open` and no `counts`.
 `reader` (0.9.11 and later) is the oldest medrec version whose contract a
 reader must follow to read the views: medrec raises it, in the release that
 adds such a field, to that release's version, and its notes say so. It is
@@ -2432,8 +2433,8 @@ newest, takes a new number.
   moved by what is cut before it and by the `display`. `lab: false` is an item
   no lab query finds without its parts. A reader that leaves private items out,
   and whose `private.json` of the person is current while this view is missing,
-  finds no item that `parts` names, and counts each it would have found in
-  `private-left-out`.
+  finds no item that `parts` names, and leaves out each it would have
+  found as it leaves out a private item.
 
 ### Events (`events.json`, `medrec-events/v1`, 0.9.0 and later)
 
@@ -3295,8 +3296,11 @@ of are gone, so medrec keeps it in the person's folder (`changes/`, below)
 and these views give its 18 newest months.
 
 - **`changes.json`**: `{schema: "medrec-changes-index/v1", person, months}`.
-  Each month, newest first, is `{month: "YYYY-MM", at, counts, open}`: `at`
-  is its newest entry's, and `counts` and `open` are its entries' summed.
+  Each month, newest first, is `{month: "YYYY-MM", at, open}`: `at` is its
+  newest entry's, and `open` is its entries' `open` counts summed. The
+  index has no `counts` (0.9.20 and later; 0.9.19's had them): beside
+  `open`, they would tell how much of the month is private. The month's
+  own entries keep both.
 - **`changes-YYYY-MM.json`**: `{schema: "medrec-changes/v1", person, month,
   entries}`, newest entry first. An entry is:
   - `id` (`g_` and 20 base32 characters), `at` (RFC 3339) and `medrec`, the
@@ -3340,7 +3344,7 @@ and these views give its 18 newest months.
   `people.<id>.about_another`, and those that left while about another
   person, are in no entry of these views: medrec leaves
   them out of `records`, `documents` and `derived` as it makes the views,
-  and takes `counts` and `open` again without them. An entry left with
+  and counts each entry's `counts` and `open` again without them. An entry left with
   nothing is not in the views, nor a month left with no entry, and a
   month's `at` is its newest entry shown. A reader recounts nothing.
 - A pass that changes nothing writes no entry. A backfilled entry (`by.kind:
@@ -3386,8 +3390,10 @@ and these views give its 18 newest months.
   `changes` section of no line whose `note` says the history does not
   read and that `medrec changes` names the file. A store error (Drive, the network) is an error, but in deleting an
   old month, and never an unreadable history. In an answer about the whole household, the
-  records tool warns `private-left-out` with how many updates hold
-  something private back. While `private.json` says `marks_unreadable` or
+  records tool gives the `private-per-person` warning, as every such answer
+  does (below), and never says how many updates hold something private
+  back (0.9.20 and later; 0.9.19 warned `private-left-out` with that
+  count). While `private.json` says `marks_unreadable` or
   `labels_unreadable`, what the last pass judged private stays so in the
   history.
 - **Where else it shows.** `medrec changes [--person P] [--since
@@ -3528,9 +3534,9 @@ nothing is private.
   ```json
   {"parts": {
     "r_…": {"display": "Office visit · Example Pediatrics", "date": "2024-05-06",
-            "lines": [1], "says": "1 service not shown"},
-    "d_…": {"text": [[38, 26]], "says": "1 line not shown"},
-    "e_…": {"what": "Office visit", "place": null, "says": "1 service not shown"}}}
+            "lines": [1], "says": "services not shown"},
+    "d_…": {"text": [[38, 26]], "says": "lines not shown"},
+    "e_…": {"what": "Office visit", "place": null, "says": "services not shown"}}}
   ```
 
   - **A claim** has `lines`, `diagnoses` and `payer_notes`: the places, from 0,
@@ -3571,14 +3577,15 @@ nothing is private.
     paper that is private tells no alias there. Its `says` counts the private
     lines of its open claims, absent when they have none. In its `members`, a
     claim with a part is named by the part's `display`.
-  - `says` is how much is left out, for the item's own row: "1 service not
-    shown", "2 diagnoses and 1 payer note not shown", "3 lines not shown".
+  - `says` is what is left out, for the item's own row, by its kinds and
+    never how many (0.9.20 and later; earlier versions counted them):
+    "services not shown", "diagnoses and payer notes not shown", "lines not
+    shown".
   - An item that is private has no part, and neither has a claim or a paper the
     household marked not private: `medrec private unmark` shows all of it. An
     event has one whether or not the household marked it so, for its mark opens
     the event and not what is private in it.
-  - A private part is no reason to leave its item out, and is counted in no
-    `private-left-out`. `medrec private list --json` has the items with one as
+  - A private part is no reason to leave its item out. `medrec private list --json` has the items with one as
     `parts`, `[]` when there are none, newest first: `id`, `kind` (`record`,
     `document` or `event`), `not_shown` (its `says`), `date`, `title`, `person`
     and `person_name`. Its `items` are the private ones, which have `area` and
@@ -3619,7 +3626,7 @@ nothing is private.
   private. **`unreported_studies`** has the ids of those with no `report`, or
   one the person does not have. No report judges them, so a reader leaves
   them out of answers about the whole household as it does private items,
-  counts them in the same `private-left-out` count, and shows them in an
+  and shows them in an
   answer about their person, with no `private` mark. Naming one includes it
   as it does any item. Absent when there are none. **`unjudged_cards`**
   (0.9.20 and later) is the same for card charges: the `c_` ids of those
@@ -3699,7 +3706,7 @@ readers ship with medrec:
       rule 6: with `active`, on each page. An answer about the whole
       household names the person first.
     - an `entered-in-error` warning says how many are not shown, of any kind,
-      page by page as `private-left-out` does, in `medrec_records` (`timeline`
+      page by page, in `medrec_records` (`timeline`
       too) and `medrec_search`. It counts none that is left out as private.
       `tests` is made of the results that are not, and counts none.
       `medrec_document` names none. A page of `bills` has Bills' own line, of
@@ -3769,8 +3776,7 @@ readers ship with medrec:
     visit or claim, so it pays none`, `the same as the
     source's payment`, or `paid no visit`. It never carries the card's
     digits. An answer about the whole household leaves out a private
-    charge, and one in `unjudged_cards`, and counts each in its
-    `private-left-out` warning; its `name` never brings one back, since
+    charge, and one in `unjudged_cards`; its `name` never brings one back, since
     every charge has the same title. It leaves out the id of a private
     event too. Each is worked
     out as the call is answered, from `bills.json` and the day.
@@ -3787,14 +3793,14 @@ readers ship with medrec:
     and `documents`. No other answer has it, and `medrec_document` finds none.
   - in an answer about the whole household (`medrec_document` too), an open item
     tells of no private one (0.9.9 and later). An event's `fields.members` has
-    none of its private members, and `fields.private_members` is how many it
-    leaves out, absent when none. One that is private itself, asked for by its
+    none of its private members, and says nothing of how many it leaves out
+    (0.9.20 and later; earlier versions gave `fields.private_members`). One that is private itself, asked for by its
     id or named, has all of its own. A held-back person's has none of them. Its
     `links` and `could_join`, and the `fields` of any record, have no id of an
     item held back: a list keeps the rest, and a key with nothing left is
     absent. `medrec_document`'s `records` has no private record's name, unless
     the document is private. In an answer about one person, another person's
-    private paper in an event (`private_members`) and their private events in
+    private paper in an event and their private events in
     its `links` are left out too. While what is private of theirs is not known,
     all of theirs are, and a page with an event that has any says so of each
     such person, in a `private-marks-unreadable` or a
@@ -3806,10 +3812,10 @@ readers ship with medrec:
     `fields`, what a question finds it by, and where it sorts, are those of what
     is left. `not_shown` is its `says`, on the rows of claims and events, in
     `timeline` and in `medrec_search`, after `detail` or `snippet`; a document's
-    row has none. `medrec_search` counts a hit that only a private part has the
-    words of in `private-left-out`. `medrec_document` gives a text with
-    `(1 line not shown)` or `(2 lines not shown)` in place of the private lines
-    that follow one another, and the hint "1 line not shown: pass <name> as person
+    row has none. `medrec_search` leaves out a hit that only a private part
+    has the words of, in an answer about the whole household. `medrec_document`
+    gives a text with `(lines not shown)` in place of each run of private lines
+    that follow one another, and the hint "lines not shown: pass <name> as person
     for all of it.", with its person's name; `text_chars` and the pages are those of what it gives. With
     `person` (a usage error where the document is not that person's) it gives all
     of it, with its records and labels as an answer about them has them.
@@ -3822,15 +3828,16 @@ readers ship with medrec:
     of each drug (Fields of a paper, above), leaving out, without `person`, each
     whose lines are private places, and a private medicine's id.
   - private items (`private.json`, 0.9.1 and later) are left out of an
-    answer about the whole household. Each page says how many it left out
-    in a `private-left-out` warning (0.9.2 and later; 0.9.1 gives the whole
-    answer's count on every page). A page counts the items left out that
-    sort after the previous page's last item and up to its own last, or to
-    the end on the last page, so the pages add up to the whole count and
-    a reader that reads only what a page needs can count it. A series of
+    answer about the whole household. Every page of such an answer from
+    `medrec_records` and `medrec_search` carries one warning, code
+    `private-per-person`, message "Private items show only in their
+    person's own answers.", whether or not it left anything out, and none
+    says how many it did (0.9.20 and later). Before 0.9.20, the warning was
+    `private-left-out`, with the page's count of what it left out, and
+    events had `fields.private_members`. An answer about one person has no
+    such warning. A series of
     tests (`kind: "tests"`) is private when any of its results is, not
-    only its latest (0.9.3 and later): it is left out whole, counted once,
-    and marked with the first private result's area where it is included.
+    only its latest (0.9.3 and later): it is left out whole, and marked with the first private result's area where it is included.
     An answer about one person (`person`)
     includes them, and so does one that names the item: `medrec_records`
     with a `name`, or `medrec_search` with a query, each of whose words

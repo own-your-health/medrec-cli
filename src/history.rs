@@ -1169,7 +1169,9 @@ pub fn views(
     let mut index = Vec::new();
     let mut files = Vec::new();
     for m in months.iter().take(MONTHS) {
-        let mut counts = Counts::default();
+        // The index gives only what is open (0.9.20): beside it, the whole
+        // counts would tell how much of the month is private. The month's
+        // own entries keep both.
         let mut open_counts = Counts::default();
         let entries: Vec<Value> = m
             .entries
@@ -1177,9 +1179,7 @@ pub fn views(
             .map(|e| e.without(hidden))
             .filter(Entry::tells)
             .map(|e| {
-                let e = &e;
-                counts.add(&e.counts);
-                let v = shown(e, private);
+                let v = shown(&e, private);
                 if let Ok(c) = serde_json::from_value::<Counts>(v["open"]["counts"].clone()) {
                     open_counts.add(&c);
                 }
@@ -1194,7 +1194,6 @@ pub fn views(
         index.push(json!({
             "month": m.month,
             "at": at,
-            "counts": counts,
             "open": open_counts,
         }));
         files.push((
@@ -1301,7 +1300,7 @@ mod tests {
             dropped: Vec::new(),
         };
         let (index, files) = views("p_test", &[m], &private, &BTreeSet::new());
-        assert_eq!(index["months"][0]["counts"]["added"]["condition"], 2);
+        assert!(index["months"][0].get("counts").is_none(), "{index}");
         assert_eq!(index["months"][0]["open"]["added"]["condition"], 1);
         assert_eq!(files[0].0, "changes-2026-03.json");
         assert!(files[0].1["entries"][0].get("kinds").is_none());
