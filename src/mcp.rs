@@ -1789,10 +1789,8 @@ impl MedrecTools {
                             continue;
                         };
                         let date = c["on"].as_str().map(str::to_string);
-                        if doc_type.is_some_and(|t| t != "payment")
-                            || !r.holds(date.as_deref())
-                            || (person.is_none() && private.held_back(id))
-                        {
+                        // A private one is left out by `keep`, which counts it.
+                        if doc_type.is_some_and(|t| t != "payment") || !r.holds(date.as_deref()) {
                             continue;
                         }
                         let currency = c["currency"].as_str().unwrap_or("USD");

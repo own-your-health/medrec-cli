@@ -451,8 +451,16 @@ fn a_sources_bill_is_listed_with_the_bills() {
         .as_str()
         .unwrap_or_else(|| panic!("{list}"))
         .to_string();
+    let left_out = |v: &Value| {
+        v["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|w| w["code"] == "private-left-out")
+    };
     let open = call(&t, RECORDS, json!({"kind": "bills"}));
     let open = assert_fits(&t, RECORDS, &open).clone();
+    assert!(!left_out(&open), "{open}");
     assert!(
         open.to_string().contains(card["id"].as_str().unwrap()),
         "{open}"
@@ -464,6 +472,8 @@ fn a_sources_bill_is_listed_with_the_bills() {
         !everyone.to_string().contains(card["id"].as_str().unwrap()),
         "{everyone}"
     );
+    // Left out, and counted as left out.
+    assert!(left_out(&everyone), "{everyone}");
     let robin = call(&t, RECORDS, json!({"kind": "bills", "person": "Robin"}));
     let robin = assert_fits(&t, RECORDS, &robin).clone();
     assert!(
@@ -529,6 +539,7 @@ fn a_sources_bill_is_listed_with_the_bills() {
     let all = call(&t, RECORDS, json!({"kind": "bills"}));
     let all = assert_fits(&t, RECORDS, &all).clone();
     assert!(!all.to_string().contains(&alone), "{all}");
+    assert!(left_out(&all), "{all}");
     assert!(
         all.to_string().contains(card["id"].as_str().unwrap()),
         "{all}"
