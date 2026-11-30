@@ -27,6 +27,8 @@ views/                        each person's records cut into small files, for re
   marks.json                  the household's payments, private marks, provider corrections and clinician marks (0.9.1 and later)
   provider-state.json         what a provider directory gave (0.9.7 and later)
   provider-state~unread-<8 hex>.json   one that did not read, kept (0.9.7 and later)
+  changes/YYYY-MM.json        the history of data updates, a month a file (0.9.19 and later)
+  changes/state.json          what the last views pass saw, which the next compares with (0.9.19 and later)
   Documents/<YYYY>/<YYYY-MM-DD>_<type>_<org>_<details>_<original name>
   Claims/<YYYY>/              EOBs, bills and receipts, named the same way
   Imaging/<YYYY-MM-DD>_<modality>_<body part>_<facility>/
@@ -1789,6 +1791,8 @@ views/<person id>/code-names.json        0.9.4 and later, when there are any
 views/<person id>/providers.json         0.9.7 and later, when there are any
 views/<person id>/schedule.json          0.9.12 and later, when a schedule table is kept
 views/<person id>/medicines.json         0.9.18 and later
+views/<person id>/changes.json           0.9.19 and later
+views/<person id>/changes-YYYY-MM.json   0.9.19 and later, a month of the history
 ```
 
 A person's directory is named by their id in `household.json`, not their
@@ -2022,8 +2026,8 @@ removes and no reader reads. It never writes over a later
   stored names are uploaded. An unchanged view keeps its name and is not
   written again. A person whose views lack one every person has
   (`summary.json`, `tests.json`, `documents.json`, `events.json`,
-  `bills.json`, `private.json`, `standing.json`, `search-parts.json`, and
-  from 0.9.18 `medicines.json`) gets them
+  `bills.json`, `private.json`, `standing.json`, `search-parts.json`,
+  from 0.9.18 `medicines.json`, and from 0.9.19 `changes.json`) gets them
   made again: a medrec that did not record its build, or did not know it, wrote
   them before that view existed.
 - **`views.json` last.** It records the MD5 of every view, so a reader
@@ -2056,16 +2060,18 @@ A reader decides freshness by MD5, as Drive reports it (`md5Checksum`):
 
   | Differs from `views.json` | Stale |
   |---|---|
-  | `overrides.json`'s MD5 from `overrides` | `events.json`, `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
-  | a linked person's `index.json` or `text.json` MD5 from `linked` | `events.json`, `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
-  | `marks.json`'s MD5 from `marks` (0.9.1 and later) | `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
-  | `provider-state.json`'s MD5 from `provider_state` (0.9.7 and later) | `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json` |
+  | `overrides.json`'s MD5 from `overrides` | `events.json`, `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json`, `changes.json`, `changes-YYYY-MM.json` |
+  | a linked person's `index.json` or `text.json` MD5 from `linked` | `events.json`, `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json`, `changes.json`, `changes-YYYY-MM.json` |
+  | `marks.json`'s MD5 from `marks` (0.9.1 and later) | `bills.json`, `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json`, `changes.json`, `changes-YYYY-MM.json` |
+  | `provider-state.json`'s MD5 from `provider_state` (0.9.7 and later) | `private.json`, `medicines.json`, `search-parts.json`, `code-names.json`, `providers.json`, `schedule.json`, `changes.json`, `changes-YYYY-MM.json` |
 
+  The history's views are stale with `private.json`, whose ids `open`
+  leaves out (Changes, below).
   No other view reads those files: `summary.json` and `documents.json`
   say nothing of payments or privacy, and a reader applies `bills.json`
   and `private.json` to them as it answers (Readers, below). A pass writes
   `provider-state.json` before the views, so one cut short between them
-  leaves these five stale, and a reader of these views holds them stale. A reader compares its MD5 and does not read it,
+  leaves the views of its row stale, and a reader of these views holds them stale. A reader compares its MD5 and does not read it,
   so it cannot judge from the files what a label makes private: while the
   person's `private.json` is missing or stale, one whose own rules judge the
   files counts as having none for a person who has a `provider-state.json`,
@@ -2102,7 +2108,8 @@ A reader decides freshness by MD5, as Drive reports it (`md5Checksum`):
 | `people.<id>.vaccine_tables` | CDC's vaccine tables the person's vaccines from claims were read with, `<id> <SHA-256>` each (`cvx …, cpt-cvx …`); absent when the pass that made the views had not both, since one alone names no vaccine by a CPT code (0.9.11 and later). A pass on a machine with both, and other ones, makes the person's views again; one on a machine without both leaves them, and when it makes them for another reason lists only the vaccines its tables name. |
 | `people.<id>.schedule_tables` | The vaccine schedules the person's `schedule.json` was made with, `<id> <SHA-256>` each, comma-separated (`cdsi …`); absent when the pass that made the views had none, and then the views have no `schedule.json` (0.9.12 and later). A pass on a machine with other schedules makes the person's views again; one with none leaves them, and when it makes them for another reason leaves `schedule.json` out. |
 | `people.<id>.directory` | Which provider directory the pass that made the views had: the last day it covers and when it was fetched, so that a newer one sorts after (0.9.7 and later). Absent when it had none. A pass on a machine with a newer one makes the person's views again; one with an older one or none leaves them. |
-| `people.<id>.provider_state` | The MD5 of the person's `provider-state.json`, absent when there is none (0.9.7 and later). Another one makes four of the person's views stale (above). |
+| `people.<id>.provider_state` | The MD5 of the person's `provider-state.json`, absent when there is none (0.9.7 and later). Another one makes the views of its row of the staleness table stale (above). |
+| `people.<id>.history_unreadable` | `true` when the person's history did not read (0.9.19 and later; Changes, below): the next pass makes their views again. Absent otherwise. |
 | `people.<id>.in_error` | `standing.json`'s `in_error`, as it is there: the ids of the person's records entered in error, by kind, and of their papers, `{"condition": ["r_…"], "document": ["d_…"]}`; absent when there is none (0.9.9 and later). |
 | `people.<id>.about_another` | The ids of what is in the person's chart and about somebody else (About another person, above), records and documents, in order: `["d_…", "r_…"]`; absent when there is none (0.9.9 and later). |
 | `row` | `documents`, `records`, `studies`, and `newest` and `last_import` when there are any: the person's line in `medrec_summary`'s people list, without `notes`. |
@@ -2140,11 +2147,13 @@ may show or count without their rules; and (0.9.15) a source's bills in
 which it would show a part paid as not paid at all; and (0.9.18)
 `medicines.json`, whose private fills and prescriptions a reader leaves out
 one by one, with `derived.open`, each prescription's `open` and a
-medicine's `private` for an answer about the whole household.
+medicine's `private` for an answer about the whole household; and (0.9.19)
+`changes-YYYY-MM.json`, whose entries name private ids, and whose `open` a
+reader uses for the household.
 `reader` (0.9.11 and later) is the oldest medrec version whose contract a
 reader must follow to read the views: medrec raises it, in the release that
 adds such a field, to that release's version, and its notes say so. It is
-`0.9.18` now (`0.9.15` in 0.9.15's, 0.9.16's and 0.9.17's views, `0.9.14` in 0.9.14's, `0.9.13` in 0.9.13's, `0.9.11` in 0.9.11's and
+`0.9.19` now (`0.9.18` in 0.9.18's views, `0.9.15` in 0.9.15's, 0.9.16's and 0.9.17's views, `0.9.14` in 0.9.14's, `0.9.13` in 0.9.13's, `0.9.11` in 0.9.11's and
 0.9.12's, `0.9.10` in 0.9.10's). It is `MAJOR.MINOR.PATCH`, three decimal integers, compared as
 numbers part by part and never as text: `0.9.9` is older than `0.9.10`. Where
 `reader` is absent, a reader takes `medrec` (the version that wrote the views) in
@@ -2257,7 +2266,7 @@ order. Notes are not in it; a reader adds them from `notes.md`.
 
 ### summary.json
 
-`medrec_summary`'s summary of the person without `person` and `as_of`:
+`medrec_summary`'s summary of the person without `person`, `as_of` and (0.9.19 and later) its `changes` section, which a reader makes from the history's views (Changes, below):
 `counts`, `sources`, `medications`, `conditions`, `allergies`,
 `immunizations`, `latest_results`, `recent_visits`, `bills` and `standing`
 (0.9.9 and later). Each list but `standing` is `{items, more}`, at most 25
@@ -3134,8 +3143,9 @@ records and the pharmacy claims a fill is joined from ("Standing",
   changes, with `from` and `to` the two products; and `what: "dose"` when the
   strength the products print (a number with mg, mcg, g, mL, unit or %)
   changes, with `from` and `to` the two strengths (a thousands separator
-  dropped). Labelers are compared only between two eleven-digit NDCs. Each
-  names its two fills.
+  dropped). Labelers are compared only between two eleven-digit NDCs. Two
+  fills of the same NDC are one product whatever words each gives it, and
+  have no product change (0.9.19 and later). Each names its two fills.
   A product change between two fills with `brand` carries `brand: {from,
   to}`.
 - **Private** (`private.json`): a fill or a prescription is a record, judged
@@ -3174,6 +3184,130 @@ records and the pharmacy claims a fill is joined from ("Standing",
   fill and a fill's `prescription` that is private, and says nothing of a
   medicine that is private whole; an answer about one person has them all. Each of the
   medicine's records and fills carries the same fields.
+
+### Changes (`changes.json`, `medrec-changes-index/v1`, and `changes-YYYY-MM.json`, `medrec-changes/v1`, 0.9.19 and later)
+
+The history of a person's data updates: what each write added, changed and
+removed among their records and papers, and what that moved in their views.
+Views are made again from the folder's files and the states a history tells
+of are gone, so medrec keeps it in the person's folder (`changes/`, below)
+and these views give its 18 newest months.
+
+- **`changes.json`**: `{schema: "medrec-changes-index/v1", person, months}`.
+  Each month, newest first, is `{month: "YYYY-MM", at, counts, open}`: `at`
+  is its newest entry's, and `counts` and `open` are its entries' summed.
+- **`changes-YYYY-MM.json`**: `{schema: "medrec-changes/v1", person, month,
+  entries}`, newest entry first. An entry is:
+  - `id` (`g_` and 20 base32 characters), `at` (RFC 3339) and `medrec`, the
+    version that wrote it;
+  - `by`: `kind` is `import`, `reindex`, `upgrade` (the first pass of a new
+    medrec, with `from`, the version before), `mark` (`private`, `labels`
+    or `bills`), `intake` (papers filed) or `edit` (anything else, and a
+    person an import or refresh filed nothing for whose views it changed,
+    as a linked person's import or a decision does; a refresh's request
+    decisions, made after its imports, are `edit` too, also for a person it
+    filed for). An import also has
+    `cli` (the CLI's name, which two sources can share), `cli_version`,
+    `source` (the `household.json` source id: name it by its
+    `organization_name`, else `organization`), `import` (the `imports` run
+    id) and, from the scheduled pass (`refresh --scheduled`), `pass: true`.
+    These are the person's own import's. Of a pass that filed more than one
+    for the person, `import` is absent, and `cli`, `cli_version` and
+    `source` are there only when every one of them gives the same;
+  - `records` and `documents`, each absent when empty: `added` (ids),
+    `changed` (`{id, fields, why}`) and `removed` (`{id, why}`). `fields`
+    names what differs, never its value: a record's own fields are named
+    `fields.<name>`. A change's `why` is `new_version` (an import gave it
+    otherwise), `reread` (a reindex), `rule` (an upgrade reads it
+    otherwise) or `edit` (a mark, papers filed or an edit). A removal's is `in_error` (its source says so),
+    `not_served` (an import that no longer gives it) or `gone`;
+  - `derived`, absent when empty: `{what, id}` lines of what the write moved
+    in the views. `bill_settled` (a statement's `d_` id, counted as `document`, or a source's own bill's `r_` record id, counted as `bill`), `now_current` and
+    `no_longer_current` (a condition, allergy or medication; the latter
+    with `why`, the words of medrec's dry-run counts: `status_<word>` (the
+    source's status, lower case, when it is letters and hyphens alone; else
+    `status_other`), `abatement`, `ended_by_date`, `ended`, `on_hold`,
+    `draft`, `visit_diagnosis`, `in_error`, `verification_refuted`,
+    `status_refuted`, `current_not_listed`, `gone` or `no_standing`), `result_flagged` (with `flag`: `high`, `low`,
+    `critical` or `abnormal`, a word of medrec's own) and `new_share_owed`
+    (an `e_` event with a share owed and no bill);
+  - `counts`: `{added: {kind: n}, changed: {kind: n}, removed: {kind: n},
+    derived: {what: {kind: n}}}`, each map absent when empty. A kind is a
+    record kind, `document` or `event`;
+  - `open`: `{counts, derived}`, the same without the ids private now.
+- **About another person.** The ids in `views.json`
+  `people.<id>.about_another`, and those that left while about another
+  person, are in no entry of these views: medrec leaves
+  them out of `records`, `documents` and `derived` as it makes the views,
+  and takes `counts` and `open` again without them. An entry left with
+  nothing is not in the views, nor a month left with no entry, and a
+  month's `at` is its newest entry shown. A reader recounts nothing.
+- A pass that changes nothing writes no entry. A backfilled entry (`by.kind:
+  "upgrade"`, `by.backfilled`, what it was counted from) has `counts` only,
+  and `open` is its counts: it names nothing.
+- **Privacy.** An entry names ids that may be private, judged by
+  `private.json` when the views are made, so a record marked private later
+  leaves `open` too. An id that left while private stays out of `open`:
+  `private.json` no longer judges it, and medrec keeps what it was. An answer about the whole household takes from an
+  entry only `by` and `open`, never its `records`, `documents`, `derived`
+  or `counts`, and leaves out an entry whose `open` counts nothing. A reader of medrec 0.9.19's contract must do this; the views'
+  `reader` is 0.9.19.
+- **In the folder.** `<Person>/changes/YYYY-MM.json` holds a month of
+  entries in the same shape, with `kinds` (each id's kind) and `base` (the
+  `write` id of the state it was told against, absent when that state had
+  none) in place of `open`; months older
+  than the 18 newest are deleted, and one that cannot be is warned of,
+  shown nowhere, and tried again by a later pass. A pass writes the month, then the state:
+  one cut short between them is told again, in its entry's place, by the
+  next. `changes/state.json`
+  (`medrec-changes-state/v1`) is what the last pass saw, by hashes of each
+  record's and paper's fields, with the ids private and about another
+  person then, those that left while so (`closed`, `closed_another`), and
+  `write`, an id of each write of it: two states alike but for `write` are
+  the same, and a pass writes nothing for them. A views pass of a person whose views are
+  made again compares with it, writes the entry and the new state, then the
+  views. The history starts with the first 0.9.19 pass: that pass writes
+  the state and no entry. A history file that does not read stops no
+  views pass: the person's other views are made, `changes.json` is
+  `{schema, person, months: [], unreadable: true}` with no month files, and
+  nothing of the history is written over; `views.json` says
+  `history_unreadable`, so each pass reads it again. A file of a later
+  medrec's schema is said so (upgrade medrec); any other is moved aside
+  with the whole `changes/` directory, which starts the history again. A
+  history with months and no `state.json` (one moved aside alone) keeps
+  every id its months name that the person no longer has out of `open` and
+  out of every entry. `medrec changes` lists a person whose history does
+  not read as `{person, person_name, unreadable: true, entries: []}`, with
+  no `kept`, and says why on stderr; `changes
+  backfill` and the records tool's `changes` about the person fail, naming
+  the file; about the whole household the tool leaves the person out with
+  the warning `history-unreadable`; the MCP summary of the person has a
+  `changes` section of no line whose `note` says the history does not
+  read and that `medrec changes` names the file. A store error (Drive, the network) is an error, but in deleting an
+  old month, and never an unreadable history. In an answer about the whole household, the
+  records tool warns `private-left-out` with how many updates hold
+  something private back. While `private.json` says `marks_unreadable` or
+  `labels_unreadable`, what the last pass judged private stays so in the
+  history.
+- **Where else it shows.** `medrec changes [--person P] [--since
+  YYYY-MM-DD] [--until YYYY-MM-DD] [--limit N] [--json]` lists each
+  person's entries, newest first, at most `--limit` of each
+  (`--json`: `schema: "medrec-changes-list/v1"`, `people` of `{person,
+  person_name, kept, entries}`, without `kinds` or `base`); `kept` is
+  `false` until a pass starts the history. `medrec changes backfill
+  --person P --at TIME --from VERSION --counts FILE [--counted-from TEXT]
+  [--write | --dry-run]` adds an entry of counts only, once for each
+  `--from`: `--counted-from` is kept as `by.backfilled` (default `the
+  sitting's count`), `--at` is RFC 3339, kept in UTC, not later than now
+  and within the 18 months kept, and the counts file has no key
+  but `added`, `changed`, `removed` and `derived` (of the five lines'
+  words). In
+  the MCP records tool, kind `changes` (not `active`) lists each entry as
+  an item of kind `change`: in an answer about one person its `fields` are the entry's;
+  in one about the whole household they are `by` and `open`, and an entry
+  of nothing open is left out. The MCP summary of a person has a section
+  `changes` when there were updates in the last 30 days: one line, `<n>
+  data updates since <day>`, with their counts in words as its `detail`.
 
 ### Private (`private.json`, `medrec-private/v1`, 0.9.1 and later)
 

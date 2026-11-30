@@ -324,6 +324,7 @@ medrec meds --active
 medrec messages --person Robin                 # portal messages: who sent each and the start of what it says; `records show <id>` gives all of it
 medrec schedule --person Robin                 # the vaccine doses CDC's schedule recommends by age, on their dates, beside those on file
 medrec medicines --person Robin                # each medicine's prescriptions and fills: runs out, next refill, refills left, paid this year, gaps, changes (worked out by medrec); after upgrading to 0.9.18, `medrec reindex` gives records filed before their refills, periods and payments
+medrec changes --person Robin --since 2026-11-01   # each data update (0.9.19 and later): what it added, changed and removed, by id and field name, and what that moved: a bill settled, a record current or no longer, a result flagged, a share owed
 medrec note add Robin "Ask about the recheck" --tag question --about <record id>
 
 medrec verify                                   # every indexed file against the index
@@ -614,6 +615,25 @@ when from their text, and statements the number to call; after upgrading
 to 0.9.1, `medrec reindex` reads the bills and receipts filed before. Each
 person's bills are also a view, `views/<person id>/bills.json`
 ([docs/data-contract.md](docs/data-contract.md), "Bills").
+
+### The history of updates
+
+From 0.9.19 each views pass of a person whose views are made again compares
+what it sees with what the last pass saw, and keeps an entry of what
+changed in `<Person>/changes/YYYY-MM.json`: the records and papers added,
+changed (by field name, never by value) and removed, and what that moved in
+the views (a bill settled, a condition, allergy or medicine current or no
+longer, a result flagged, a share owed at a visit). Each entry says what
+made it: an import (the person's own: its CLI and `household.json` source),
+a reindex, an upgrade to a new medrec, a mark, papers filed (`intake`) or an
+edit. A pass that changes nothing
+keeps nothing. The history starts with the first 0.9.19 pass, which keeps
+what it saw and no entry, and the 18 newest months are kept. `medrec
+changes` lists them; the views give them as `changes.json` and
+`changes-YYYY-MM.json`, with each entry's counts without private ids
+(`open`) for an answer about the whole household. `medrec changes
+backfill` adds an entry of counts alone for an update made before the
+history was kept.
 
 ### What is current
 
@@ -1022,9 +1042,9 @@ supported.
 
 | Tool | What it answers |
 |---|---|
-| `medrec_summary` | The household's people. With `person`: their current medicines (and those on hold or ended by their date), conditions and allergies, immunizations, the latest result of each test with the lab's range and flag, recent visits, and bills with an amount due |
+| `medrec_summary` | The household's people. With `person`: their current medicines (and those on hold or ended by their date), conditions and allergies, immunizations, the latest result of each test with the lab's range and flag, recent visits, and bills with an amount due, and (0.9.19 and later), when there were data updates in the last 30 days, one line counting them (section `changes`) |
 | `medrec_search` | Documents, records, imaging studies and notes holding every word of a query; a query naming lab tests (`blood tests`, `labs`) also finds every lab result, report and lab claim |
-| `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills` (statements, and from 0.9.15 a source's own bills, kind `bill` with `fields.papers` its statements' ids), `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due); `medications` (0.9.18 and later) carry `fields.derived`, worked out by medrec (runs out, next refill, paid by year, gaps), and in a detailed answer `fields.fills` and `fields.changes`; an answer about the whole household works them out without private fills, lists none, and says nothing of a medicine that is private whole; `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended), and conditions, allergies and medicines say what each source says of them ("What is current") |
+| `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills` (statements, and from 0.9.15 a source's own bills, kind `bill` with `fields.papers` its statements' ids), `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due) or `changes` (0.9.19 and later: each data update, newest first, with what it added, changed and removed and what that moved; about the whole household, its `open` counts alone, and no update of nothing open); `medications` (0.9.18 and later) carry `fields.derived`, worked out by medrec (runs out, next refill, paid by year, gaps), and in a detailed answer `fields.fills` and `fields.changes`; an answer about the whole household works them out without private fills, lists none, and says nothing of a medicine that is private whole; `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended, nor for `changes`), and conditions, allergies and medicines say what each source says of them ("What is current") |
 | `medrec_document` | A filed document's extracted text, in parts of up to 16,000 characters, with page breaks marked, and its `labeled` lines, a line each and at most 20: a bill's amount due, and (0.9.12 and later) the follow-ups and drugs its labeled lines give, a drug "from a paper" |
 
 Private items (above) are left out of an answer about the whole household,

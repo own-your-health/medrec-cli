@@ -146,6 +146,12 @@ enum Command {
     /// year (`--json`: every year). The numbers are worked out by medrec,
     /// not said by a source.
     Medicines(ScheduleArgs),
+    /// What each data update changed: the records and papers it added,
+    /// changed and removed, and what that moved in the views (a bill
+    /// settled, a record current or no longer, a result flagged, a share
+    /// owed at a visit). Kept from 0.9.19, newest first. Ids and field
+    /// names only, never a value.
+    Changes(ChangesArgs),
     /// One record by its id, and the ids of what is in a chart and about
     /// somebody else.
     #[command(subcommand)]
@@ -696,6 +702,75 @@ struct SearchArgs {
 struct ScheduleArgs {
     #[arg(long)]
     person: Option<String>,
+}
+
+#[derive(Args, Debug)]
+#[command(args_conflicts_with_subcommands = true)]
+struct ChangesArgs {
+    #[command(subcommand)]
+    cmd: Option<ChangesCmd>,
+    #[arg(long)]
+    person: Option<String>,
+    /// Only the updates on or after this day, YYYY-MM-DD.
+    #[arg(long, value_parser = iso_date)]
+    since: Option<String>,
+    /// Only the updates on or before this day, YYYY-MM-DD.
+    #[arg(long, value_parser = iso_date)]
+    until: Option<String>,
+    /// Of each person, at most this many updates, newest first.
+    #[command(flatten)]
+    list: ListArgs,
+}
+
+/// An RFC 3339 time, as UTC to the second.
+fn rfc3339_utc(s: &str) -> Result<String, String> {
+    medrec::refresh::time::parse(s)
+        .map(medrec::refresh::time::fmt)
+        .ok_or_else(|| "not an RFC 3339 time, as 2026-03-01T15:47:09Z".into())
+}
+
+/// The counts a backfill is given: no key medrec does not know.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CountsIn {
+    #[serde(default)]
+    added: BTreeMap<String, usize>,
+    #[serde(default)]
+    changed: BTreeMap<String, usize>,
+    #[serde(default)]
+    removed: BTreeMap<String, usize>,
+    #[serde(default)]
+    derived: BTreeMap<String, BTreeMap<String, usize>>,
+}
+
+#[derive(Subcommand, Debug)]
+enum ChangesCmd {
+    /// Add an entry of counts only, for an update made before the history
+    /// was kept: a version's first pass counted by a dry run.
+    Backfill {
+        #[arg(long)]
+        person: String,
+        /// When the update was made (RFC 3339): not later than now, and
+        /// within the months kept.
+        #[arg(long, value_parser = rfc3339_utc)]
+        at: String,
+        /// The medrec it upgraded from.
+        #[arg(long)]
+        from: String,
+        /// What the counts were taken from, said in the entry.
+        #[arg(long, default_value = "the sitting's count")]
+        counted_from: String,
+        /// A JSON file of the counts: `{added: {kind: n}, changed, removed,
+        /// derived: {what: {kind: n}}}`.
+        #[arg(long)]
+        counts: std::path::PathBuf,
+        /// Write it; without, a dry run says what would be added.
+        #[arg(long)]
+        write: bool,
+        /// Say what would be added and write nothing, as without `--write`.
+        #[arg(long, conflicts_with = "write")]
+        dry_run: bool,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -1361,6 +1436,19 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         medrec::viewfiles::quiet();
     }
     let store = ConfigStore::new(BIN);
+    // Who the history says made this command's writes.
+    let by = match &cli.command {
+        Command::Import(_) => "import",
+        Command::Refresh(_) => "import",
+        Command::Reindex(_) => "reindex",
+        Command::Intake(_) | Command::Review(_) => "intake",
+        Command::Private(_) | Command::Labels(_) | Command::Bills(_) => "mark",
+        _ => "edit",
+    };
+    medrec::history::set_by(medrec::history::By {
+        pass: matches!(&cli.command, Command::Refresh(a) if a.scheduled).then_some(true),
+        ..medrec::history::By::kind(by)
+    });
     match &cli.command {
         Command::Profiles(cmd) => profiles_cmd(cli, cmd, &store),
         Command::Init(a) => {
@@ -1442,6 +1530,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Messages(a) => records_cmd(cli, &store, a, &["message"], "message"),
         Command::Schedule(a) => schedule_cmd(cli, &store, a),
         Command::Medicines(a) => medicines_cmd(cli, &store, a),
+        Command::Changes(a) => changes_cmd(cli, &store, a),
         Command::Records(cmd) => one_record_cmd(cli, cmd, &store),
         Command::Documents(cmd) => documents_cmd(cli, cmd, &store),
         Command::Events(cmd) => events_cmd(cli, cmd, &store),
@@ -3646,6 +3735,208 @@ fn print_import(r: &import::Report) {
             }
         }
     }
+}
+
+fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), CliError> {
+    use medrec::history;
+    if let Some(ChangesCmd::Backfill {
+        person,
+        at,
+        from,
+        counted_from,
+        counts,
+        write,
+        dry_run: _,
+    }) = &a.cmd
+    {
+        let oldest = history::oldest_kept(&medrec::model::today());
+        if at.get(..7).is_none_or(|m| m < oldest.as_str()) {
+            return Err(CliError::Usage(format!(
+                "--at {at} is before {oldest}, the oldest month the history keeps"
+            )));
+        }
+        if at.as_str() > medrec::model::now_rfc3339().as_str() {
+            return Err(CliError::Usage(format!("--at {at} is later than now")));
+        }
+        let text = std::fs::read_to_string(counts)
+            .map_err(|_| CliError::Usage(format!("{} does not read", counts.display())))?;
+        let c: CountsIn = serde_json::from_str(&text).map_err(|e| {
+            CliError::Usage(format!(
+                "{} is not counts ({}): {{added: {{kind: n}}, changed, removed, derived: {{what: {{kind: n}}}}}}",
+                counts.display(),
+                medrec::printable(&e.to_string())
+            ))
+        })?;
+        const DERIVED: &[&str] = &[
+            "bill_settled",
+            "now_current",
+            "no_longer_current",
+            "result_flagged",
+            "new_share_owed",
+        ];
+        if let Some(w) = c.derived.keys().find(|w| !DERIVED.contains(&w.as_str())) {
+            return Err(CliError::Usage(format!(
+                "{}: `{}` is no derived line medrec tells ({})",
+                counts.display(),
+                medrec::printable(w),
+                DERIVED.join(", ")
+            )));
+        }
+        let some = |m: BTreeMap<String, usize>| -> BTreeMap<String, usize> {
+            m.into_iter().filter(|(_, n)| *n > 0).collect()
+        };
+        let c = history::Counts {
+            added: some(c.added),
+            changed: some(c.changed),
+            removed: some(c.removed),
+            derived: c
+                .derived
+                .into_iter()
+                .map(|(w, m)| (w, some(m)))
+                .filter(|(_, m)| !m.is_empty())
+                .collect(),
+        };
+        if c.is_empty() {
+            return Err(CliError::Usage(format!(
+                "{} counts nothing",
+                counts.display()
+            )));
+        }
+        let cfg = load(store, cli)?;
+        let f = Folder::open(&cfg, if *write { Access::Write } else { Access::Read })?;
+        let h = f.household()?;
+        let p = medrec::people::selected(&h, Some(person))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                CliError::NotFound(format!("no person {}", medrec::printable(person)))
+            })?;
+        let held = history::read(&f, p)?;
+        let already = held
+            .months
+            .iter()
+            .flat_map(|m| &m.entries)
+            .any(|e| e.by.backfilled.is_some() && e.by.from.as_deref() == Some(from.as_str()));
+        let entry = history::Entry {
+            id: medrec::ids::new("g"),
+            at: at.clone(),
+            medrec: env!("CARGO_PKG_VERSION").into(),
+            by: history::By {
+                kind: "upgrade".into(),
+                from: Some(from.clone()),
+                backfilled: Some(counted_from.clone()),
+                ..history::By::default()
+            },
+            records: None,
+            documents: None,
+            derived: Vec::new(),
+            counts: c,
+            kinds: Default::default(),
+            base: None,
+        };
+        let written = if *write && !already {
+            history::add(&f, p, entry.clone())?;
+            // The person's views stand by their index, which a backfill does
+            // not change: all are made again, so the entry is in them.
+            medrec::viewfiles::sync(&f, true)?;
+            true
+        } else {
+            false
+        };
+        let out = serde_json::json!({
+            "person": p.id, "person_name": p.name, "entry": entry,
+            "already": already, "written": written,
+        });
+        output::emit(cli.common.json, "changes-backfill", out, |v| {
+            let said = match (v["already"] == true, v["written"] == true) {
+                (true, _) => "already backfilled: nothing written",
+                (false, true) => "written",
+                (false, false) => "a dry run: --write adds it",
+            };
+            println!(
+                "{}: {}; {said}",
+                medrec::printable(v["person_name"].as_str().unwrap_or("")),
+                medrec::printable(&history_line(&v["entry"])),
+            );
+        });
+        return Ok(());
+    }
+    let (f, h) = read(store, cli)?;
+    let mut people = Vec::new();
+    for p in medrec::people::selected(&h, a.person.as_deref())? {
+        // One that does not read is said, and the others are listed.
+        let held = history::read_all(&f, p)?;
+        if let Some(why) = &held.unreadable {
+            if !cli.common.quiet {
+                eprintln!("warning: {}", medrec::printable(why));
+            }
+            people.push(serde_json::json!({
+                "person": p.id, "person_name": p.name,
+                "unreadable": true, "entries": [],
+            }));
+            continue;
+        }
+        let mut hidden: BTreeSet<String> = medrec::about::shown(p, f.index(p)?)
+            .about_another
+            .into_iter()
+            .collect();
+        hidden.extend(held.state.iter().flat_map(history::State::hidden));
+        let day = |e: &history::Entry| e.at.get(..10).unwrap_or_default().to_string();
+        let entries: Vec<serde_json::Value> = held
+            .months
+            .iter()
+            .flat_map(|m| &m.entries)
+            .filter(|e| a.since.as_deref().is_none_or(|s| day(e).as_str() >= s))
+            .filter(|e| a.until.as_deref().is_none_or(|u| day(e).as_str() <= u))
+            .map(|e| e.without(&hidden))
+            .filter(history::Entry::tells)
+            .map(|e| e.given())
+            .collect();
+        let entries = a.list.take(&entries).to_vec();
+        people.push(serde_json::json!({
+            "person": p.id, "person_name": p.name, "kept": held.state.is_some(),
+            "entries": entries,
+        }));
+    }
+    let out = serde_json::json!({ "schema": "medrec-changes-list/v1", "people": people });
+    output::emit(cli.common.json, "changes", out, |v| {
+        for p in v["people"].as_array().into_iter().flatten() {
+            println!(
+                "{}",
+                medrec::printable(p["person_name"].as_str().unwrap_or(""))
+            );
+            let entries = p["entries"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            if entries.is_empty() {
+                println!(
+                    "  {}",
+                    if p["unreadable"] == true {
+                        "the history does not read (above)"
+                    } else if p["kept"] == true {
+                        "no changes"
+                    } else {
+                        "no history yet: the next views pass starts it"
+                    }
+                );
+            }
+            for e in entries {
+                println!("  {}", history_line(e));
+            }
+        }
+    });
+    Ok(())
+}
+
+/// One entry's line: when, by what, and its counts.
+fn history_line(e: &serde_json::Value) -> String {
+    let by: medrec::history::By = serde_json::from_value(e["by"].clone()).unwrap_or_default();
+    let c: medrec::history::Counts =
+        serde_json::from_value(e["counts"].clone()).unwrap_or_default();
+    format!(
+        "{} {}: {}",
+        e["at"].as_str().unwrap_or(""),
+        medrec::history::title(&by),
+        medrec::history::said(&c)
+    )
 }
 
 fn medicines_cmd(cli: &Cli, store: &ConfigStore, a: &ScheduleArgs) -> Result<(), CliError> {

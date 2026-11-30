@@ -5084,3 +5084,295 @@ fn init_refuses_to_adopt_a_folder_holding_a_views_folder() {
     }
     let _ = std::fs::remove_dir_all(&e.root);
 }
+
+#[test]
+fn each_update_is_kept_in_the_history_with_what_it_changed() {
+    let base = Env::new("history");
+    setup(&base);
+    let import = |e: &Env| {
+        e.ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            "pat-0001",
+            "--person",
+            "Robin",
+        ])
+    };
+    let e = provider_env(&base, medrec::testdata::STREAM);
+    import(&e);
+    // Adding the person started the history, so the first import is an
+    // entry of what it added.
+    let first = e.ok(&["changes", "--person", "Robin"]);
+    let added = &first["people"][0]["entries"][0]["counts"]["added"];
+    assert_eq!(added["condition"], 1, "{first}");
+    // The source then says the condition resolved and the result is high.
+    let later = medrec::testdata::stream_later();
+    let e = provider_env(&base, &later);
+    import(&e);
+    let out = e.ok(&["changes", "--person", "Robin"]);
+    let entries = out["people"][0]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{out}");
+    let entry = &entries[0];
+    assert_eq!(entry["by"]["kind"], "import", "{entry}");
+    assert_eq!(entry["by"]["cli"], "fakeprov", "{entry}");
+    assert!(
+        entry["by"]["source"].as_str().unwrap().starts_with("s_"),
+        "{entry}"
+    );
+    assert!(
+        entry["by"]["import"].as_str().unwrap().starts_with("i_"),
+        "{entry}"
+    );
+    assert_eq!(entry["counts"]["changed"]["condition"], 1, "{entry}");
+    assert_eq!(entry["counts"]["changed"]["result"], 1, "{entry}");
+    assert_eq!(
+        entry["counts"]["derived"]["no_longer_current"]["condition"], 1,
+        "{entry}"
+    );
+    assert_eq!(
+        entry["counts"]["derived"]["result_flagged"]["result"], 1,
+        "{entry}"
+    );
+    let flagged = entry["derived"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["what"] == "result_flagged")
+        .unwrap();
+    assert_eq!(flagged["flag"], "high", "{entry}");
+    assert!(entry.get("kinds").is_none(), "{entry}");
+    // Field names only: no value of the record is in it (a reason word is
+    // medrec's own, as `status_resolved`).
+    assert!(!entry.to_string().contains("High"), "{entry}");
+    // The views: the month index and the month, with what is open.
+    let pid = out["people"][0]["person"].as_str().unwrap().to_string();
+    let views = e.records().join("views").join(&pid);
+    let find = |stem: &str| -> Value {
+        let path = std::fs::read_dir(&views)
+            .unwrap()
+            .map(|x| x.unwrap().path())
+            .find(|x| {
+                let n = x.file_name().unwrap().to_str().unwrap();
+                n.starts_with(&format!("{stem}.")) && n.ends_with(".json")
+            })
+            .unwrap_or_else(|| panic!("no {stem} view"));
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    };
+    let index = find("changes");
+    assert_eq!(index["schema"], "medrec-changes-index/v1");
+    let month = index["months"][0]["month"].as_str().unwrap().to_string();
+    assert_eq!(
+        index["months"][0]["counts"]["changed"]["condition"], 1,
+        "{index}"
+    );
+    let shown = find(&format!("changes-{month}"));
+    assert_eq!(shown["schema"], "medrec-changes/v1");
+    assert_eq!(
+        shown["entries"][0]["open"]["counts"]["changed"]["condition"], 1,
+        "{shown}"
+    );
+    // Marked private, the condition leaves what is open, and the history
+    // itself has no new entry: a mark changes no record.
+    let condition = entry["records"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| {
+            c["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f == "status")
+        })
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    e.ok(&["private", "mark", &condition]);
+    let shown = find(&format!("changes-{month}"));
+    let open = &shown["entries"][0]["open"]["counts"];
+    assert!(open["changed"].get("condition").is_none(), "{shown}");
+    assert_eq!(open["changed"]["result"], 1, "{shown}");
+    let again = e.ok(&["changes", "--person", "Robin", "--since", "2020-01-01"]);
+    assert_eq!(
+        again["people"][0]["entries"].as_array().unwrap().len(),
+        2,
+        "{again}"
+    );
+    let result = entry["records"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| {
+            c["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f == "fields.interpretation")
+        });
+    assert!(result, "{entry}");
+    let none = e.ok(&["changes", "--person", "Robin", "--since", "2999-01-01"]);
+    assert_eq!(
+        none["people"][0]["entries"],
+        serde_json::json!([]),
+        "{none}"
+    );
+    // An update made before the history was kept: counts alone, once.
+    let counts = e.root.join("counts.json");
+    // Early in this month, before the history's first entry.
+    let this_month = medrec::model::now_rfc3339()[..7].to_string();
+    let at = format!("{this_month}-01T00:00:01Z");
+    std::fs::write(
+        &counts,
+        r#"{"derived": {"no_longer_current": {"condition": 1}}}"#,
+    )
+    .unwrap();
+    let backfill = |write: bool| {
+        let mut a = vec![
+            "changes", "backfill", "--person", "Robin", "--at", &at, "--from", "0.9.5", "--counts",
+        ];
+        a.push(counts.to_str().unwrap());
+        if write {
+            a.push("--write");
+        }
+        e.ok(&a)
+    };
+    let dry = backfill(false);
+    assert_eq!(
+        (&dry["written"], &dry["already"]),
+        (&false.into(), &false.into()),
+        "{dry}"
+    );
+    let done = backfill(true);
+    assert_eq!(done["written"], true, "{done}");
+    let index = find("changes");
+    let months: Vec<&str> = index["months"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["month"].as_str().unwrap())
+        .collect();
+    assert!(
+        months.contains(&this_month.as_str()),
+        "the backfill is in the views: {index}"
+    );
+    assert_eq!(backfill(true)["already"], true);
+    let all = e.ok(&["changes", "--person", "Robin"]);
+    let entries = all["people"][0]["entries"].as_array().unwrap();
+    let old = entries.last().unwrap();
+    assert_eq!(old["by"]["backfilled"], "the sitting's count", "{all}");
+    assert!(old.get("records").is_none(), "{old}");
+    std::fs::write(&counts, "{}").unwrap();
+    assert_eq!(
+        e.run(&[
+            "changes",
+            "backfill",
+            "--person",
+            "Robin",
+            "--at",
+            &at,
+            "--from",
+            "0.9.5",
+            "--counts",
+            counts.to_str().unwrap()
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+    // Not a time, a month the history no longer keeps, or a key medrec
+    // does not count: refused, and nothing written.
+    std::fs::write(&counts, r#"{"added": {"condition": 1}}"#).unwrap();
+    let refused = |at: &str, file: &str| {
+        std::fs::write(&counts, file).unwrap();
+        let out = e.run(&[
+            "changes",
+            "backfill",
+            "--person",
+            "Robin",
+            "--at",
+            at,
+            "--from",
+            "0.9.4",
+            "--counts",
+            counts.to_str().unwrap(),
+            "--write",
+        ]);
+        assert_eq!(out.status.code(), Some(2), "{at} {file}");
+    };
+    let good = r#"{"added": {"condition": 1}}"#;
+    refused("2026-03-0\u{e9}T15:47:09Z", good);
+    refused("2026-03-01T15:47:09Zjunk", good);
+    refused("2001-01-01T00:00:00Z", good);
+    refused("2999-01-01T00:00:00Z", good);
+    refused(
+        &at,
+        r#"{"add": {"condition": 1}, "changed": {"result": 1}}"#,
+    );
+    refused(&at, r#"{"derived": {"settled": {"document": 1}}}"#);
+    let dry = e.run(&[
+        "changes",
+        "backfill",
+        "--person",
+        "Robin",
+        "--at",
+        &at,
+        "--from",
+        "0.9.4",
+        "--counts",
+        counts.to_str().unwrap(),
+        "--write",
+        "--dry-run",
+    ]);
+    assert_eq!(dry.status.code(), Some(2), "--dry-run with --write");
+    let all = e.ok(&["changes", "--person", "Robin"]);
+    let n = all["people"][0]["entries"].as_array().unwrap().len();
+    assert!(!all.to_string().contains("0.9.4"), "{all}");
+    let one = e.ok(&["changes", "--person", "Robin", "--limit", "1"]);
+    assert_eq!(one["people"][0]["entries"].as_array().unwrap().len(), 1);
+    assert!(n > 1);
+    // A history that does not read stops no views pass: its views say so,
+    // of no month, and a plain views pass reads it again once it reads.
+    let state = e
+        .records()
+        .join("Robin Testperson")
+        .join("changes")
+        .join("state.json");
+    let kept = std::fs::read(&state).unwrap();
+    std::fs::write(&state, "not json").unwrap();
+    e.ok(&["reindex"]);
+    let index = find("changes");
+    assert_eq!(index["unreadable"], true, "{index}");
+    assert!(index["months"].as_array().unwrap().is_empty(), "{index}");
+    let month_views = || {
+        std::fs::read_dir(&views)
+            .unwrap()
+            .flatten()
+            .filter(|f| f.file_name().to_string_lossy().starts_with("changes-"))
+            .count()
+    };
+    assert_eq!(month_views(), 0);
+    assert_eq!(std::fs::read(&state).unwrap(), b"not json");
+    let listed = e.ok(&["changes", "--person", "Robin"]);
+    assert_eq!(listed["people"][0]["unreadable"], true, "{listed}");
+    assert!(listed["people"][0].get("kept").is_none(), "{listed}");
+    // A later medrec's is said so; bytes that are not text do not read.
+    std::fs::write(&state, r#"{"schema": "medrec-changes-state/v2"}"#).unwrap();
+    let out = e.run(&["changes", "--person", "Robin"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("upgrade medrec"));
+    std::fs::write(&state, [0xff, 0xfe, 0x00]).unwrap();
+    let listed = e.ok(&["changes", "--person", "Robin"]);
+    assert_eq!(listed["people"][0]["unreadable"], true, "{listed}");
+    e.ok(&["views", "write"]);
+    assert_eq!(find("changes")["unreadable"], true);
+    std::fs::write(&state, kept).unwrap();
+    e.ok(&["views", "write"]);
+    assert!(find("changes").get("unreadable").is_none());
+    assert!(month_views() > 0);
+    let _ = std::fs::remove_dir_all(&e.root);
+}

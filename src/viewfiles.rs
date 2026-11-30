@@ -55,8 +55,10 @@ const BUILD: &str = env!("BUILD_COMMIT");
 /// keyed by record and not by document, with `payments`, `self_paid`, and
 /// `paid_total` on a `not_billed` row, which is then only what is left;
 /// 0.9.18 `medicines.json`, whose fills and prescriptions a reader holds
-/// back one by one, and whose `derived.open` it uses for the household.
-pub const READER: &str = "0.9.18";
+/// back one by one, and whose `derived.open` it uses for the household;
+/// 0.9.19 `changes-YYYY-MM.json`, whose entries name private ids, and whose
+/// `open` it uses for the household.
+pub const READER: &str = "0.9.19";
 
 /// The views every person has. A person whose `views.json` entry lacks
 /// one was written by an earlier build of the same version, before that
@@ -70,6 +72,7 @@ const EVERY_PERSON: &[&str] = &[
     "private.json",
     crate::standing::FILE,
     crate::medicines::FILE,
+    crate::history::FILE,
     SEARCH_PARTS,
 ];
 
@@ -144,6 +147,10 @@ pub struct PersonViews {
     pub marks: Option<String>,
     #[serde(default)]
     pub linked: BTreeMap<String, LinkedFiles>,
+    /// The person's history did not read (0.9.19 and later): the next pass
+    /// makes their views again, to read it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_unreadable: bool,
     /// The code table these views' names were made with, absent when the
     /// pass that made them had none (0.9.4 and later), whatever names it
     /// carried over. A reader need not check it: a pass on a machine with
@@ -237,6 +244,11 @@ pub struct Synced {
 const NOTE_FILES: usize = 50;
 static QUIET: AtomicBool = AtomicBool::new(false);
 
+/// Whether a pass's notes and warnings are kept off stderr.
+pub(crate) fn is_quiet() -> bool {
+    QUIET.load(Ordering::SeqCst)
+}
+
 /// No notes on stderr from here on (`--quiet`, `--json`).
 pub fn quiet() {
     QUIET.store(true, Ordering::SeqCst);
@@ -310,6 +322,7 @@ pub(crate) fn sync_with(
         kept,
         files,
         states,
+        histories,
         made_from,
     } = match make(f, all, titles, directories, codes, &BTreeMap::new())? {
         Pass::Made(made) => *made,
@@ -352,6 +365,9 @@ pub(crate) fn sync_with(
     // the next one makes again.
     for s in &states {
         s.write(store)?;
+    }
+    for w in &histories {
+        w.write(store)?;
     }
     out.files_written = upload(store, &uploads)?;
     let index_bytes = json(&index);
@@ -431,6 +447,8 @@ struct Made {
     kept: usize,
     files: BTreeMap<String, Vec<u8>>,
     states: Vec<NewState>,
+    /// Each person's history to write, of those whose views are made again.
+    histories: Vec<crate::history::Write>,
     /// The state each person's views are made from.
     made_from: Vec<(String, Option<String>)>,
 }
@@ -524,6 +542,8 @@ fn make(
                 // An older directory's pass leaves what a newer one's made.
                 && was.directory >= directory_made
                 && EVERY_PERSON.iter().all(|f| was.files.contains_key(*f))
+                // A history that did not read is read again.
+                && !was.history_unreadable
                 && stands(was, &h, p, |rel| store.md5(rel))?
             {
                 kept.insert(p.id.clone(), was.clone());
@@ -553,6 +573,7 @@ fn make(
     let mut people = BTreeMap::new();
     let mut files = BTreeMap::new();
     let mut states: Vec<NewState> = Vec::new();
+    let mut histories: Vec<crate::history::Write> = Vec::new();
     let mut made_from: Vec<(String, Option<String>)> = Vec::new();
     // Each person's files read once, whoever's events need them.
     let mut loaded: BTreeMap<String, Loaded> = BTreeMap::new();
@@ -722,7 +743,54 @@ fn make(
             in_error: &gone,
             salt: &|| salt.get_or_init(|| crate::ids::new("s")).clone(),
         });
+        // The history: what changed since the last pass, written before the
+        // views with the state it was told against.
+        // One that does not read stops nothing else (below); a store error
+        // is an error.
+        let held = crate::history::read_all(f, p)?;
+        let history = match &held.unreadable {
+            None => {
+                let st = crate::standing::Standings::of(&h.sources, p, &me.idx);
+                let today = crate::model::today();
+                let private_now = crate::history::private_now(&private, held.state.as_ref());
+                let another: BTreeSet<String> = me.idx.about_another.iter().cloned().collect();
+                let now = crate::history::snapshot(&me.idx, &bills, &st, &today);
+                let present: BTreeSet<String> = now
+                    .records
+                    .keys()
+                    .chain(now.documents.keys())
+                    .cloned()
+                    .chain(
+                        events["events"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|e| e["id"].as_str().map(str::to_string)),
+                    )
+                    .collect();
+                let named = crate::history::named(&held.months);
+                let now = now.judged(held.state.as_ref(), private_now, another, &present, &named);
+                let (not_open, hidden) = (now.not_open(), now.hidden());
+                let (months, write) = crate::history::pass(p, held, now, &st, &today);
+                histories.extend(write);
+                History::Kept {
+                    months,
+                    not_open,
+                    hidden,
+                }
+            }
+            // One that does not read stops nothing else, and nothing of it
+            // is written over. Its views say so and show no month: what
+            // they said was judged private by another pass.
+            Some(why) => {
+                if !QUIET.load(Ordering::SeqCst) {
+                    eprintln!("warning: {}", crate::printable(why));
+                }
+                History::Unread
+            }
+        };
         let from = EventsFrom {
+            history,
             bills,
             private,
             events,
@@ -772,6 +840,7 @@ fn make(
         held,
         files,
         states,
+        histories,
         made_from,
     })))
 }
@@ -958,6 +1027,20 @@ fn last_view(
     Ok(store
         .read_text(&stored_rel(&p.id, name, want))?
         .filter(|t| md5_hex(t.as_bytes()) == *want))
+}
+
+/// A person's history for the views.
+#[derive(Debug, Clone)]
+pub(crate) enum History {
+    /// The months kept, newest first, with the ids private or gone while
+    /// private (`not_open`) and those about another person (`hidden`).
+    Kept {
+        months: Vec<crate::history::Month>,
+        not_open: BTreeSet<String>,
+        hidden: BTreeSet<String>,
+    },
+    /// The history does not read: its index says `unreadable`, of no month.
+    Unread,
 }
 
 /// The person's `code-names.json` as the last pass wrote it.
@@ -1271,6 +1354,7 @@ pub struct LinkedFiles {
 /// What a person's `events.json` is made from beyond their own files, and
 /// the `bills.json` and `private.json` made from it.
 pub(crate) struct EventsFrom {
+    pub history: History,
     pub events: Value,
     pub bills: Value,
     pub private: Value,
@@ -1321,6 +1405,25 @@ pub(crate) fn person(
         crate::medicines::FILE,
         json(&crate::medicines::build(&p.id, idx, &private)),
     );
+    match &from.history {
+        History::Kept {
+            months,
+            not_open,
+            hidden,
+        } => {
+            let closed: BTreeSet<String> = private.union(not_open).cloned().collect();
+            let (history, months) = crate::history::views(&p.id, months, &closed, hidden);
+            put(crate::history::FILE, json(&history));
+            for (name, v) in months {
+                put(&name, json(&v));
+            }
+        }
+        History::Unread => {
+            let mut index = crate::history::empty_index(&p.id);
+            index["unreadable"] = Value::Bool(true);
+            put(crate::history::FILE, json(&index));
+        }
+    }
     if let Some(v) = &from.code_names {
         put(crate::code_names::FILE, json(v));
     }
@@ -1672,6 +1775,7 @@ pub(crate) fn person(
         text: text_md5,
         overrides: from.overrides,
         marks: from.marks,
+        history_unreadable: matches!(from.history, History::Unread),
         linked: from.linked,
         code_table: from.code_table,
         vaccine_tables: from.vaccines.identity().map(str::to_string),
@@ -2134,6 +2238,7 @@ pub(crate) mod tests {
             None,
             None,
             EventsFrom {
+                history: History::Unread,
                 events: serde_json::json!({"schema": crate::events::SCHEMA, "events": []}),
                 bills: serde_json::json!({"schema": crate::bills::SCHEMA, "bills": {}}),
                 private: serde_json::json!({"schema": crate::private::SCHEMA}),
