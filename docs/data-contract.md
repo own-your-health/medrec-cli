@@ -3612,7 +3612,9 @@ nothing is private.
   private with any event its row names in `events` (the visits of its shop
   in its window) and with the payment record it is `same_as`. A reader
   leaves one out of answers about the whole household as it does any
-  private item. Views before 0.9.20 have no `cards` map, and no charges.
+  private item, with one difference: naming never includes one there,
+  since every charge has the same title (`Card charge <amount>
+  <currency>`), and a name that opened one would open them all. Views before 0.9.20 have no `cards` map, and no charges.
 - **`studies`** (0.9.5 and later) has the studies whose report makes them
   private. **`unreported_studies`** has the ids of those with no `report`, or
   one the person does not have. No report judges them, so a reader leaves
@@ -3624,7 +3626,8 @@ nothing is private.
   `bills.json` `cards` lists with no near `events` and no `same_as`, which
   no visit's privacy reaches, and of every charge with `other_person:
   true`, whose other person's privacy is not judged in these views. A reader holds them back from answers about
-  the whole household in the same way. Views from 0.9.4 and
+  the whole household in the same way, except that, as for `cards`, no
+  name includes one there. Views from 0.9.4 and
   earlier have neither map: a reader judges a study from its `report`, or
   treats it as unreported.
 - **`marks_unreadable`**: `true` when the person's `marks.json` does not
