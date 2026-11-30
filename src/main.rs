@@ -714,6 +714,33 @@ struct ChangesArgs {
     /// Only the updates on or after this day, YYYY-MM-DD.
     #[arg(long, value_parser = iso_date)]
     since: Option<String>,
+    /// Only the updates on or before this day, YYYY-MM-DD.
+    #[arg(long, value_parser = iso_date)]
+    until: Option<String>,
+    /// Of each person, at most this many updates, newest first.
+    #[command(flatten)]
+    list: ListArgs,
+}
+
+/// An RFC 3339 time, as UTC to the second.
+fn rfc3339_utc(s: &str) -> Result<String, String> {
+    medrec::refresh::time::parse(s)
+        .map(medrec::refresh::time::fmt)
+        .ok_or_else(|| "not an RFC 3339 time, as 2026-03-01T15:47:09Z".into())
+}
+
+/// The counts a backfill is given: no key medrec does not know.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CountsIn {
+    #[serde(default)]
+    added: BTreeMap<String, usize>,
+    #[serde(default)]
+    changed: BTreeMap<String, usize>,
+    #[serde(default)]
+    removed: BTreeMap<String, usize>,
+    #[serde(default)]
+    derived: BTreeMap<String, BTreeMap<String, usize>>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -723,8 +750,8 @@ enum ChangesCmd {
     Backfill {
         #[arg(long)]
         person: String,
-        /// When the update was made (RFC 3339).
-        #[arg(long)]
+        /// When the update was made (RFC 3339), within the months kept.
+        #[arg(long, value_parser = rfc3339_utc)]
         at: String,
         /// The medrec it upgraded from.
         #[arg(long)]
@@ -739,6 +766,9 @@ enum ChangesCmd {
         /// Write it; without, a dry run says what would be added.
         #[arg(long)]
         write: bool,
+        /// Say what would be added and write nothing, as without `--write`.
+        #[arg(long, conflicts_with = "write")]
+        dry_run: bool,
     },
 }
 
@@ -1415,7 +1445,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         _ => "edit",
     };
     medrec::history::set_by(medrec::history::By {
-        pass: matches!(&cli.command, Command::Refresh(_)).then_some(true),
+        pass: matches!(&cli.command, Command::Refresh(a) if a.scheduled).then_some(true),
         ..medrec::history::By::kind(by)
     });
     match &cli.command {
@@ -3715,27 +3745,53 @@ fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), Cl
         counted_from,
         counts,
         write,
+        dry_run: _,
     }) = &a.cmd
     {
-        let b = at.as_bytes();
-        let shaped = b.len() >= 20
-            && pk_cli_core::dates::parse_iso(&at[..10]).is_ok()
-            && b[10] == b'T'
-            && (at.ends_with('Z') || b[19] == b'+' || b[19] == b'-' || b[19] == b'.');
-        if !shaped {
+        let oldest = history::oldest_kept(&medrec::model::today());
+        if at.get(..7).is_none_or(|m| m < oldest.as_str()) {
             return Err(CliError::Usage(format!(
-                "--at {} is not an RFC 3339 time",
-                medrec::printable(at)
+                "--at {at} is before {oldest}, the oldest month the history keeps"
             )));
         }
         let text = std::fs::read_to_string(counts)
             .map_err(|_| CliError::Usage(format!("{} does not read", counts.display())))?;
-        let c: history::Counts = serde_json::from_str(&text).map_err(|_| {
+        let c: CountsIn = serde_json::from_str(&text).map_err(|e| {
             CliError::Usage(format!(
-                "{} is not counts: {{added: {{kind: n}}, changed, removed, derived: {{what: {{kind: n}}}}}}",
-                counts.display()
+                "{} is not counts ({}): {{added: {{kind: n}}, changed, removed, derived: {{what: {{kind: n}}}}}}",
+                counts.display(),
+                medrec::printable(&e.to_string())
             ))
         })?;
+        const DERIVED: &[&str] = &[
+            "bill_settled",
+            "now_current",
+            "no_longer_current",
+            "result_flagged",
+            "new_share_owed",
+        ];
+        if let Some(w) = c.derived.keys().find(|w| !DERIVED.contains(&w.as_str())) {
+            return Err(CliError::Usage(format!(
+                "{}: `{}` is no derived line medrec tells ({})",
+                counts.display(),
+                medrec::printable(w),
+                DERIVED.join(", ")
+            )));
+        }
+        let some = |m: BTreeMap<String, usize>| -> BTreeMap<String, usize> {
+            m.into_iter().filter(|(_, n)| *n > 0).collect()
+        };
+        let c = history::Counts {
+            added: some(c.added),
+            changed: some(c.changed),
+            removed: some(c.removed),
+            derived: c
+                .derived
+                .into_iter()
+                .map(|(w, m)| (w, some(m)))
+                .filter(|(_, m)| !m.is_empty())
+                .collect(),
+        };
         if c.is_empty() {
             return Err(CliError::Usage(format!(
                 "{} counts nothing",
@@ -3772,6 +3828,7 @@ fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), Cl
             derived: Vec::new(),
             counts: c,
             kinds: Default::default(),
+            base: None,
         };
         let written = if *write && !already {
             history::add(&f, p, entry.clone())?;
@@ -3804,25 +3861,23 @@ fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), Cl
     let mut people = Vec::new();
     for p in medrec::people::selected(&h, a.person.as_deref())? {
         let held = history::read(&f, p)?;
-        let hidden: BTreeSet<String> = medrec::about::shown(p, f.index(p)?)
+        let mut hidden: BTreeSet<String> = medrec::about::shown(p, f.index(p)?)
             .about_another
             .into_iter()
             .collect();
+        hidden.extend(held.state.iter().flat_map(history::State::hidden));
+        let day = |e: &history::Entry| e.at.get(..10).unwrap_or_default().to_string();
         let entries: Vec<serde_json::Value> = held
             .months
             .iter()
             .flat_map(|m| &m.entries)
-            .filter(|e| a.since.as_deref().is_none_or(|s| e.at.as_str() >= s))
+            .filter(|e| a.since.as_deref().is_none_or(|s| day(e).as_str() >= s))
+            .filter(|e| a.until.as_deref().is_none_or(|u| day(e).as_str() <= u))
             .map(|e| e.without(&hidden))
             .filter(history::Entry::tells)
-            .map(|e| {
-                let mut v = to_value(&e);
-                if let Some(o) = v.as_object_mut() {
-                    o.remove("kinds");
-                }
-                v
-            })
+            .map(|e| e.given())
             .collect();
+        let entries = a.list.take(&entries).to_vec();
         people.push(serde_json::json!({
             "person": p.id, "person_name": p.name, "kept": held.state.is_some(),
             "entries": entries,

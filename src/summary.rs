@@ -261,10 +261,12 @@ pub fn person(
     let gone = crate::bills::in_error(&bills, &|_| true);
     out.notes.extend(gone.map(|n| ("bills", n)));
     let since = crate::events::day(today).map(|d| crate::events::iso(d - 30));
-    if let Some(since) = since {
-        let held = crate::history::read(folder, p)?;
-        let hidden: std::collections::BTreeSet<String> =
+    // A history that does not read leaves the summary without its line.
+    let held = crate::history::read(folder, p).ok();
+    if let (Some(since), Some(held)) = (since, held) {
+        let mut hidden: std::collections::BTreeSet<String> =
             idx.about_another.iter().cloned().collect();
+        hidden.extend(held.state.iter().flat_map(crate::history::State::hidden));
         let recent: Vec<crate::history::Entry> = held
             .months
             .iter()

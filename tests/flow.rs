@@ -5223,6 +5223,9 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
     );
     // An update made before the history was kept: counts alone, once.
     let counts = e.root.join("counts.json");
+    // Early in this month, before the history's first entry.
+    let this_month = medrec::model::now_rfc3339()[..7].to_string();
+    let at = format!("{this_month}-01T00:00:01Z");
     std::fs::write(
         &counts,
         r#"{"derived": {"no_longer_current": {"condition": 1}}}"#,
@@ -5230,15 +5233,7 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
     .unwrap();
     let backfill = |write: bool| {
         let mut a = vec![
-            "changes",
-            "backfill",
-            "--person",
-            "Robin",
-            "--at",
-            "2026-03-01T15:47:09Z",
-            "--from",
-            "0.9.5",
-            "--counts",
+            "changes", "backfill", "--person", "Robin", "--at", &at, "--from", "0.9.5", "--counts",
         ];
         a.push(counts.to_str().unwrap());
         if write {
@@ -5262,7 +5257,7 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
         .map(|m| m["month"].as_str().unwrap())
         .collect();
     assert!(
-        months.contains(&"2026-03"),
+        months.contains(&this_month.as_str()),
         "the backfill is in the views: {index}"
     );
     assert_eq!(backfill(true)["already"], true);
@@ -5279,7 +5274,7 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
             "--person",
             "Robin",
             "--at",
-            "2026-03-01T15:47:09Z",
+            &at,
             "--from",
             "0.9.5",
             "--counts",
@@ -5289,5 +5284,72 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
         .code(),
         Some(2)
     );
+    // Not a time, a month the history no longer keeps, or a key medrec
+    // does not count: refused, and nothing written.
+    std::fs::write(&counts, r#"{"added": {"condition": 1}}"#).unwrap();
+    let refused = |at: &str, file: &str| {
+        std::fs::write(&counts, file).unwrap();
+        let out = e.run(&[
+            "changes",
+            "backfill",
+            "--person",
+            "Robin",
+            "--at",
+            at,
+            "--from",
+            "0.9.4",
+            "--counts",
+            counts.to_str().unwrap(),
+            "--write",
+        ]);
+        assert_eq!(out.status.code(), Some(2), "{at} {file}");
+    };
+    let good = r#"{"added": {"condition": 1}}"#;
+    refused("2026-03-0\u{e9}T15:47:09Z", good);
+    refused("2026-03-01T15:47:09Zjunk", good);
+    refused("2001-01-01T00:00:00Z", good);
+    refused(
+        &at,
+        r#"{"add": {"condition": 1}, "changed": {"result": 1}}"#,
+    );
+    refused(&at, r#"{"derived": {"settled": {"document": 1}}}"#);
+    let dry = e.run(&[
+        "changes",
+        "backfill",
+        "--person",
+        "Robin",
+        "--at",
+        &at,
+        "--from",
+        "0.9.4",
+        "--counts",
+        counts.to_str().unwrap(),
+        "--write",
+        "--dry-run",
+    ]);
+    assert_eq!(dry.status.code(), Some(2), "--dry-run with --write");
+    let all = e.ok(&["changes", "--person", "Robin"]);
+    let n = all["people"][0]["entries"].as_array().unwrap().len();
+    assert!(!all.to_string().contains("0.9.4"), "{all}");
+    let one = e.ok(&["changes", "--person", "Robin", "--limit", "1"]);
+    assert_eq!(one["people"][0]["entries"].as_array().unwrap().len(), 1);
+    assert!(n > 1);
+    // A history that does not read stops no views pass: the last views of
+    // it stay, said unreadable.
+    let state = e
+        .records()
+        .join("Robin Testperson")
+        .join("changes")
+        .join("state.json");
+    let kept = std::fs::read(&state).unwrap();
+    std::fs::write(&state, "not json").unwrap();
+    e.ok(&["reindex"]);
+    let index = find("changes");
+    assert_eq!(index["unreadable"], true, "{index}");
+    assert!(!index["months"].as_array().unwrap().is_empty(), "{index}");
+    assert_eq!(std::fs::read(&state).unwrap(), b"not json");
+    std::fs::write(&state, kept).unwrap();
+    e.ok(&["reindex"]);
+    assert!(find("changes").get("unreadable").is_none());
     let _ = std::fs::remove_dir_all(&e.root);
 }

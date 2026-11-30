@@ -3142,8 +3142,9 @@ records and the pharmacy claims a fill is joined from ("Standing",
   changes, with `from` and `to` the two products; and `what: "dose"` when the
   strength the products print (a number with mg, mcg, g, mL, unit or %)
   changes, with `from` and `to` the two strengths (a thousands separator
-  dropped). Labelers are compared only between two eleven-digit NDCs. Each
-  names its two fills.
+  dropped). Labelers are compared only between two eleven-digit NDCs. Two
+  fills of the same NDC are one product whatever words each gives it, and
+  have no product change (0.9.19 and later). Each names its two fills.
   A product change between two fills with `brand` carries `brand: {from,
   to}`.
 - **Private** (`private.json`): a fill or a prescription is a record, judged
@@ -3200,17 +3201,22 @@ and these views give its 18 newest months.
     version that wrote it;
   - `by`: `kind` is `import`, `reindex`, `upgrade` (the first pass of a new
     medrec, with `from`, the version before), `mark` (`private`, `labels`
-    or `bills`), `intake` (papers filed) or `edit` (anything else). An
-    import also has `cli` (the CLI's name, which two sources can share),
-    `cli_version`, `source` (the `household.json` source id: name it by its
+    or `bills`), `intake` (papers filed) or `edit` (anything else, and a
+    person an import or refresh filed nothing for whose views it changed,
+    as a linked person's import or a decision does). An import also has
+    `cli` (the CLI's name, which two sources can share), `cli_version`,
+    `source` (the `household.json` source id: name it by its
     `organization_name`, else `organization`), `import` (the `imports` run
-    id) and, from the scheduled pass, `pass: true`;
+    id) and, from the scheduled pass (`refresh --scheduled`), `pass: true`.
+    These are the person's own import's. Of a pass that filed more than one
+    for the person, `import` is absent, and `cli`, `cli_version` and
+    `source` are there only when every one of them gives the same;
   - `records` and `documents`, each absent when empty: `added` (ids),
     `changed` (`{id, fields, why}`) and `removed` (`{id, why}`). `fields`
     names what differs, never its value: a record's own fields are named
     `fields.<name>`. A change's `why` is `new_version` (an import gave it
     otherwise), `reread` (a reindex), `rule` (an upgrade reads it
-    otherwise) or `edit`. A removal's is `in_error` (its source says so),
+    otherwise) or `edit` (a mark, papers filed or an edit). A removal's is `in_error` (its source says so),
     `not_served` (an import that no longer gives it) or `gone`;
   - `derived`, absent when empty: `{what, id}` lines of what the write moved
     in the views. `bill_settled` (a bill's `d_` id), `now_current` and
@@ -3227,7 +3233,8 @@ and these views give its 18 newest months.
     record kind, `document` or `event`;
   - `open`: `{counts, derived}`, the same without the ids private now.
 - **About another person.** The ids in `views.json`
-  `people.<id>.about_another` are in no entry of these views: medrec leaves
+  `people.<id>.about_another`, and those that left while about another
+  person, are in no entry of these views: medrec leaves
   them out of `records`, `documents` and `derived` as it makes the views,
   and takes `counts` and `open` again without them. An entry left with
   nothing is not in the views. A reader recounts nothing.
@@ -3236,26 +3243,40 @@ and these views give its 18 newest months.
   and `open` is its counts: it names nothing.
 - **Privacy.** An entry names ids that may be private, judged by
   `private.json` when the views are made, so a record marked private later
-  leaves `open` too. An answer about the whole household takes from an
+  leaves `open` too. An id that left while private stays out of `open`:
+  `private.json` no longer judges it, and medrec keeps what it was. An answer about the whole household takes from an
   entry only `by` and `open`, never its `records`, `documents`, `derived`
   or `counts`, and leaves out an entry whose `open` counts nothing. A reader of medrec 0.9.19's contract must do this; the views'
   `reader` is 0.9.19.
 - **In the folder.** `<Person>/changes/YYYY-MM.json` holds a month of
-  entries in the same shape, with `kinds` (each id's kind) in place of
-  `open`; months older than the 18 newest are deleted. `changes/state.json`
+  entries in the same shape, with `kinds` (each id's kind) and `base` (the
+  MD5 of the state it was told against) in place of `open`; months older
+  than the 18 newest are deleted. A pass writes the month, then the state:
+  one cut short between them is told again, in its entry's place, by the
+  next. `changes/state.json`
   (`medrec-changes-state/v1`) is what the last pass saw, by hashes of each
   record's and paper's fields: a views pass of a person whose views are
   made again compares with it, writes the entry and the new state, then the
   views. The history starts with the first 0.9.19 pass: that pass writes
-  the state and no entry.
+  the state and no entry. A history file that does not read stops nothing
+  else: the person's other views are made, the last views of the history
+  stay as they were with `unreadable: true` in `changes.json` (a
+  `changes.json` of no months when there were none), and nothing of it is
+  written over until the file is moved aside, which starts the history
+  again.
 - **Where else it shows.** `medrec changes [--person P] [--since
-  YYYY-MM-DD] [--json]` lists each person's entries, newest first
+  YYYY-MM-DD] [--until YYYY-MM-DD] [--limit N] [--json]` lists each
+  person's entries, newest first, at most `--limit` of each
   (`--json`: `schema: "medrec-changes-list/v1"`, `people` of `{person,
-  person_name, kept, entries}`, without `kinds`); `kept` is `false` until a
-  pass starts the history. `medrec changes backfill --person P --at TIME
-  --from VERSION --counts FILE [--write]` adds an entry of counts only. In
-  the MCP records tool, kind `changes` lists each entry as an item of kind
-  `change`: in an answer about one person its `fields` are the entry's;
+  person_name, kept, entries}`, without `kinds` or `base`); `kept` is
+  `false` until a pass starts the history. `medrec changes backfill
+  --person P --at TIME --from VERSION --counts FILE [--write | --dry-run]`
+  adds an entry of counts only, once for each `--from`: `--at` is RFC 3339,
+  kept in UTC, within the 18 months kept, and the counts file has no key
+  but `added`, `changed`, `removed` and `derived` (of the five lines'
+  words). In
+  the MCP records tool, kind `changes` (not `active`) lists each entry as
+  an item of kind `change`: in an answer about one person its `fields` are the entry's;
   in one about the whole household they are `by` and `open`, and an entry
   of nothing open is left out. The MCP summary of a person has a section
   `changes` when there were updates in the last 30 days: one line, `<n>

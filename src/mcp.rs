@@ -1277,6 +1277,11 @@ impl MedrecTools {
                 "active does not apply to kind `messages`: a message is not current or ended",
             ));
         }
+        if active && a.kind == Kind::Changes {
+            return Err(ToolError::usage(
+                "active does not apply to kind `changes`: an update is not current or ended",
+            ));
+        }
         if active && a.kind == Kind::Events {
             return Err(ToolError::usage(
                 "active does not apply to kind `events`; status says which are still waiting",
@@ -1493,9 +1498,17 @@ impl MedrecTools {
                     .collect();
                 for p in &selected {
                     let held = crate::history::read(&f, p)?;
-                    let hidden: BTreeSet<String> = crate::about::shown(p, f.index(p)?)
+                    let mut hidden: BTreeSet<String> = crate::about::shown(p, f.index(p)?)
                         .about_another
                         .into_iter()
+                        .collect();
+                    // What left while private, or about another person, is
+                    // judged as it was then.
+                    hidden.extend(held.state.iter().flat_map(crate::history::State::hidden));
+                    let closed: BTreeSet<String> = closed
+                        .iter()
+                        .cloned()
+                        .chain(held.state.iter().flat_map(|s| s.closed.clone()))
                         .collect();
                     let entries = held.months.iter().flat_map(|m| &m.entries);
                     let entries = entries.map(|e| e.without(&hidden)).filter(|e| e.tells());
@@ -1510,9 +1523,9 @@ impl MedrecTools {
                         }
                         let (fields, counts) = match person {
                             Some(_) => {
-                                let v = serde_json::to_value(e).unwrap_or(Value::Null);
+                                let v = e.given();
                                 let mut m = v.as_object().cloned().unwrap_or_default();
-                                for k in ["id", "at", "kinds"] {
+                                for k in ["id", "at"] {
                                     m.remove(k);
                                 }
                                 (m, e.counts.clone())
@@ -1763,7 +1776,7 @@ impl MedrecTools {
         // Only what the kind takes: `active` is refused for messages.
         let narrow = match a.kind {
             Kind::Schedule => "name",
-            Kind::Messages => "person, since/until or name",
+            Kind::Messages | Kind::Changes => "person, since/until or name",
             _ => "person, since/until, active or name",
         };
         let mut out = page.page(items, narrow)?;
