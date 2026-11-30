@@ -265,8 +265,10 @@ pub fn person(
     // and says so; a store error is an error.
     let held = crate::history::read_all(folder, p)?;
     if held.unreadable.is_some() {
-        out.notes
-            .push(("changes", "the history does not read".into()));
+        out.notes.push((
+            "changes",
+            "the history does not read: `medrec changes` names the file and what to do".into(),
+        ));
     }
     let held = Some(held).filter(|h| h.unreadable.is_none());
     if let (Some(since), Some(held)) = (since, held) {

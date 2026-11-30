@@ -641,8 +641,15 @@ pub fn entry(
         });
     };
     let (a, b) = (&was.derived, &now.derived);
+    // A source's bill is a record, settled by its own id; a statement a
+    // paper.
     for id in b.settled.difference(&a.settled) {
-        line("bill_settled", id, paper, None, None);
+        let kind = now
+            .records
+            .get(id)
+            .or_else(|| was.records.get(id))
+            .map_or(paper, |s| s.kind.as_str());
+        line("bill_settled", id, kind, None, None);
     }
     let kind_of = |id: &str| -> String {
         let r = now.records.get(id).or_else(|| was.records.get(id));
@@ -890,7 +897,13 @@ impl Write {
         // shared folder) is shown nowhere; a later pass tries again.
         for rel in &self.old {
             if let Err(e) = store.delete(rel) {
-                eprintln!("warning: {}", crate::printable(&e.to_string()));
+                if !crate::viewfiles::is_quiet() {
+                    eprintln!(
+                        "warning: could not delete the expired history month {}: {}; a later pass tries again",
+                        store.display_path(rel),
+                        crate::printable(&e.to_string())
+                    );
+                }
             }
         }
         Ok(())
@@ -1580,5 +1593,34 @@ mod tests {
         assert!(w.is_some());
         let left = FILED.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!left.contains_key(&p.id));
+    }
+
+    #[test]
+    fn a_source_bill_settled_is_counted_as_the_bill_it_is() {
+        let was = state(&[]);
+        let mut now = state(&[]);
+        now.records.insert(
+            "r_bill".into(),
+            Snap {
+                kind: "bill".into(),
+                fields: BTreeMap::from([("status".into(), "1".into())]),
+            },
+        );
+        now.derived.settled.insert("r_bill".into());
+        let e = entry(
+            &was,
+            &now,
+            &standings(),
+            &By::kind("import"),
+            "2026-11-29T00:00:00Z",
+            "2026-11-29",
+        )
+        .unwrap();
+        assert_eq!(e.kinds["r_bill"], "bill");
+        let o = open(&e, &BTreeSet::new());
+        assert_eq!(
+            serde_json::from_value::<Counts>(o["counts"].clone()).unwrap(),
+            e.counts
+        );
     }
 }

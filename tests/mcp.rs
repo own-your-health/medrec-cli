@@ -5799,12 +5799,17 @@ fn the_changes_kind_lists_each_update_and_holds_back_what_is_private() {
         .clone();
     let name = section["items"][0]["name"].as_str().unwrap();
     assert!(name.starts_with("2 data updates since "), "{section}");
+    // Nothing private, nothing held back.
+    let r = call(&t, RECORDS, json!({"kind": "changes"}));
+    let v = assert_fits(&t, RECORDS, &r).clone();
+    assert!(!v.to_string().contains("private-left-out"), "{v}");
     // Marked private, the condition is named in no answer about the whole
-    // household, and its change is not counted there.
+    // household, its change is not counted there, and the answer says so.
     e.ok(&["private", "mark", &condition]);
     let r = call(&t, RECORDS, json!({"kind": "changes"}));
     let v = assert_fits(&t, RECORDS, &r).clone();
     assert!(!v.to_string().contains(&condition), "{v}");
+    assert!(v.to_string().contains("private-left-out"), "{v}");
     let newest = &v["items"][0];
     assert!(newest["fields"].get("records").is_none(), "{newest}");
     let open = &newest["fields"]["open"]["counts"];
@@ -5831,5 +5836,20 @@ fn the_changes_kind_lists_each_update_and_holds_back_what_is_private() {
         r.is_error() && r.text().contains("state.json"),
         "{}",
         r.text()
+    );
+    // The summary says so in a section of no line.
+    let r = call(&t, SUMMARY, json!({"person": "Robin"}));
+    let s = assert_fits(&t, SUMMARY, &r).clone();
+    let section = s["summary"]["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["section"] == "changes")
+        .unwrap_or_else(|| panic!("{s}"))
+        .clone();
+    assert!(section["items"].as_array().unwrap().is_empty(), "{section}");
+    assert!(
+        section["note"].as_str().unwrap().contains("does not read"),
+        "{section}"
     );
 }

@@ -244,6 +244,11 @@ pub struct Synced {
 const NOTE_FILES: usize = 50;
 static QUIET: AtomicBool = AtomicBool::new(false);
 
+/// Whether a pass's notes and warnings are kept off stderr.
+pub(crate) fn is_quiet() -> bool {
+    QUIET.load(Ordering::SeqCst)
+}
+
 /// No notes on stderr from here on (`--quiet`, `--json`).
 pub fn quiet() {
     QUIET.store(true, Ordering::SeqCst);

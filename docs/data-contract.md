@@ -3255,7 +3255,8 @@ and these views give its 18 newest months.
   entries in the same shape, with `kinds` (each id's kind) and `base` (the
   `write` id of the state it was told against, absent when that state had
   none) in place of `open`; months older
-  than the 18 newest are deleted. A pass writes the month, then the state:
+  than the 18 newest are deleted, and one that cannot be is warned of,
+  shown nowhere, and tried again by a later pass. A pass writes the month, then the state:
   one cut short between them is told again, in its entry's place, by the
   next. `changes/state.json`
   (`medrec-changes-state/v1`) is what the last pass saw, by hashes of each
@@ -3281,8 +3282,8 @@ and these views give its 18 newest months.
   the file; about the whole household the tool leaves the person out with
   the warning `history-unreadable`; the MCP summary of the person has a
   `changes` section of no line whose `note` says the history does not
-  read. A store error (Drive, the network) is an error everywhere, never
-  an unreadable history. In an answer about the whole household, the
+  read and that `medrec changes` names the file. A store error (Drive, the network) is an error, but in deleting an
+  old month, and never an unreadable history. In an answer about the whole household, the
   records tool warns `private-left-out` with how many updates hold
   something private back. While `private.json` says `marks_unreadable` or
   `labels_unreadable`, what the last pass judged private stays so in the
