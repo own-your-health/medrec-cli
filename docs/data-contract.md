@@ -3222,7 +3222,7 @@ and these views give its 18 newest months.
     otherwise) or `edit` (a mark, papers filed or an edit). A removal's is `in_error` (its source says so),
     `not_served` (an import that no longer gives it) or `gone`;
   - `derived`, absent when empty: `{what, id}` lines of what the write moved
-    in the views. `bill_settled` (a bill's `d_` id), `now_current` and
+    in the views. `bill_settled` (a statement's `d_` id, counted as `document`, or a source's own bill's `r_` record id, counted as `bill`), `now_current` and
     `no_longer_current` (a condition, allergy or medication; the latter
     with `why`, the words of medrec's dry-run counts: `status_<word>` (the
     source's status, lower case, when it is letters and hyphens alone; else

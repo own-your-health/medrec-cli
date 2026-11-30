@@ -3854,9 +3854,9 @@ fn changes_cmd(cli: &Cli, store: &ConfigStore, a: &ChangesArgs) -> Result<(), Cl
                 (false, false) => "a dry run: --write adds it",
             };
             println!(
-                "{}: a backfilled upgrade from {}; {said}",
+                "{}: {}; {said}",
                 medrec::printable(v["person_name"].as_str().unwrap_or("")),
-                medrec::printable(v["entry"]["by"]["from"].as_str().unwrap_or("")),
+                medrec::printable(&history_line(&v["entry"])),
             );
         });
         return Ok(());
