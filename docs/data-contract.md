@@ -3261,8 +3261,8 @@ records and the pharmacy claims a fill is joined from ("Standing",
   prescription's `open` in an answer about the whole household. A medicine
   with `private: true` (one of its `records` is private, or something of it
   is private and none of its medication records is open) is private whole,
-  and left out of such an answer. A reader of medrec 0.9.18's contract must do this; the views'
-  `reader` is 0.9.18.
+  and left out of such an answer. A reader of medrec 0.9.18's contract or later must do this; the views'
+  `reader` is 0.9.18 or later.
 - **Upgrading.** The fields a fill and a request give (`product`,
   `refill`, `refills_allowed`, `valid`, `identifiers`, `prescription_ref`,
   `prescription`, `paid`, `plan_paid`, `plan`) are read when a resource is
@@ -3351,8 +3351,8 @@ and these views give its 18 newest months.
   leaves `open` too. An id that left while private stays out of `open`:
   `private.json` no longer judges it, and medrec keeps what it was. An answer about the whole household takes from an
   entry only `by` and `open`, never its `records`, `documents`, `derived`
-  or `counts`, and leaves out an entry whose `open` counts nothing. A reader of medrec 0.9.19's contract must do this; the views'
-  `reader` is 0.9.19.
+  or `counts`, and leaves out an entry whose `open` counts nothing. A reader of medrec 0.9.19's contract or later must do this; the views'
+  `reader` is 0.9.19 or later.
 - **In the folder.** `<Person>/changes/YYYY-MM.json` holds a month of
   entries in the same shape, with `kinds` (each id's kind) and `base` (the
   `write` id of the state it was told against, absent when that state had
