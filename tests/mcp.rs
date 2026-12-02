@@ -6036,3 +6036,241 @@ fn the_changes_kind_lists_each_update_and_holds_back_what_is_private() {
         "{section}"
     );
 }
+
+/// Whether a page carries the private line.
+fn says_private_per_person(v: &Value) -> bool {
+    let mut warnings = v["warnings"].as_array().into_iter().flatten();
+    warnings.any(|w| w["code"] == "private-per-person")
+}
+
+/// The items of an answer that are a person's, as that person's own answer
+/// shows them.
+fn items_of(v: &Value, name: &str) -> Vec<Value> {
+    let items = v["items"].as_array().into_iter().flatten();
+    items.filter(|i| i["person"] == name).cloned().collect()
+}
+
+/// Where everyone who reads sees everything (0.9.21), an answer about the
+/// whole household has each person's items as their own answer does:
+/// private ones tagged, no part left out, no private line. One viewer who
+/// keeps the private rules, or a viewer who does, keeps them for all.
+#[test]
+fn where_everyone_sees_everything_the_household_answer_holds_nothing_back() {
+    let (e, _) = parts_household("sees");
+    // Before: the private rules.
+    let before = every_answer(&e.tools(), None);
+    assert!(before.iter().any(|(_, v)| says_private_per_person(v)));
+
+    // A dry run writes nothing, and says what would change in counts.
+    let household = || std::fs::read(e.records().join("household.json")).unwrap();
+    let was = household();
+    let v = e.ok(&[
+        "people",
+        "sees",
+        "Alex",
+        "everything",
+        "--add-account",
+        "alex@example.com",
+    ]);
+    assert_eq!(v["schema"], "people-sees/v1");
+    assert_eq!(
+        (v["sees_before"].as_str(), v["sees"].as_str()),
+        (Some("private-rules"), Some("everything"))
+    );
+    assert_eq!(
+        (
+            v["account_count_before"].as_u64(),
+            v["account_count"].as_u64()
+        ),
+        (Some(0), Some(1))
+    );
+    assert_eq!(
+        (v["changed"].as_bool(), v["written"].as_bool()),
+        (Some(true), Some(false))
+    );
+    assert!(
+        !v.to_string().contains("example.com"),
+        "no address in the output: {v}"
+    );
+    assert_eq!(household(), was);
+    for (person, account) in [("Alex", "alex@example.com"), ("Robin", "robin@example.com")] {
+        let v = e.ok(&[
+            "people",
+            "sees",
+            person,
+            "everything",
+            "--add-account",
+            account,
+            "--write",
+        ]);
+        assert_eq!(v["written"], true, "{v}");
+    }
+    assert_eq!(
+        e.ok(&["people", "sees", "Alex", "everything", "--write"])["changed"],
+        false
+    );
+    // No command prints an address back: a person's JSON counts them.
+    let show = e.ok(&["people", "show", "Alex"]);
+    assert_eq!(show["account_count"], 1, "{show}");
+    assert!(show.get("accounts").is_none(), "{show}");
+    let robin = e.ok(&["people", "show", "Robin"]);
+    assert_eq!(robin["account_count"], 1, "{robin}");
+    for args in [
+        &["people", "list"][..],
+        &["people", "show", "Alex"],
+        &["people", "edit", "Alex"],
+    ] {
+        let v = e.ok(args);
+        assert!(!v.to_string().contains("example.com"), "{args:?}: {v}");
+        let text = e.run(args);
+        assert!(
+            !String::from_utf8_lossy(&text.stdout).contains("example.com"),
+            "{args:?}"
+        );
+    }
+    // One account signs in as one person.
+    let taken = e.run(&[
+        "people",
+        "sees",
+        "Robin",
+        "--add-account",
+        "ALEX@example.com",
+        "--write",
+    ]);
+    assert_eq!(taken.status.code(), Some(2));
+    let bad = e.run(&["people", "sees", "Robin", "--add-account", "not-an-address"]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert_eq!(e.run(&["people", "sees", "Robin"]).status.code(), Some(2));
+
+    // views.json carries the viewers, with their accounts.
+    e.ok(&["views", "write"]);
+    let index: Value =
+        serde_json::from_slice(&std::fs::read(e.records().join("views/views.json")).unwrap())
+            .unwrap();
+    let alex = h_id(&e, "Alex Testperson");
+    assert_eq!(index["reader"], "0.9.21");
+    assert_eq!(
+        index["viewers"][&alex],
+        json!({"sees": "everything", "accounts": [{"provider": "google", "email": "alex@example.com"}]})
+    );
+    assert_eq!(index["viewers"].as_object().unwrap().len(), 2);
+
+    let t = e.tools();
+    let shared = every_answer(&t, None);
+    let own = every_answer(&t, Some("Alex"));
+    let mut compared = 0;
+    for (name, v) in &shared {
+        assert!(!says_private_per_person(v), "{name}: {v}");
+        let all = items_of(v, "Alex Testperson");
+        if v["next_cursor"].is_null() && !all.is_empty() {
+            assert_eq!(all, items_of(&own[name], "Alex Testperson"), "{name}");
+            compared += 1;
+        }
+        for i in &all {
+            assert!(i.get("not_shown").is_none(), "{name}: {i}");
+        }
+    }
+    assert!(compared >= 10, "{compared} answers compared");
+    let tagged = |m: &BTreeMap<String, Value>| {
+        m.values()
+            .flat_map(|v| v["items"].as_array().cloned().unwrap_or_default())
+            .filter(|i| i.get("private").is_some())
+            .count()
+    };
+    assert!(
+        tagged(&shared) > tagged(&before),
+        "private items are in, tagged"
+    );
+    // The whole text of a paper, asked for without a person.
+    for (id, _) in PARTS.iter().filter(|(id, _)| id.starts_with("d_")) {
+        let whole = call(&t, DOCUMENT, json!({"id": id, "person": "Alex"}));
+        let open = call(&t, DOCUMENT, json!({"id": id}));
+        assert_eq!(open.text(), whole.text(), "{id}");
+    }
+
+    // A viewer who keeps the private rules: answers for them keep them, and
+    // so does every answer about the household.
+    e.ok(&["people", "sees", "Robin", "private-rules", "--write"]);
+    let robin = e.tools().with_viewer(Some("Robin".into()));
+    let alex_as = e.tools().with_viewer(Some("Alex".into()));
+    for (who, t) in [("household", e.tools()), ("Robin", robin)] {
+        let v = every_answer(&t, None);
+        assert_eq!(
+            v.keys().filter(|k| says_private_per_person(&v[*k])).count(),
+            before
+                .keys()
+                .filter(|k| says_private_per_person(&before[*k]))
+                .count(),
+            "{who}"
+        );
+        assert_eq!(tagged(&v), tagged(&before), "{who}");
+    }
+    assert_eq!(tagged(&every_answer(&alex_as, None)), tagged(&shared));
+    // A viewer medrec does not know is an error, never the private rules
+    // in silence.
+    let nobody = e.tools().with_viewer(Some("Nobody Known".into()));
+    let r = call(&nobody, RECORDS, json!({"kind": "conditions"}));
+    assert!(r.is_error(), "{}", r.text());
+    assert!(r.text().contains("Nobody Known"), "{}", r.text());
+}
+
+/// Where everyone sees everything, an event shows another person's private
+/// paper and linked event, and the place of a private stay, in every answer.
+#[test]
+fn where_everyone_sees_everything_an_event_shows_each_persons_members() {
+    let e = Env::new("linked-sees");
+    linked_household(&e);
+    let t = e.tools();
+    let holding = |list: &[Value], id: &str| -> Value {
+        let mut all = list.iter();
+        let of = all.find(|e| e["fields"]["members"].to_string().contains(id));
+        of.unwrap().clone()
+    };
+    let (paper, visit) = ("d_misfiledaaaaaaaaaaaa", "r_shoulderaaaaaaaaaaaa");
+    let before = events_in(&t, Some("Alex"));
+    let stay = before
+        .iter()
+        .find(|e| !e["fields"]["links"].is_null())
+        .unwrap()
+        .clone();
+    let links = stay["fields"]["links"].as_array().unwrap().len();
+    let born = stay["fields"]["links"][0]["event"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    e.ok(&["private", "mark", paper]);
+    e.ok(&["private", "mark", &born]);
+    for p in ["Alex", "Robin"] {
+        e.ok(&["people", "sees", p, "everything", "--write"]);
+    }
+    for person in [None, Some("Alex"), Some("Robin")] {
+        let list = events_in(&t, person);
+        if person != Some("Robin") {
+            let shoulder = holding(&list, visit);
+            assert!(
+                shoulder.to_string().contains(paper),
+                "{person:?}: {shoulder}"
+            );
+            let stay = list.iter().find(|x| x["id"] == stay["id"]).unwrap();
+            assert!(stay.to_string().contains(&born), "{person:?}: {stay}");
+            assert_eq!(stay["fields"]["links"].as_array().unwrap().len(), links);
+        }
+    }
+    // A private stay keeps its place in the event that links to it.
+    let (hospital, intake) = ("Example Harbor Hospital", "r_intakeoneaaaaaaaaaaa");
+    let rest = {
+        let holds = |x: &&Value| x["fields"]["members"].to_string().contains("r_restroom");
+        before.iter().find(holds).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    e.ok(&["private", "mark", &rest]);
+    for person in [None, Some("Robin")] {
+        let events = events_in(&t, person);
+        let holds = |x: &&Value| x["fields"]["members"].to_string().contains(intake);
+        let event = events.iter().find(holds).unwrap();
+        assert!(event.to_string().contains(hospital), "{person:?}: {event}");
+    }
+    let _ = std::fs::remove_dir_all(&e.root);
+}

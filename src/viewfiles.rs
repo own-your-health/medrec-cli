@@ -61,8 +61,9 @@ const BUILD: &str = env!("BUILD_COMMIT");
 /// and `private.json` (`cards`, `unjudged_cards`), which a reader holds back
 /// from the household, and `changes.json` months with `open` and no
 /// `counts`, whose `at` is absent when nothing in them is open: a shared
-/// screen skips such a month.
-pub const READER: &str = "0.9.20";
+/// screen skips such a month; 0.9.21 `viewers`, which says what each person
+/// who reads sees of the others' private items.
+pub const READER: &str = "0.9.21";
 
 /// The views every person has. A person whose `views.json` entry lacks
 /// one was written by an earlier build of the same version, before that
@@ -127,7 +128,37 @@ pub struct ViewsIndex {
     /// with the folder's first label (0.9.7 and later).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_salt: Option<String>,
+    /// What each viewer sees of the others' private items, and the accounts
+    /// that sign in as them (0.9.21 and later; absent when there are none).
+    /// A reader maps a signed-in account to its viewer here; an account
+    /// that matches nobody gets the private rules.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub viewers: BTreeMap<String, Viewer>,
     pub people: BTreeMap<String, PersonViews>,
+}
+
+/// One viewer in `views/views.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Viewer {
+    /// `everything` or `private-rules`.
+    pub sees: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<crate::model::Account>,
+}
+
+/// The viewers of a household, as `views.json` carries them.
+pub fn viewers(h: &Household) -> BTreeMap<String, Viewer> {
+    h.people
+        .iter()
+        .filter(|p| p.is_viewer())
+        .map(|p| {
+            let v = Viewer {
+                sees: p.sees().as_str().into(),
+                accounts: p.accounts.clone(),
+            };
+            (p.id.clone(), v)
+        })
+        .collect()
 }
 
 /// One person's entry in `views/views.json`.
@@ -512,6 +543,7 @@ fn make(
         reader: READER.into(),
         household: household.clone(),
         label_salt: salt.get().cloned(),
+        viewers: viewers(&h),
         people,
     };
 

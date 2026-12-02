@@ -59,6 +59,17 @@ impl Household {
         self.people.iter_mut().find(|p| p.id == id)
     }
 
+    /// Whether an answer that cannot say who asks shows everything: every
+    /// adult is a viewer, and every viewer sees everything. An adult who was
+    /// never set keeps their private items to themselves, whatever the
+    /// others are set to; a child is in their guardians' answers. A
+    /// household with no viewers keeps the private rules.
+    pub fn all_see_everything(&self) -> bool {
+        let mut viewers = self.people.iter().filter(|p| p.is_viewer()).peekable();
+        let adults_set = self.people.iter().all(|p| !p.adult || p.is_viewer());
+        adults_set && viewers.peek().is_some() && viewers.all(|p| p.sees() == Sees::Everything)
+    }
+
     pub fn name_of(&self, id: &str) -> String {
         match self.person(id) {
             Some(p) => p.name.clone(),
@@ -89,7 +100,63 @@ pub struct Person {
     pub identifiers: Vec<Identifier>,
     #[serde(default, skip_serializing_if = "Links::is_empty")]
     pub links: Links,
+    /// What this person sees of the others' private items, when they read
+    /// the household's records (0.9.21 and later). Absent is
+    /// [`Sees::PrivateRules`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sees: Option<Sees>,
+    /// The accounts that sign in to readers as this person (0.9.21 and
+    /// later). Kept in the records folder only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<Account>,
     pub created_at: String,
+}
+
+/// What a reader shows a person of the household's private items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sees {
+    /// Every item, each private one with its tag: nothing left out or
+    /// counted apart.
+    Everything,
+    /// The private rules: another person's private items show only in
+    /// that person's own answers.
+    PrivateRules,
+}
+
+impl Sees {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Sees::Everything => "everything",
+            Sees::PrivateRules => "private-rules",
+        }
+    }
+}
+
+/// An account that signs in to a reader as a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    /// `google`.
+    pub provider: String,
+    pub email: String,
+}
+
+impl Account {
+    pub fn is(&self, provider: &str, email: &str) -> bool {
+        self.provider.eq_ignore_ascii_case(provider) && self.email.eq_ignore_ascii_case(email)
+    }
+}
+
+impl Person {
+    /// What this person sees, as a viewer: absent is the private rules.
+    pub fn sees(&self) -> Sees {
+        self.sees.unwrap_or(Sees::PrivateRules)
+    }
+
+    /// Whether the person is a viewer: has a `sees` or an account.
+    pub fn is_viewer(&self) -> bool {
+        self.sees.is_some() || !self.accounts.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -790,4 +857,71 @@ pub fn now_rfc3339() -> String {
 
 pub fn today() -> String {
     pk_cli_core::dates::fmt_iso(pk_cli_core::dates::today_local())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn household(people: serde_json::Value) -> Household {
+        serde_json::from_value(json!({
+            "schema": "medrec-household/v1", "format": 1, "folder_id": "f_test", "rev": 1,
+            "created_at": "2026-01-01T00:00:00Z", "people": people,
+            "organizations": [], "sources": []}))
+        .unwrap()
+    }
+
+    fn person(id: &str, more: serde_json::Value) -> serde_json::Value {
+        let mut p =
+            json!({"id": id, "name": id, "folder": id, "created_at": "2026-01-01T00:00:00Z"});
+        p.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        p
+    }
+
+    /// No viewer keeps the private rules; every viewer must see everything;
+    /// a person who is no viewer (a child) changes nothing.
+    #[test]
+    fn the_household_sees_everything_only_when_every_viewer_does() {
+        let none = household(json!([person("p_a", json!({})), person("p_b", json!({}))]));
+        assert!(!none.all_see_everything());
+        let both = household(json!([
+            person("p_a", json!({"sees": "everything"})),
+            person("p_b", json!({"sees": "everything"})),
+            person("p_c", json!({})),
+        ]));
+        assert!(both.all_see_everything());
+        let one = household(json!([
+            person("p_a", json!({"sees": "everything"})),
+            person(
+                "p_b",
+                json!({"accounts": [{"provider": "google", "email": "b@example.com"}]})
+            ),
+        ]));
+        assert!(
+            !one.all_see_everything(),
+            "an account alone is the private rules"
+        );
+        let unset_adult = household(json!([
+            person("p_a", json!({"sees": "everything", "adult": true})),
+            person("p_b", json!({"adult": true})),
+        ]));
+        assert!(
+            !unset_adult.all_see_everything(),
+            "an adult never set keeps theirs"
+        );
+        let p: Person = serde_json::from_value(person("p_a", json!({}))).unwrap();
+        let text = serde_json::to_string(&p).unwrap();
+        assert!(
+            !text.contains("sees") && !text.contains("accounts"),
+            "{text}"
+        );
+        let a = Account {
+            provider: "google".into(),
+            email: "B@example.com".into(),
+        };
+        assert!(a.is("Google", "b@example.com"));
+    }
 }

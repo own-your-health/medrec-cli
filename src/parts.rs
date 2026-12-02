@@ -279,9 +279,10 @@ impl Parts {
         self.by_id.get(id)?["says"].as_str()
     }
 
-    /// None are left out of an answer that names a person.
-    pub fn named(&mut self, person: Option<&str>) {
-        if person.is_some() {
+    /// None are left out of an answer that names a person, or of one for
+    /// someone who sees everything (`open`).
+    pub fn named(&mut self, open: bool) {
+        if open {
             self.by_id.clear();
         }
     }

@@ -887,6 +887,8 @@ mod tests {
             aliases: vec![],
             identifiers: vec![],
             links: Default::default(),
+            sees: None,
+            accounts: Vec::new(),
             created_at: String::new(),
         };
         assert_eq!(document_dir(&p, "eob", "2026-01-02"), "Robin/Claims/2026");

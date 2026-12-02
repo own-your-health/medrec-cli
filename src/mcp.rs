@@ -71,6 +71,9 @@ pub struct MedrecTools {
     keychain_read: std::sync::atomic::AtomicBool,
     /// Where the code tables are: this machine's, or a test's.
     tables: Option<std::path::PathBuf>,
+    /// The person the answers are for (`mcp --viewer`), else the household
+    /// as a whole.
+    viewer: Option<String>,
 }
 
 impl MedrecTools {
@@ -82,6 +85,34 @@ impl MedrecTools {
             cfg: Some(cfg),
             keychain_read: Default::default(),
             tables: crate::tables::dir(),
+            viewer: None,
+        }
+    }
+
+    /// Answers as one person (a name, alias or id), who sees what their
+    /// `sees` says.
+    pub fn with_viewer(mut self, viewer: Option<String>) -> Self {
+        self.viewer = viewer;
+        self
+    }
+
+    /// Whether these answers show everything: each private item with its
+    /// tag, nothing left out or counted apart. For a viewer, when they see
+    /// everything (one medrec cannot find is an error); otherwise when
+    /// [`Household::all_see_everything`].
+    fn sees_all(&self, h: &Household) -> Result<bool, ToolError> {
+        match &self.viewer {
+            Some(v) => match crate::people::resolve(h, v) {
+                Ok(p) => Ok(p.sees() == crate::model::Sees::Everything),
+                Err(_) => Err(ToolError::usage(format!(
+                    "the server's viewer `{v}` is no one in this household"
+                ))
+                .with_fix(
+                    "Ask the user to correct medrec mcp's --viewer (or MEDREC_MCP_VIEWER) and \
+                     restart the server",
+                )),
+            },
+            None => Ok(h.all_see_everything()),
         }
     }
 
@@ -104,6 +135,7 @@ impl MedrecTools {
             cfg: None,
             keychain_read: Default::default(),
             tables: None,
+            viewer: None,
         }
     }
 
@@ -592,11 +624,13 @@ impl Toolset for MedrecTools {
                  words. For what happened or what it cost, use medrec_records kind events: one \
                  item per visit, ER trip, stay, test or fill, with the household's share. Items \
                  about mental health, reproductive or sexual health or substance use carry \
-                 private, with its area: an answer about the whole household leaves them out \
-                 (medrec_records and medrec_search always warn private-per-person, whether or \
-                 not any were, never how many), and leaves such lines out of a claim, an event \
-                 or a paper's text, which not_shown or hint says; they are in answers about that \
-                 person, or that name the item. Keep them out of anything shared. Give the date and \
+                 private, with its area. Where the household's readers see everything, every \
+                 answer has them, tagged. Otherwise an answer about the whole household leaves \
+                 them out (medrec_records and medrec_search then always warn \
+                 private-per-person, whether or not any were, never how many), and leaves such \
+                 lines out of a claim, an event or a paper's text, which not_shown or hint says; \
+                 they are in answers about that person, or that name the item. Keep them out of \
+                 anything shared outside the household. Give the date and \
                  source of each fact you use, and say when the records \
                  do not answer the question. Each result carries its lab's own reference range \
                  and flag, and labs may report one test in different units. provider_labels say \
@@ -806,11 +840,20 @@ impl PrivateItems {
     /// events it tells of, and a place it has of one that is private or holds
     /// something private. The ids of the other people whose are left out
     /// because what is private of theirs does not read.
-    fn members(&self, others: &PrivateItems, e: &mut Value, whole: bool) -> BTreeSet<String> {
+    ///
+    /// For someone who sees everything (`all`), nothing is left out: every
+    /// member, place and link shows, each private one with its tag.
+    fn members(
+        &self,
+        others: &PrivateItems,
+        e: &mut Value,
+        whole: bool,
+        all: bool,
+    ) -> BTreeSet<String> {
         let named = e["id"]
             .as_str()
             .is_some_and(|id| self.areas.contains_key(id));
-        let own = |id: &str| !whole || named || !self.held_back(id);
+        let own = |id: &str| all || !whole || named || !self.held_back(id);
         let of = |p: &str| {
             let mut all = [self, others].into_iter();
             all.find(|of| of.people.contains(p))
@@ -827,13 +870,16 @@ impl PrivateItems {
             let Some(of) = of(p) else {
                 return false;
             };
+            if all {
+                return true;
+            }
             let shown = !of.held_back(id);
             if !shown && of.unreadable.iter().any(|(of, ..)| of == p) {
                 unknown.insert(p.to_string());
             }
             shown
         };
-        if e["place_from"] == "linked" {
+        if e["place_from"] == "linked" && !all {
             let links = e["links"].as_array().into_iter().flatten();
             let mut stays = links.filter(|l| l["relation"] == "born_during").peekable();
             let known = stays.peek().is_some();
@@ -1215,13 +1261,14 @@ impl MedrecTools {
         if let Some(q) = person {
             people::resolve(&h, q).map_err(person_error)?;
         }
+        // Household-wide, unless everyone sees everything, a private hit is
+        // left out unless the query names it.
+        let shared = person.is_none() && !self.sees_all(&h)?;
         let mut items = PrivateItems::of(&f, &h, &people::selected(&h, person)?)?;
-        items.parts.named(person);
-        // Household-wide, a private hit is left out unless the query names it.
+        items.parts.named(!shared);
         let leave_out = |x: &views::Hit| {
-            let private = person.is_none()
-                && items.held_back(&x.id)
-                && !crate::private::names(&x.title, &a.query);
+            let private =
+                shared && items.held_back(&x.id) && !crate::private::names(&x.title, &a.query);
             match private {
                 true => Some(views::Why::Private),
                 false => items.errors.contains(&x.id).then_some(views::Why::Error),
@@ -1252,7 +1299,7 @@ impl MedrecTools {
             })
             .collect();
         let mut out = page.page(items, "person, since/until, or more words")?;
-        private.warn(&mut out, page.offset(), &left_out, person.is_none());
+        private.warn(&mut out, page.offset(), &left_out, shared);
         ToolOutput::new(&out)
     }
 
@@ -1327,10 +1374,12 @@ impl MedrecTools {
         // about the whole household.
         let mut unread_history: Vec<String> = Vec::new();
         let mut items: Vec<Item> = Vec::new();
+        // An answer about the whole household keeps the private rules unless
+        // everyone who reads sees everything.
+        let shared = person.is_none() && !self.sees_all(&h)?;
         let mut private = PrivateItems::of(&f, &h, &selected)?;
-        private.parts.named(person);
-        let open =
-            |title: &str| person.is_some() || name.is_some_and(|n| crate::private::names(title, n));
+        private.parts.named(!shared);
+        let open = |title: &str| !shared || name.is_some_and(|n| crate::private::names(title, n));
         let mut notes: Vec<String> = Vec::new();
         let mut unborn: Vec<String> = Vec::new();
         // CDC's tables, read once for every person of the answer.
@@ -1414,12 +1463,10 @@ impl MedrecTools {
                     // A private one counts on a line of an answer about the
                     // whole household only where the answer lists it.
                     let listed = |x: &Record| asked(x) && open(&clip(&x.display, CLIP));
-                    let shows =
-                        |x: &Record| person.is_some() || !private.held_back(&x.id) || listed(x);
+                    let shows = |x: &Record| !shared || !private.held_back(&x.id) || listed(x);
                     let list = st.list(&idx, kind, active, &today, &asked, &shows);
-                    let medicines = (kind == "medication").then(|| {
-                        medicine_fields(&p.id, &idx, &private, person.is_none(), detailed)
-                    });
+                    let medicines = (kind == "medication")
+                        .then(|| medicine_fields(&p.id, &idx, &private, shared, detailed));
                     let first = items.len();
                     items.extend(list.rows.into_iter().map(|row| {
                         let mut one = item(row.record);
@@ -1533,8 +1580,8 @@ impl MedrecTools {
                         if before || after || !named(&title) {
                             continue;
                         }
-                        let (fields, counts) = match person {
-                            Some(_) => {
+                        let (fields, counts) = match shared {
+                            false => {
                                 let v = e.given();
                                 let mut m = v.as_object().cloned().unwrap_or_default();
                                 for k in ["id", "at"] {
@@ -1542,7 +1589,7 @@ impl MedrecTools {
                                 }
                                 (m, e.counts.clone())
                             }
-                            None => {
+                            true => {
                                 let o = crate::history::open(e, &closed);
                                 let c: crate::history::Counts =
                                     serde_json::from_value(o["counts"].clone()).unwrap_or_default();
@@ -1693,7 +1740,7 @@ impl MedrecTools {
                             detail.push_str(&format!(", amount due {how}"));
                         }
                         if let Some(event) = conflicts.get(&d.id) {
-                            let hide = person.is_none() && private.held_back(event);
+                            let hide = shared && private.held_back(event);
                             detail.push_str(&conflict_detail(event, hide));
                         }
                         if past_due {
@@ -1794,7 +1841,7 @@ impl MedrecTools {
                             "fits more than one visit or claim, so it pays none".to_string()
                         } else if let Some(a) = applied {
                             let event = a["event"].as_str().unwrap_or("");
-                            let shown = person.is_some() || !private.held_back(event);
+                            let shown = !shared || !private.held_back(event);
                             let at = if shown {
                                 format!(" ({event})")
                             } else {
@@ -1836,18 +1883,18 @@ impl MedrecTools {
             a.group.cmp(&b.group).then_with(date)
         });
         let (mut items, left_out) = private.keep(items, |i| {
-            open(&i.title) && (person.is_some() || !i.id.starts_with("c_"))
+            open(&i.title) && (!shared || !i.id.starts_with("c_"))
         });
         // A document's row shows none of its text.
         for i in items.iter_mut().filter(|i| i.kind != "document") {
             i.not_shown = private.parts.says(&i.id).map(str::to_string);
         }
-        if person.is_none() {
+        if shared {
             for fields in items.iter_mut().filter_map(|i| i.fields.as_mut()) {
                 fields.retain(|_, v| private.without_held(v));
             }
         }
-        private.label(&f, &h, &selected, &page, &mut items, person.is_none());
+        private.label(&f, &h, &selected, &page, &mut items, shared);
         // Only what the kind takes: `active` is refused for messages.
         let narrow = match a.kind {
             Kind::Schedule => "name",
@@ -1875,7 +1922,7 @@ impl MedrecTools {
                         i.plain_name = i
                             .name_key
                             .as_deref()
-                            .and_then(|k| names.name(k, person.is_none(), i.private.is_some()))
+                            .and_then(|k| names.name(k, shared, i.private.is_some()))
                             .map(str::to_string);
                     }
                 }
@@ -1900,7 +1947,7 @@ impl MedrecTools {
                 out.warn("about-another", line);
             }
         }
-        private.warn(&mut out, page.offset(), &left_out, person.is_none());
+        private.warn(&mut out, page.offset(), &left_out, shared);
         ToolOutput::new(&out)
     }
 
@@ -1928,8 +1975,10 @@ impl MedrecTools {
         let (f, h) = self.open()?;
         let selected = people::selected(&h, person).map_err(person_error)?;
         let fold = name.map(classify::fold);
+        let all = self.sees_all(&h)?;
+        let shared = person.is_none() && !all;
         let mut private = PrivateItems::of(&f, &h, &selected)?;
-        private.parts.named(person);
+        private.parts.named(!shared);
         let mut events = crate::events::list(&f, &h, person, r)?;
         for e in &mut events {
             private.parts.event(e);
@@ -1940,7 +1989,7 @@ impl MedrecTools {
             // is private itself has all of its own.
             let whole = e["id"].as_str();
             let whole = whole.is_some_and(|id| private.areas.contains_key(id));
-            if person.is_none() && !whole {
+            if shared && !whole {
                 let shown = |x: &Value| x.as_str().is_some_and(|x| !private.held_back(x));
                 if let Some(ids) = e["in_error"].as_array_mut() {
                     ids.retain(shown);
@@ -1968,7 +2017,7 @@ impl MedrecTools {
         };
         let mut unknown: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for e in &mut events {
-            let of = private.members(&others, e, person.is_none());
+            let of = private.members(&others, e, shared, all);
             if let (false, Some(id)) = (of.is_empty(), e["id"].as_str()) {
                 unknown.insert(id.to_string(), of);
             }
@@ -2000,7 +2049,7 @@ impl MedrecTools {
             );
         }
         let (mut items, left_out) = private.keep(items, |i| {
-            person.is_some()
+            !shared
                 || id.is_some()
                 || name.is_some_and(|n| {
                     [
@@ -2016,10 +2065,10 @@ impl MedrecTools {
         for i in &mut items {
             i.not_shown = private.parts.says(&i.id).map(str::to_string);
         }
-        private.label(&f, &h, &selected, &page, &mut items, person.is_none());
+        private.label(&f, &h, &selected, &page, &mut items, shared);
         let mut out = page.page(items, "person, since/until or name")?;
         warn_labels(&mut out);
-        private.warn(&mut out, page.offset(), &left_out, person.is_none());
+        private.warn(&mut out, page.offset(), &left_out, shared);
         // A row without detail shows no member of it.
         if person.is_some() && detailed {
             let of = |i: &Item| unknown.get(&i.id).into_iter().flatten();
@@ -2042,7 +2091,9 @@ impl MedrecTools {
             ToolError::from(e).with_fix("Find the id with medrec_search or medrec_records")
         })?;
         let mut private = PrivateItems::of(&f, &h, &[&p])?;
-        let whole = given(&a.person).is_none();
+        // Unless everyone who reads sees everything, an answer that names
+        // no person leaves out what the private rules do.
+        let whole = given(&a.person).is_none() && !self.sees_all(&h)?;
         if let Some(q) = given(&a.person) {
             if people::resolve(&h, q).map_err(person_error)?.id != p.id {
                 return Err(ToolError::usage(format!(
@@ -2050,6 +2101,8 @@ impl MedrecTools {
                     p.name
                 )));
             }
+        }
+        if !whole {
             private.parts = Parts::default();
         }
         let text = f.text(&p)?.texts.remove(&d.id).unwrap_or_default();
@@ -2593,7 +2646,7 @@ mod tests {
                 {"field": "date", "rule": "T2", "values": [
                     {"from": "portal", "value": "2024-06-10"}, {"from": "claims", "value": "2024-06-11"}]}]});
         let whole = e.clone();
-        p.members(&PrivateItems::default(), &mut e, true);
+        p.members(&PrivateItems::default(), &mut e, true, false);
         assert_eq!(
             e["members"],
             serde_json::json!([{"record": "r_aaaaaaaaaaaaaaaaaaaa"}])
@@ -2603,7 +2656,7 @@ mod tests {
         assert_eq!(e["differences"][0]["field"], "date");
         // About the person, all of it stays.
         let mut about = whole.clone();
-        p.members(&PrivateItems::default(), &mut about, false);
+        p.members(&PrivateItems::default(), &mut about, false, false);
         assert_eq!(about["members"], whole["members"]);
         assert_eq!(about["differences"], whole["differences"]);
     }

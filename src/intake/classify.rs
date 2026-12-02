@@ -1077,6 +1077,8 @@ mod tests {
             aliases: vec![],
             identifiers: vec![],
             links: Links::default(),
+            sees: None,
+            accounts: Vec::new(),
             created_at: "2026-01-01T00:00:00Z".into(),
         }
     }

@@ -32,7 +32,7 @@ use serde::Serialize;
 
 use crate::folder::{self, Folder};
 use crate::ids;
-use crate::model::{now_rfc3339, today, Identifier, Links, PersonIndex, Source};
+use crate::model::{now_rfc3339, today, Account, Identifier, Links, PersonIndex, Sees, Source};
 
 /// An adult on `today` when born at least 18 years before it.
 pub fn is_adult(birth_date: &str, today: &str) -> bool {
@@ -136,6 +136,8 @@ pub fn add(folder: &Folder, np: NewPerson) -> Result<Person, CliError> {
             huishouden_health_person: np.huishouden_health_person,
             baby_profile: np.baby_profile,
         },
+        sees: None,
+        accounts: Vec::new(),
         created_at: now_rfc3339(),
     };
     h.people.push(person.clone());
@@ -237,6 +239,107 @@ pub fn edit(folder: &Folder, query: &str, e: Edit) -> Result<Person, CliError> {
     let out = p.clone();
     folder.save_household(&mut h)?;
     Ok(out)
+}
+
+/// A change to what a person sees and which accounts sign in as them.
+#[derive(Debug, Default)]
+pub struct SeesChange {
+    pub sees: Option<Sees>,
+    pub add_accounts: Vec<Account>,
+    pub remove_accounts: Vec<Account>,
+}
+
+/// What [`set_sees`] did or would do. It carries no address: how many
+/// accounts, before and after.
+#[derive(Debug, Serialize)]
+pub struct SeesOut {
+    pub person: String,
+    pub sees_before: &'static str,
+    pub sees: &'static str,
+    pub account_count_before: usize,
+    pub account_count: usize,
+    /// Whether every answer about the household now shows everything.
+    pub household_sees_everything: bool,
+    pub changed: bool,
+    pub written: bool,
+}
+
+/// Sets what a person sees of the household's private items, and the
+/// accounts that sign in as them. Writes only with `write`, and only when
+/// something changes.
+pub fn set_sees(
+    folder: &Folder,
+    query: &str,
+    change: SeesChange,
+    write: bool,
+) -> Result<SeesOut, CliError> {
+    let mut h = folder.household()?;
+    let id = resolve(&h, query)?.id.clone();
+    for a in change.add_accounts.iter().chain(&change.remove_accounts) {
+        check_account(a)?;
+    }
+    let p = h.person_mut(&id).expect("resolved");
+    let (sees_before, accounts_before) = (p.sees(), p.accounts.len());
+    let before = (p.sees, p.accounts.clone());
+    if let Some(sees) = change.sees {
+        p.sees = Some(sees);
+    }
+    p.accounts.retain(|a| {
+        !change
+            .remove_accounts
+            .iter()
+            .any(|r| a.is(&r.provider, &r.email))
+    });
+    for a in change.add_accounts {
+        // An account signs in as one person only.
+        let elsewhere = h
+            .people
+            .iter()
+            .filter(|o| o.id != id)
+            .any(|o| o.accounts.iter().any(|x| x.is(&a.provider, &a.email)));
+        if elsewhere {
+            return Err(CliError::Usage(
+                "that account already signs in as another person; remove it there first".into(),
+            ));
+        }
+        let p = h.person_mut(&id).expect("resolved");
+        if !p.accounts.iter().any(|x| x.is(&a.provider, &a.email)) {
+            p.accounts.push(a);
+        }
+    }
+    let p = h.person(&id).expect("resolved");
+    let changed = before != (p.sees, p.accounts.clone());
+    let out = SeesOut {
+        person: p.id.clone(),
+        sees_before: sees_before.as_str(),
+        sees: p.sees().as_str(),
+        account_count_before: accounts_before,
+        account_count: p.accounts.len(),
+        household_sees_everything: h.all_see_everything(),
+        changed,
+        written: write && changed,
+    };
+    if out.written {
+        folder.save_household(&mut h)?;
+    }
+    Ok(out)
+}
+
+fn check_account(a: &Account) -> Result<(), CliError> {
+    if a.provider != "google" {
+        return Err(CliError::Usage(format!(
+            "accounts are `google` only, not `{}`",
+            a.provider
+        )));
+    }
+    let e = a.email.trim();
+    let ok = e.len() == a.email.len()
+        && e.split_once('@')
+            .is_some_and(|(u, d)| !u.is_empty() && d.contains('.') && !d.contains('@'));
+    match ok {
+        true => Ok(()),
+        false => Err(CliError::Usage("an account is an email address".into())),
+    }
 }
 
 #[derive(Debug, Serialize)]
