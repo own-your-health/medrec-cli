@@ -776,7 +776,8 @@ medrec people sees Robin private-rules --write
 The accounts are the Google accounts that sign in to the app and the hosted
 connector as that person. They are kept in `household.json` in the records
 folder. No command prints them back: `people sees` prints how many, and a
-person's JSON (`people show`, `list`, `add`, `edit`) has `accounts` as a count. One account signs in as one person.
+person's JSON (`people show`, `list`, `add`, `edit`) has `account_count`, and no
+`accounts`. One account signs in as one person.
 `medrec mcp` answers for one person with `--viewer <person>` (or
 `MEDREC_MCP_VIEWER`); one medrec does not know is an error. Without it, it
 shows everything only when every adult is set and every member set sees

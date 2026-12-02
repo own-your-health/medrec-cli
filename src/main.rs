@@ -3201,16 +3201,18 @@ fn events_cmd(cli: &Cli, cmd: &EventsCmd, store: &ConfigStore) -> Result<(), Cli
     Ok(())
 }
 
-/// A person's JSON with the count of their accounts in place of the
-/// addresses, which no command prints (`people sees`): in each person of a
+/// A person's JSON with `account_count`, always, in place of `accounts`,
+/// whose addresses no command prints (`people sees`): in each person of a
 /// list, or in the one person.
 fn no_addresses(mut v: serde_json::Value) -> serde_json::Value {
     fn one(p: &mut serde_json::Value) {
         if let Some(o) = p.as_object_mut() {
-            if let Some(a) = o.remove("accounts") {
-                let n = a.as_array().map_or(0, Vec::len);
-                o.insert("accounts".into(), n.into());
-            }
+            let accounts = o.remove("accounts");
+            let n = accounts
+                .as_ref()
+                .and_then(|a| a.as_array())
+                .map_or(0, Vec::len);
+            o.insert("account_count".into(), n.into());
         }
     }
     match v.get_mut("items").and_then(serde_json::Value::as_array_mut) {

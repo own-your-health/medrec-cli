@@ -6108,7 +6108,10 @@ fn where_everyone_sees_everything_the_household_answer_holds_nothing_back() {
     );
     // No command prints an address back: a person's JSON counts them.
     let show = e.ok(&["people", "show", "Alex"]);
-    assert_eq!(show["accounts"], 1, "{show}");
+    assert_eq!(show["account_count"], 1, "{show}");
+    assert!(show.get("accounts").is_none(), "{show}");
+    let robin = e.ok(&["people", "show", "Robin"]);
+    assert_eq!(robin["account_count"], 1, "{robin}");
     for args in [
         &["people", "list"][..],
         &["people", "show", "Alex"],
