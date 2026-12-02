@@ -5902,6 +5902,16 @@ fn wearables_are_filed_apart_and_shown_only_in_their_own_view() {
         }
     }
     let idx = idx.unwrap();
+    // The sample's skip says why.
+    let run = idx["imports"].as_array().unwrap().last().unwrap();
+    let skip = run["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "gh-hr-sample0001")
+        .unwrap();
+    assert_eq!(skip["code"], "unsupported");
+    assert_eq!(skip["reason"], "intraday wearable data is not filed");
     let records = idx["records"].as_array().unwrap();
     let worn: Vec<&Value> = records.iter().filter(|r| r["kind"] == "wearable").collect();
     assert_eq!(worn.len(), 26);
@@ -5949,20 +5959,26 @@ fn wearables_are_filed_apart_and_shown_only_in_their_own_view() {
     assert_eq!(one["series"].as_array().unwrap().len(), 1);
     assert_eq!(one["series"][0]["points"].as_array().unwrap().len(), 1);
     assert!(one["sessions"].as_array().unwrap().is_empty());
-    // One person, and only daily values and sessions.
+    // One person; a type it does not have answers empty, and says so.
     assert_eq!(e.run(&["wearables"]).status.code(), Some(2));
-    assert_eq!(
-        e.run(&[
-            "wearables",
-            "--person",
-            "Robin",
-            "--type",
-            "heart-rate-intraday"
-        ])
-        .status
-        .code(),
-        Some(2)
+    let none = e.ok(&["wearables", "--person", "Robin", "--type", "daily-stress"]);
+    assert!(none["series"].as_array().unwrap().is_empty());
+    let out = e.run(&["wearables", "--person", "Robin", "--type", "daily-stress"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("No wearable data"),
+        "{text}"
     );
+    let backwards = [
+        "wearables",
+        "--person",
+        "Robin",
+        "--since",
+        "2026-03-02",
+        "--until",
+        "2026-03-01",
+    ];
+    assert_eq!(e.run(&backwards).status.code(), Some(2));
 
     // Nowhere else.
     let said = |args: &[&str]| e.ok(args).to_string();

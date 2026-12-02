@@ -761,8 +761,9 @@ struct WearablesArgs {
     /// The person (one: wearable data is never listed for the household).
     #[arg(long)]
     person: String,
-    /// Only this data type, as googlehealth names it.
-    #[arg(long = "type", value_parser = clap::builder::PossibleValuesParser::new(medrec::wearables::TYPES))]
+    /// Only this data type, as googlehealth names it (`steps`, `weight`,
+    /// `sleep`...).
+    #[arg(long = "type")]
     data_type: Option<String>,
     /// Only the days on or after this one, YYYY-MM-DD.
     #[arg(long, value_parser = iso_date)]
@@ -4543,6 +4544,11 @@ fn history_line(e: &serde_json::Value) -> String {
 }
 
 fn wearables_cmd(cli: &Cli, store: &ConfigStore, a: &WearablesArgs) -> Result<(), CliError> {
+    if let (Some(s), Some(u)) = (&a.since, &a.until) {
+        if s > u {
+            return Err(CliError::Usage(format!("--since {s} is after --until {u}")));
+        }
+    }
     let (f, h) = read(store, cli)?;
     let p = medrec::people::selected(&h, Some(&a.person))?
         .into_iter()
@@ -4574,6 +4580,10 @@ fn wearables_cmd(cli: &Cli, store: &ConfigStore, a: &WearablesArgs) -> Result<()
                 last.map(|p| s(&p["value"])).unwrap_or_default(),
                 s(&ser["unit"])
             );
+        }
+        let none = |k: &str| v[k].as_array().is_none_or(Vec::is_empty);
+        if none("series") && none("sessions") {
+            println!("No wearable data for this person, or none of this type and these days.");
         }
         for x in v["sessions"].as_array().into_iter().flatten() {
             println!(

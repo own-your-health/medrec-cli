@@ -1860,6 +1860,7 @@ views/<person id>/schedule.json          0.9.12 and later, when a schedule table
 views/<person id>/medicines.json         0.9.18 and later
 views/<person id>/changes.json           0.9.19 and later
 views/<person id>/changes-YYYY-MM.json   0.9.19 and later, a month of the history
+views/<person id>/wearables.json         0.9.23 and later, a wearable's daily values and sessions
 ```
 
 A person's directory is named by their id in `household.json`, not their
@@ -2094,7 +2095,8 @@ removes and no reader reads. It never writes over a later
   written again. A person whose views lack one every person has
   (`summary.json`, `tests.json`, `documents.json`, `events.json`,
   `bills.json`, `private.json`, `standing.json`, `search-parts.json`,
-  from 0.9.18 `medicines.json`, and from 0.9.19 `changes.json`) gets them
+  from 0.9.18 `medicines.json`, from 0.9.19 `changes.json`, and from 0.9.23
+  `wearables.json`) gets them
   made again: a medrec that did not record its build, or did not know it, wrote
   them before that view existed.
 - **`views.json` last.** It records the MD5 of every view, so a reader
@@ -3750,10 +3752,17 @@ every call. Where a person's items sit
 
 **Wearables (0.9.23 and later).** A `wearable` record is in `index.json` but
 in no answer but its own: `medrec wearables`, `medrec_records` kind
-`wearables` (one person; the last 31 days of what there is unless `since`
-or `until`), and `wearables.json`. A reader that reads `index.json` itself
-leaves records of kind `wearable` out of everything else, as `medrec`'s
-views do. Wearable data is never part of an answer about the household.
+`wearables` (one person; unless `since` or `until`, the 31 days ending on
+the newest day with wearable data, which may be long ago: the answer's
+`window` warning gives both dates), and `wearables.json`. A reader that reads
+`index.json` itself leaves records of kind `wearable` out of everything else,
+as `medrec`'s views do; `reader` is 0.9.23 for that. Wearable data is never
+part of an answer about the household, so no private rule applies to it:
+like every answer about one named person, a person's wearables are shown to
+whoever asks about that person, and a wearable cannot be marked private. A
+medrec older than 0.9.23 that reads a folder with wearable records shows
+them as plain records everywhere; after a wearable import, run only 0.9.23
+or later on that folder.
 
 Anything that only reads the folder follows the files above and writes
 nothing but `_requests/` (the app, by that section's rules). A reader that

@@ -6148,7 +6148,7 @@ fn where_everyone_sees_everything_the_household_answer_holds_nothing_back() {
         serde_json::from_slice(&std::fs::read(e.records().join("views/views.json")).unwrap())
             .unwrap();
     let alex = h_id(&e, "Alex Testperson");
-    assert_eq!(index["reader"], "0.9.21");
+    assert_eq!(index["reader"], "0.9.23");
     assert_eq!(
         index["viewers"][&alex],
         json!({"sees": "everything", "accounts": [{"provider": "google", "email": "alex@example.com"}]})
@@ -6361,8 +6361,14 @@ fn wearables_answer_one_person_and_the_other_answers_leave_them_out() {
             }
         }
     };
-    let (items, _) = all(json!({"kind": "wearables", "person": "Robin"}));
+    let (items, last) = all(json!({"kind": "wearables", "person": "Robin"}));
     assert_eq!(items.len(), 26, "{items:?}");
+    // The days it covers: the 31 ending on the newest with data.
+    let said = last.to_string();
+    assert!(
+        said.contains("2026-02-01 to 2026-03-03: the 31 days ending on the newest day"),
+        "{said}"
+    );
     assert!(items.iter().all(|i| i["kind"] == "wearable"));
     let weight: Vec<&Value> = items
         .iter()

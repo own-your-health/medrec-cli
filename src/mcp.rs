@@ -398,7 +398,7 @@ pub struct RecordsArgs {
     /// tests: latest of each. bills: papers; kind bill: open fields.papers.
     /// timeline: all. schedule: vaccines by age. changes: updates.
     pub kind: Kind,
-    /// Name or id.
+    /// Name, alias, id.
     #[serde(default)]
     pub person: Option<String>,
     /// YYYY-MM-DD.
@@ -413,10 +413,10 @@ pub struct RecordsArgs {
     /// A code (`4548-4`) or words.
     #[serde(default)]
     pub name: Option<String>,
-    /// `lab_report`, `bill`... (`documents`).
+    /// `lab_report`, `bill`... (documents).
     #[serde(default)]
     pub doc_type: Option<String>,
-    /// One event (`events`).
+    /// One event (events).
     #[serde(default)]
     pub id: Option<String>,
     #[serde(flatten)]
@@ -1395,6 +1395,8 @@ impl MedrecTools {
         let open = |title: &str| !shared || name.is_some_and(|n| crate::private::names(title, n));
         let mut notes: Vec<String> = Vec::new();
         let mut unborn: Vec<String> = Vec::new();
+        // The days a wearables answer covers, said with it.
+        let mut window: Option<String> = None;
         // CDC's tables, read once for every person of the answer.
         let codes = std::cell::OnceCell::new();
         let codes = || codes.get_or_init(|| self.codes());
@@ -1569,6 +1571,19 @@ impl MedrecTools {
                         }
                         (s, u) => (s.clone(), u.clone()),
                     };
+                    window = Some(match (&since, &until) {
+                        (None, None) => "no wearable data".to_string(),
+                        (s, u) if r.since.is_none() && r.until.is_none() => format!(
+                            "{} to {}: the 31 days ending on the newest day with wearable data",
+                            s.as_deref().unwrap_or(""),
+                            u.as_deref().unwrap_or("")
+                        ),
+                        (s, u) => format!(
+                            "{} to {}",
+                            s.as_deref().unwrap_or("the first day"),
+                            u.as_deref().unwrap_or("the newest day")
+                        ),
+                    });
                     let ask = crate::wearables::Ask {
                         data_type: None,
                         since,
@@ -2011,6 +2026,9 @@ impl MedrecTools {
             _ => "person, since/until, active or name",
         };
         let mut out = page.page(items, narrow)?;
+        if let Some(w) = window {
+            out.warn("window", w);
+        }
         warn_labels(&mut out);
         if !unread_history.is_empty() {
             out.warn(

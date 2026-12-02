@@ -62,8 +62,10 @@ const BUILD: &str = env!("BUILD_COMMIT");
 /// from the household, and `changes.json` months with `open` and no
 /// `counts`, whose `at` is absent when nothing in them is open: a shared
 /// screen skips such a month; 0.9.21 `viewers`, which says what each person
-/// who reads sees of the others' private items.
-pub const READER: &str = "0.9.21";
+/// who reads sees of the others' private items; 0.9.23 `wearable` records
+/// in `index.json`, which a reader that falls back to it leaves out of every
+/// answer but `wearables.json`'s.
+pub const READER: &str = "0.9.23";
 
 /// The views every person has. A person whose `views.json` entry lacks
 /// one was written by an earlier build of the same version, before that

@@ -84,30 +84,6 @@ pub fn without(mut idx: PersonIndex) -> PersonIndex {
     idx
 }
 
-/// The data types `medrec wearables --type` accepts, as googlehealth names
-/// them: each daily value and session it exports.
-pub const TYPES: &[&str] = &[
-    "sleep",
-    "exercise",
-    "daily-resting-heart-rate",
-    "heart-rate",
-    "daily-heart-rate-variability",
-    "daily-oxygen-saturation",
-    "daily-respiratory-rate",
-    "daily-sleep-temperature-derivations",
-    "daily-vo2-max",
-    "weight",
-    "body-fat",
-    "steps",
-    "distance",
-    "floors",
-    "active-energy-burned",
-    "active-minutes",
-    "active-zone-minutes",
-    "electrocardiogram",
-    "irregular-rhythm-notification",
-];
-
 /// What `wearables` is asked: a type, and days from and to (inclusive).
 #[derive(Debug, Default, Clone)]
 pub struct Ask {
