@@ -146,6 +146,8 @@ views/                        each person's records cut into small files, for re
     "aliases": ["Robbie Example"],
     "identifiers": [{"source": "mychart:example-health", "value": "pat-0001", "kind": "patient"}],
     "links": {"huishouden_health_person": "…", "baby_profile": "…"},
+    "sees": "everything",
+    "accounts": [{"provider": "google", "email": "robin@example.com"}],
     "created_at": "…"
   }],
   "organizations": [{"id": "g_…", "name": "Example Health", "aliases": [], "fhir_base": "https://fhir.example.org/r4"}],
@@ -161,7 +163,18 @@ Ids are a one-letter kind (`p` person, `g` organization, `s` source, `d` documen
 `r` record, `m` study, `i` import, `n` note, `q` review item, `f` folder, `t` refresh
 attempt, `x` refresh request, `h` refreshing machine), `_`, and 20 random base-32
 characters (100 bits). An id names nothing about the person or the record. `links`
-are fields only: medrec reads and writes nothing through them. Its one read of
+are fields only: medrec reads and writes nothing through them.
+
+`sees` and `accounts` (0.9.21 and later) say what a person who reads the
+household's records sees of the others' private items, and which accounts sign
+in to a reader as them. Both are set with `medrec people sees`, never written
+by hand, and both are absent until set. `sees` is `everything` (each private
+item shown with its tag; nothing left out or counted apart) or
+`private-rules` (another person's private items show only in that person's own
+answers); absent is `private-rules`. `accounts` lists `{provider, email}`,
+`provider` `google`; one account signs in as one person, and an address is
+compared without regard to case. A person with either is a *viewer*. The
+addresses are in the records folder only: no command prints one. Its one read of
 Huishouden is `medrec bills cards` (0.9.20 and later), which reads Spending's card
 transactions as the signed-in person and writes nothing there (`marks.json`, `cards`).
 
@@ -2143,6 +2156,7 @@ A reader decides freshness by MD5, as Drive reports it (`md5Checksum`):
 | `build` | The commit that medrec was built from, where it is known (0.9.10 and later); absent where it is not. Views recorded with another commit, or with one where this medrec knows none (or the reverse), are all made again, as another version's are. Builds of one commit, or with none known, are not told apart, uncommitted changes included. |
 | `household` | The MD5 (hex) of `household.json` as the views were made from it. |
 | `label_salt` | What the ids of provider labels are salted with: random, made with the folder's first label and kept (0.9.7 and later). Absent before that. A reader does not use it. |
+| `viewers` | Each viewer of `household.json` (above) by person id: `{"sees": "everything" \| "private-rules", "accounts": [{"provider": "google", "email": "…"}]}`, `accounts` absent when there are none (0.9.21 and later). Absent when no one is a viewer. A reader maps a signed-in account to its person here (Readers, below). |
 | `people.<id>.index`, `.text` | The MD5s of the person's `index.json` and `text.json` as read; `null` when the file is absent. |
 | `people.<id>.overrides` | The MD5 of the person's `overrides.json` as read; `null` when there is none (0.9.0 and later). |
 | `people.<id>.marks` | The MD5 of the person's `marks.json` as read; `null` when there is none (0.9.1 and later). |
@@ -3657,6 +3671,19 @@ nothing is private.
 
 ## Readers
 
+**Who sees what (0.9.21 and later).** A reader that knows who is signed in
+finds them in `views.json` `viewers` (above) by `provider` and `email`,
+without regard to case. A viewer who sees `everything` is shown every item
+of every person, each private one with its `private` area as their own
+person's answer shows it: no item, part or line is left out, no
+`private-per-person` line is given, and totals count every item (not
+`derived.open`, not a month's `open`). Everyone else (a viewer with
+`private-rules`, an account that matches no one, no sign-in, views without
+`viewers`) gets the private rules below. A reader that cannot tell who
+is asking (`medrec mcp` without `--viewer`) shows everything only when there
+is a viewer and every viewer sees `everything`. Where a person's items sit
+(about-another-person, below) is not a private rule, and is the same for all.
+
 Anything that only reads the folder follows the files above and writes
 nothing but `_requests/` (the app, by that section's rules). A reader that
 answers from `views/` (the hosted connector) answers as `medrec mcp` does,
@@ -3834,6 +3861,12 @@ readers ship with medrec:
     a paper: <drug>: <directions> (RxNorm …; NDC …; the person's medicine <id>)"
     of each drug (Fields of a paper, above), leaving out, without `person`, each
     whose lines are private places, and a private medicine's id.
+  - for a viewer who sees everything (`--viewer`, or every viewer when it
+    has none; Who sees what, above), every answer is as one about its
+    person: each private item is in it with its area, nothing is left out of
+    a claim, an event or a paper's text, events show every person's members,
+    links and places, and no page has `private-per-person` (0.9.21 and
+    later). Otherwise:
   - private items (`private.json`, 0.9.1 and later) are left out of an
     answer about the whole household. Every page of such an answer from
     `medrec_records` and `medrec_search` carries one warning, code

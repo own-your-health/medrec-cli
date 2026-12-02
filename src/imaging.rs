@@ -977,6 +977,8 @@ mod tests {
             aliases: vec![],
             identifiers: vec![],
             links: Default::default(),
+            sees: None,
+            accounts: Vec::new(),
             created_at: now_rfc3339(),
         };
         h.people.push(p.clone());

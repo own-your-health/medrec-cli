@@ -225,7 +225,7 @@ enum Command {
     Info,
     /// Serve the records folder to Claude Desktop and Claude Code as
     /// read-only MCP tools over stdio.
-    Mcp(pk_cli_mcp::McpArgs),
+    Mcp(McpCmdArgs),
     /// This machine's copies of records-folder files: the read cache and
     /// opened documents and studies
     #[command(subcommand)]
@@ -419,6 +419,47 @@ enum PeopleCmd {
     Show { person: String },
     /// Change a person (their folder keeps its name).
     Edit(PersonEditArgs),
+    /// What a person sees of the others' private items when they read the
+    /// household's records, and the accounts that sign in as them. A dry
+    /// run unless --write; prints counts of accounts, never an address.
+    Sees(PersonSeesArgs),
+}
+
+#[derive(Args, Debug)]
+struct McpCmdArgs {
+    #[command(flatten)]
+    mcp: pk_cli_mcp::McpArgs,
+    /// Answer as this person (a name, alias or id), who sees what
+    /// `medrec people sees` set for them. Default: the household, which sees
+    /// everything only when every viewer does.
+    #[arg(long, env = "MEDREC_MCP_VIEWER")]
+    viewer: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct PersonSeesArgs {
+    person: String,
+    /// `everything` (each private item shown with its tag, nothing left out
+    /// or counted apart) or `private-rules` (another person's private items
+    /// only in that person's own answers). Unchanged when not given.
+    #[arg(value_enum)]
+    sees: Option<SeesArg>,
+    /// A Google account that signs in to readers as this person
+    /// (repeatable).
+    #[arg(long = "add-account", value_name = "EMAIL")]
+    add_accounts: Vec<String>,
+    /// An account that no longer signs in as this person (repeatable).
+    #[arg(long = "remove-account", value_name = "EMAIL")]
+    remove_accounts: Vec<String>,
+    /// Write household.json (default: say what would change).
+    #[arg(long)]
+    write: bool,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+enum SeesArg {
+    Everything,
+    PrivateRules,
 }
 
 #[derive(Args, Debug)]
@@ -1805,7 +1846,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             clap_complete::generate(*shell, &mut Cli::command(), BIN, &mut std::io::stdout());
             Ok(())
         }
-        Command::Mcp(args) => {
+        Command::Mcp(McpCmdArgs { mcp: args, viewer }) => {
             let tools = if args.list_tools {
                 medrec::mcp::MedrecTools::listing_only()
             } else {
@@ -1814,7 +1855,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 let cfg = load(&store, cli)?;
                 cfg.folder_location()?;
                 medrec::mcp::MedrecTools::limit_staleness();
-                medrec::mcp::MedrecTools::new(cfg)
+                medrec::mcp::MedrecTools::new(cfg).with_viewer(viewer.clone())
             };
             pk_cli_mcp::run(args, tools)
         }
@@ -3229,6 +3270,50 @@ fn people_cmd(cli: &Cli, cmd: &PeopleCmd, store: &ConfigStore) -> Result<(), Cli
                 },
             )?;
             output::emit_one(json, "person", to_value(&p));
+            Ok(())
+        }
+        PeopleCmd::Sees(a) => {
+            if a.sees.is_none() && a.add_accounts.is_empty() && a.remove_accounts.is_empty() {
+                return Err(CliError::Usage(
+                    "say what changes: everything, private-rules, --add-account or --remove-account"
+                        .into(),
+                ));
+            }
+            let account = |e: &String| medrec::model::Account {
+                provider: "google".into(),
+                email: e.clone(),
+            };
+            let change = people::SeesChange {
+                sees: a.sees.map(|s| match s {
+                    SeesArg::Everything => medrec::model::Sees::Everything,
+                    SeesArg::PrivateRules => medrec::model::Sees::PrivateRules,
+                }),
+                add_accounts: a.add_accounts.iter().map(account).collect(),
+                remove_accounts: a.remove_accounts.iter().map(account).collect(),
+            };
+            let cfg = load(store, cli)?;
+            let access = match a.write {
+                true => Access::Write,
+                false => Access::Read,
+            };
+            let f = Folder::open(&cfg, access)?;
+            let out = people::set_sees(&f, &a.person, change, a.write)?;
+            if json {
+                println!("{}", serde_json::to_string(&out).expect("serializes"));
+            } else {
+                let verb = match (out.changed, out.written) {
+                    (false, _) => "unchanged",
+                    (true, true) => "written",
+                    (true, false) => "would change (dry run; pass --write)",
+                };
+                println!(
+                    "{}: sees {} (was {}), {} account(s) (was {}); {verb}",
+                    out.person, out.sees, out.sees_before, out.accounts, out.accounts_before
+                );
+                if out.household_sees_everything {
+                    println!("every answer about the household shows everything");
+                }
+            }
             Ok(())
         }
     }
