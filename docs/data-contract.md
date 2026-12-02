@@ -176,8 +176,8 @@ answers); absent is `private-rules`. `accounts` lists `{provider, email}`,
 compared without regard to case. A person with either is a *viewer*. The
 addresses are in the records folder only: no command prints one. A person's
 JSON from `people show`, `list`, `add` and `edit` has no `accounts` but
-`account_count`, always (0 when none), and `people sees` (`people-sees/v1`) gives `accounts_before` and
-`accounts`, both counts. Its one read of
+`account_count`, always (0 when none), and `people sees` (`people-sees/v1`) gives `account_count_before` and
+`account_count`. Its one read of
 Huishouden is `medrec bills cards` (0.9.20 and later), which reads Spending's card
 transactions as the signed-in person and writes nothing there (`marks.json`, `cards`).
 

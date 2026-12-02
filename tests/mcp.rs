@@ -6078,7 +6078,10 @@ fn where_everyone_sees_everything_the_household_answer_holds_nothing_back() {
         (Some("private-rules"), Some("everything"))
     );
     assert_eq!(
-        (v["accounts_before"].as_u64(), v["accounts"].as_u64()),
+        (
+            v["account_count_before"].as_u64(),
+            v["account_count"].as_u64()
+        ),
         (Some(0), Some(1))
     );
     assert_eq!(

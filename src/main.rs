@@ -3332,7 +3332,11 @@ fn people_cmd(cli: &Cli, cmd: &PeopleCmd, store: &ConfigStore) -> Result<(), Cli
                 };
                 println!(
                     "{}: sees {} (was {}), {} account(s) (was {}); {verb}",
-                    out.person, out.sees, out.sees_before, out.accounts, out.accounts_before
+                    out.person,
+                    out.sees,
+                    out.sees_before,
+                    out.account_count,
+                    out.account_count_before
                 );
                 if out.household_sees_everything {
                     println!(
