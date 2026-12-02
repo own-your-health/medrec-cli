@@ -43,6 +43,7 @@ pub mod parts;
 pub mod payments;
 pub mod pdfgen;
 pub mod people;
+pub mod phrases;
 pub mod plain;
 pub mod private;
 pub mod proc;

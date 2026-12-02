@@ -226,6 +226,10 @@ enum Command {
     /// Serve the records folder to Claude Desktop and Claude Code as
     /// read-only MCP tools over stdio.
     Mcp(McpCmdArgs),
+    /// The household's rare names (people, practices, clinicians, document
+    /// and visit titles), one per line, for a leak check such as ppr's
+    /// phrase index. Writes nothing; an error says counts, never a name.
+    Phrases,
     /// This machine's copies of records-folder files: the read cache and
     /// opened documents and studies
     #[command(subcommand)]
@@ -1860,6 +1864,38 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 medrec::mcp::MedrecTools::new(cfg).with_viewer(viewer.clone())
             };
             pk_cli_mcp::run(args, tools)
+        }
+        Command::Phrases => {
+            // Any error of the reads is said in counts alone: a message of
+            // the store's could name a person's folder.
+            let (f, h) = read(&store, cli).map_err(|e| match e {
+                CliError::Usage(_) | CliError::Auth(_) => e,
+                _ => CliError::Upstream(
+                    "the records folder did not read; no phrase was printed".into(),
+                ),
+            })?;
+            let found = medrec::phrases::of(&f, &h).map_err(|_| {
+                CliError::Upstream("the records did not read; no phrase was printed".into())
+            })?;
+            if found.unread > 0 {
+                return Err(CliError::Upstream(format!(
+                    "the records of {} of {} people did not read; no phrase was printed",
+                    found.unread,
+                    h.people.len()
+                )));
+            }
+            let phrases: Vec<&String> = found.phrases.iter().collect();
+            output::emit(
+                cli.common.json,
+                "phrases",
+                serde_json::json!({"count": phrases.len(), "phrases": phrases}),
+                |_| {
+                    for p in &phrases {
+                        println!("{p}");
+                    }
+                },
+            );
+            Ok(())
         }
         Command::Info => {
             let info = CliInfo::new(

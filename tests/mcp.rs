@@ -6274,3 +6274,55 @@ fn where_everyone_sees_everything_an_event_shows_each_persons_members() {
     }
     let _ = std::fs::remove_dir_all(&e.root);
 }
+
+/// `phrases` gives the household's rare names, one per line, and no generic
+/// one; a folder that does not read says counts, never a name.
+#[test]
+fn phrases_are_the_households_rare_names_and_an_error_names_none() {
+    let e = Env::new("phrases");
+    household(&e);
+    let out = e.run(&["phrases"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    for name in ["Alex Testperson", "Robin Testperson"] {
+        assert!(lines.contains(&name), "{name}: {lines:?}");
+    }
+    for line in &lines {
+        let words = line.split_whitespace().count();
+        let chars = line.chars().filter(|c| c.is_alphanumeric()).count();
+        assert!(words <= 6 && chars >= 5, "{line}");
+        assert!(!line.eq_ignore_ascii_case("office visit"), "{line}");
+    }
+    let v = e.ok(&["phrases"]);
+    assert_eq!(v["schema"], "phrases/v1");
+    assert_eq!(v["count"].as_u64(), Some(lines.len() as u64));
+    // A person's index that does not read: no phrase, and the error counts.
+    let h: Value =
+        serde_json::from_slice(&std::fs::read(e.records().join("household.json")).unwrap())
+            .unwrap();
+    let robin = h["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Robin Testperson")
+        .unwrap()["folder"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::fs::write(e.records().join(&robin).join("index.json"), "{").unwrap();
+    let out = e.run(&["phrases"]);
+    assert_eq!(out.status.code(), Some(5));
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("1 of 2 people"), "{err}");
+    assert!(
+        !err.contains("Testperson") && !err.contains(&robin),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&e.root);
+}

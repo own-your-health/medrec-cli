@@ -786,6 +786,19 @@ person's JSON (`people show`, `list`, `add`, `edit`) has `account_count`, and no
 shows everything only when every adult is set and every member set sees
 everything, so an adult never set keeps their private items out of it.
 
+### Phrases for a leak check
+
+`medrec phrases` prints the household's rare names, one per line, for a check
+that keeps them out of public files (ppr's phrase index:
+`ppr index source add medrec -- medrec --profile household phrases`). It writes
+nothing. The names are those of people and their aliases, organizations and
+practices, the clinicians and practices records print, documents' practices and
+titles, and visits' titles that no code gives. Each is cut to its first 6 words,
+and kept only with at least 5 letters and digits and a word that is not generic
+("Office Visit" and "Lab Results" are left out, and so is any name a code table
+gives a record). A person whose records do not read stops it with exit 5, and its
+message counts them, never naming one.
+
 ### Provider labels
 
 A claim may print a provider as `SAMPLE J` and nothing more. medrec puts a
