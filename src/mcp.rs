@@ -36,6 +36,8 @@ pub const SUMMARY: &str = "medrec_summary";
 pub const SEARCH: &str = "medrec_search";
 pub const RECORDS: &str = "medrec_records";
 pub const DOCUMENT: &str = "medrec_document";
+/// Days a wearables answer covers when it is given none.
+const WEARABLE_DAYS: i64 = 31;
 
 /// The warning every answer about the whole household carries, whether or not
 /// it left anything out (0.9.20): it gives no count of what is private.
@@ -330,10 +332,11 @@ pub enum Kind {
     Events,
     Schedule,
     Changes,
+    Wearables,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 19] = [
+    pub const ALL: [Kind; 20] = [
         Kind::Medications,
         Kind::Conditions,
         Kind::Allergies,
@@ -353,6 +356,7 @@ impl Kind {
         Kind::Events,
         Kind::Schedule,
         Kind::Changes,
+        Kind::Wearables,
     ];
 
     /// Its name in calls, `medications`.
@@ -383,14 +387,15 @@ impl Kind {
             | Kind::Timeline
             | Kind::Events
             | Kind::Schedule
-            | Kind::Changes => return None,
+            | Kind::Changes
+            | Kind::Wearables => return None,
         })
     }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordsArgs {
-    /// tests: each test's latest. bills: papers; kind bill: open fields.papers.
+    /// tests: latest of each. bills: papers; kind bill: open fields.papers.
     /// timeline: all. schedule: vaccines by age. changes: updates.
     pub kind: Kind,
     /// Name, alias, id.
@@ -408,10 +413,10 @@ pub struct RecordsArgs {
     /// A code (`4548-4`) or words.
     #[serde(default)]
     pub name: Option<String>,
-    /// `lab_report`, `bill`... (`documents`).
+    /// `lab_report`, `bill`... (documents).
     #[serde(default)]
     pub doc_type: Option<String>,
-    /// One event (`events`).
+    /// One event (events).
     #[serde(default)]
     pub id: Option<String>,
     #[serde(flatten)]
@@ -641,7 +646,10 @@ impl Toolset for MedrecTools {
                  source's word and the day it was read: where sources differ, give each word and \
                  choose none. A medicine's fields.derived (runs_out, next_refill, gaps, \
                  paid_by_year) is worked out by medrec from its fills, not said by a pharmacy: \
-                 say so, and never call a refill due or overdue. For decisions about care, \
+                 say so, and never call a refill due or overdue. Kind wearables is one person's \
+                 watch or band data (daily values, sleep and exercise): unless since or until, \
+                 the 31 days ending on the newest day with wearable data, which may be long \
+                 ago (the window warning says); no other answer has it. For decisions about care, \
                  suggest the user ask their clinician.",
             )
     }
@@ -1320,6 +1328,11 @@ impl MedrecTools {
                 "kind `schedule` takes a person, and not active, since or until",
             ));
         }
+        if a.kind == Kind::Wearables && (person.is_none() || active) {
+            return Err(ToolError::usage(
+                "kind `wearables` takes a person, and not active",
+            ));
+        }
         if active && a.kind == Kind::Messages {
             return Err(ToolError::usage(
                 "active does not apply to kind `messages`: a message is not current or ended",
@@ -1383,6 +1396,8 @@ impl MedrecTools {
         let open = |title: &str| !shared || name.is_some_and(|n| crate::private::names(title, n));
         let mut notes: Vec<String> = Vec::new();
         let mut unborn: Vec<String> = Vec::new();
+        // The days a wearables answer covers, said with it.
+        let mut window: Option<String> = None;
         // CDC's tables, read once for every person of the answer.
         let codes = std::cell::OnceCell::new();
         let codes = || codes.get_or_init(|| self.codes());
@@ -1536,6 +1551,114 @@ impl MedrecTools {
                         });
                     }
                 }
+            }
+            (Kind::Wearables, None) => {
+                for p in &selected {
+                    let idx = f.whole_index(p)?;
+                    let worn = || {
+                        idx.records
+                            .iter()
+                            .filter(|x| x.kind == crate::wearables::KIND)
+                    };
+                    // Given no days, the last month of what there is.
+                    let (since, until) = match (&r.since, &r.until) {
+                        (None, None) => {
+                            let newest = worn().filter_map(|x| x.date.clone()).max();
+                            let from = newest
+                                .as_deref()
+                                .and_then(crate::events::day)
+                                .map(|n| crate::events::iso(n - (WEARABLE_DAYS - 1)));
+                            (from, newest)
+                        }
+                        (s, u) => (s.clone(), u.clone()),
+                    };
+                    window = Some(match (&since, &until) {
+                        (None, None) => "no wearable data".to_string(),
+                        (s, u) if r.since.is_none() && r.until.is_none() => format!(
+                            "{} to {}: the 31 days ending on the newest day with wearable data",
+                            s.as_deref().unwrap_or(""),
+                            u.as_deref().unwrap_or("")
+                        ),
+                        (s, u) => format!(
+                            "{} to {}",
+                            s.as_deref().unwrap_or("the first day"),
+                            u.as_deref().unwrap_or("the newest day")
+                        ),
+                    });
+                    let ask = crate::wearables::Ask {
+                        data_type: None,
+                        since,
+                        until,
+                    };
+                    let v = crate::wearables::build(&p.id, &idx, &ask);
+                    let said = |x: &Value| match x {
+                        Value::Null => String::new(),
+                        Value::String(t) => t.clone(),
+                        o => o.to_string(),
+                    };
+                    let amount = |x: &Value| {
+                        let unit = said(&x["unit"]);
+                        let n = said(&x["value"]);
+                        if unit.is_empty() {
+                            n
+                        } else {
+                            format!("{n} {unit}")
+                        }
+                    };
+                    let fields = |x: &Value, ty: &str| {
+                        let mut m = Map::new();
+                        m.insert("type".into(), ty.into());
+                        for k in ["value", "unit", "time", "start", "parts", "note"] {
+                            if !x[k].is_null() {
+                                m.insert(k.into(), x[k].clone());
+                            }
+                        }
+                        m
+                    };
+                    for ser in v["series"].as_array().into_iter().flatten() {
+                        let ty = said(&ser["type"]);
+                        let title = said(&ser["name"]);
+                        if !(named(&title) || name.is_some_and(|n| n == ty)) {
+                            continue;
+                        }
+                        for pt in ser["points"].as_array().into_iter().flatten() {
+                            let mut x = pt.clone();
+                            x["unit"] = ser["unit"].clone();
+                            items.push(Item {
+                                kind: crate::wearables::KIND.into(),
+                                person: p.name.clone(),
+                                date: pt["date"].as_str().map(str::to_string),
+                                title: title.clone(),
+                                detail: Some(amount(&x)),
+                                id: said(&pt["id"]),
+                                code: ser["code"]["code"].as_str().map(str::to_string),
+                                fields: Some(fields(&x, &ty)),
+                                person_id: p.id.clone(),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    for x in v["sessions"].as_array().into_iter().flatten() {
+                        let ty = said(&x["type"]);
+                        let title = said(&x["name"]);
+                        if !(named(&title) || name.is_some_and(|n| n == ty)) {
+                            continue;
+                        }
+                        items.push(Item {
+                            kind: crate::wearables::KIND.into(),
+                            person: p.name.clone(),
+                            date: x["date"].as_str().map(str::to_string),
+                            end: x["end"].as_str().map(str::to_string),
+                            title,
+                            detail: Some(amount(x)),
+                            id: said(&x["id"]),
+                            fields: Some(fields(x, &ty)),
+                            person_id: p.id.clone(),
+                            ..Default::default()
+                        });
+                    }
+                }
+                items.sort_by(|a, b| b.date.cmp(&a.date).then(a.title.cmp(&b.title)));
             }
             (Kind::Changes, None) => {
                 // An answer about the whole household names no private id
@@ -1899,10 +2022,14 @@ impl MedrecTools {
         // Only what the kind takes: `active` is refused for messages.
         let narrow = match a.kind {
             Kind::Schedule => "name",
+            Kind::Wearables => "since/until or name",
             Kind::Messages | Kind::Changes => "person, since/until or name",
             _ => "person, since/until, active or name",
         };
         let mut out = page.page(items, narrow)?;
+        if let Some(w) = window {
+            out.warn("window", w);
+        }
         warn_labels(&mut out);
         if !unread_history.is_empty() {
             out.warn(

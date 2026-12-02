@@ -6148,7 +6148,7 @@ fn where_everyone_sees_everything_the_household_answer_holds_nothing_back() {
         serde_json::from_slice(&std::fs::read(e.records().join("views/views.json")).unwrap())
             .unwrap();
     let alex = h_id(&e, "Alex Testperson");
-    assert_eq!(index["reader"], "0.9.21");
+    assert_eq!(index["reader"], "0.9.23");
     assert_eq!(
         index["viewers"][&alex],
         json!({"sees": "everything", "accounts": [{"provider": "google", "email": "alex@example.com"}]})
@@ -6324,5 +6324,94 @@ fn phrases_are_the_households_rare_names_and_an_error_names_none() {
         !err.contains("Testperson") && !err.contains(&robin),
         "{err}"
     );
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+/// `medrec_records` kind `wearables` answers for one person: the last month
+/// of what there is, or the days asked; nothing of it shows in the other
+/// kinds' and tools' answers.
+#[test]
+fn wearables_answer_one_person_and_the_other_answers_leave_them_out() {
+    let e = Env::new("wearables");
+    household(&e);
+    e.with_provider(&medrec::testdata::stream_with_wearables(), "worn")
+        .ok(&[
+            "import",
+            "--from",
+            "fakeprov",
+            "--from-profile",
+            "adult1",
+            "--patient",
+            "pat-0001",
+            "--person",
+            "Robin",
+        ]);
+    let t = e.tools();
+    assert_conforms(&t);
+    let all = |args: Value| {
+        let mut items = Vec::new();
+        let mut args = args;
+        loop {
+            let r = call(&t, RECORDS, args.clone());
+            let v = assert_fits(&t, RECORDS, &r);
+            items.extend(v["items"].as_array().unwrap().iter().cloned());
+            match v["next_cursor"].as_str() {
+                Some(c) => args["cursor"] = c.into(),
+                None => return (items, v.clone()),
+            }
+        }
+    };
+    let (items, last) = all(json!({"kind": "wearables", "person": "Robin"}));
+    assert_eq!(items.len(), 26, "{items:?}");
+    // The days it covers: the 31 ending on the newest with data.
+    let said = last.to_string();
+    assert!(
+        said.contains("2026-02-01 to 2026-03-03: the 31 days ending on the newest day"),
+        "{said}"
+    );
+    assert!(items.iter().all(|i| i["kind"] == "wearable"));
+    let weight: Vec<&Value> = items
+        .iter()
+        .filter(|i| i["fields"]["type"] == "weight")
+        .collect();
+    assert_eq!(weight.len(), 2);
+    assert!(weight
+        .iter()
+        .all(|w| w["detail"].as_str().unwrap().ends_with("kg")));
+    let sleep: Vec<&Value> = items
+        .iter()
+        .filter(|i| i["fields"]["type"] == "sleep")
+        .collect();
+    assert_eq!(sleep.len(), 3);
+    assert!(sleep.iter().all(|s| s["end"].is_string()));
+    let (steps, _) = all(
+        json!({"kind": "wearables", "person": "Robin", "name": "steps",
+                               "since": "2026-03-02"}),
+    );
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    for bad in [
+        json!({"kind": "wearables"}),
+        json!({"kind": "wearables", "person": "Robin", "active": true}),
+        json!({"kind": "wearables", "person": "Nobody"}),
+    ] {
+        assert!(call(&t, RECORDS, bad.clone()).is_error(), "{bad}");
+    }
+    // The other answers say nothing of them.
+    for (tool, args) in [
+        (SUMMARY, json!({"person": "Robin"})),
+        (SEARCH, json!({"query": "sleep"})),
+        (SEARCH, json!({"query": "steps", "person": "Robin"})),
+        (RECORDS, json!({"kind": "results", "person": "Robin"})),
+        (RECORDS, json!({"kind": "tests", "person": "Robin"})),
+        (RECORDS, json!({"kind": "timeline", "person": "Robin"})),
+        (RECORDS, json!({"kind": "changes", "person": "Robin"})),
+    ] {
+        let r = call(&t, tool, args.clone());
+        let text = r.text();
+        assert!(
+            !text.contains("Sleep duration") && !text.contains("wearable"),
+            "{tool} {args}: {text}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&e.root);
 }

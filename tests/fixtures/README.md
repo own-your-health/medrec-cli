@@ -19,6 +19,14 @@ real record, document, study or provider response.
 - `stream/shared-key.ndjson` is one of several streams with one CLI,
   organization and FHIR base. `testdata::shared_key_streams` fills in its
   `{{…}}`: each of two people as each of two patients, with the same records.
+- `wearables/wearables.ndjson` is googlehealth's invented dogfood stream
+  (googlehealth-cli v0.1.0's shape: one Observation per daily value, reading
+  or session, tagged `wearable-daily` or `wearable-session`), with invented
+  repeats `wearables/make.py` adds where a real export repeats: two weighings
+  and two body-fat readings on one day, a nap beside a night's sleep, two
+  exercise sessions on one date, and one heart-rate sample within a day
+  (tagged `wearable-intraday`, which medrec refuses).
+  `testdata::stream_with_wearables` adds its Observations to `STREAM`.
 - `ccda/record.xml` is an invented C-CDA R2.1 health record, shaped like
   HL7's examples, with an entry in each section medrec reads (problems,
   medications, allergies, results, vital signs, immunizations, encounters,

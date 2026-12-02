@@ -195,6 +195,7 @@ pub const FIELDS: &[(&str, &[&str])] = &[
     ),
     ("bill", crate::payments::BILL_FIELDS),
     ("payment", crate::payments::PAYMENT_FIELDS),
+    (crate::wearables::KIND, crate::wearables::FIELDS),
 ];
 
 /// The record a resource becomes, if it is one medrec indexes.
@@ -255,6 +256,13 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
         "Invoice" => ("bill", &[], &["date"]),
         "PaymentReconciliation" => ("payment", &[], &["paymentDate", "created"]),
         _ => return None,
+    };
+    // A wearable's daily value or session is filed apart from results.
+    let wearable = crate::wearables::is(r);
+    let kind = if wearable {
+        crate::wearables::KIND
+    } else {
+        kind
     };
     let code_el = match rt {
         "Encounter" => first(r, "type"),
@@ -662,6 +670,9 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
         }
         _ => {}
     }
+    if wearable {
+        crate::wearables::fields(r, &mut fields);
+    }
     // A claim is named for what it paid for and who: a fill for its drug,
     // other claims for their lines' services, else their category.
     let claim_title = (rt == "ExplanationOfBenefit")
@@ -697,14 +708,24 @@ pub fn record(r: &Value, provenance: Provenance) -> Option<Record> {
             .or(when),
         _ => when,
     };
-    let date = when
-        .as_deref()
-        .map(|w| w.chars().take(10).collect::<String>());
+    // A wearable's day is the one it is of (a night's sleep is the morning's).
+    let civil = fields.get("civil_date").and_then(Value::as_str);
+    let date = civil.map(str::to_string).or_else(|| {
+        when.as_deref()
+            .map(|w| w.chars().take(10).collect::<String>())
+    });
     // A fill and a claim are each one event, not a fact two sources state:
     // keyed by what names that event, so two of them on a day (two fills of
     // a drug, two visits) never fold into one record and lose their
     // quantities and amounts, and a fill never folds into a prescription.
     let key = match rt {
+        // Each daily value, reading and session is one: two weighings or
+        // two sleeps of a day are two.
+        _ if wearable => format!(
+            "wearable|{}|{}",
+            identity(r, &provenance),
+            date.as_deref().unwrap_or("")
+        ),
         "MedicationDispense" => format!(
             "medication-dispense|{}|{}",
             identity(r, &provenance),
@@ -1008,6 +1029,7 @@ pub(crate) fn default_display(kind: &str) -> &'static str {
         "message" => "Message",
         "bill" => "Bill",
         "payment" => "Payment",
+        "wearable" => "Wearable",
         _ => "Record",
     }
 }

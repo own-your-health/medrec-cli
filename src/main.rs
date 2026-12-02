@@ -146,6 +146,11 @@ enum Command {
     /// year (`--json`: every year). The numbers are worked out by medrec,
     /// not said by a source.
     Medicines(ScheduleArgs),
+    /// One person's wearable data, from googlehealth: a series of daily
+    /// values per data type (resting heart rate, steps, weight...) and the
+    /// sessions (sleep, exercise). Kept apart from results, the timeline,
+    /// events and the summary; samples within a day are not filed.
+    Wearables(WearablesArgs),
     /// What each data update changed: the records and papers it added,
     /// changed and removed, and what that moved in the views (a bill
     /// settled, a record current or no longer, a result flagged, a share
@@ -749,6 +754,23 @@ struct SearchArgs {
 struct ScheduleArgs {
     #[arg(long)]
     person: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct WearablesArgs {
+    /// The person (one: wearable data is never listed for the household).
+    #[arg(long)]
+    person: String,
+    /// Only this data type, as googlehealth names it (`steps`, `weight`,
+    /// `sleep`...).
+    #[arg(long = "type")]
+    data_type: Option<String>,
+    /// Only the days on or after this one, YYYY-MM-DD.
+    #[arg(long, value_parser = iso_date)]
+    since: Option<String>,
+    /// Only the days on or before this one, YYYY-MM-DD.
+    #[arg(long, value_parser = iso_date)]
+    until: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -1606,6 +1628,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Messages(a) => records_cmd(cli, &store, a, &["message"], "message"),
         Command::Schedule(a) => schedule_cmd(cli, &store, a),
         Command::Medicines(a) => medicines_cmd(cli, &store, a),
+        Command::Wearables(a) => wearables_cmd(cli, &store, a),
         Command::Changes(a) => changes_cmd(cli, &store, a),
         Command::Records(cmd) => one_record_cmd(cli, cmd, &store),
         Command::Documents(cmd) => documents_cmd(cli, cmd, &store),
@@ -4518,6 +4541,63 @@ fn history_line(e: &serde_json::Value) -> String {
         medrec::history::title(&by),
         medrec::history::said(&c)
     )
+}
+
+fn wearables_cmd(cli: &Cli, store: &ConfigStore, a: &WearablesArgs) -> Result<(), CliError> {
+    if let (Some(s), Some(u)) = (&a.since, &a.until) {
+        if s > u {
+            return Err(CliError::Usage(format!("--since {s} is after --until {u}")));
+        }
+    }
+    let (f, h) = read(store, cli)?;
+    let p = medrec::people::selected(&h, Some(&a.person))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| CliError::NotFound(format!("no person {}", a.person)))?;
+    let ask = medrec::wearables::Ask {
+        data_type: a.data_type.clone(),
+        since: a.since.clone(),
+        until: a.until.clone(),
+    };
+    let mut v = medrec::wearables::build(&p.id, &f.whole_index(p)?, &ask);
+    v["person_name"] = p.name.clone().into();
+    // The command's own schema; the view file's is medrec-wearables/v1.
+    v["schema"] = "wearables/v1".into();
+    output::emit(cli.common.json, "wearables", v, |v| {
+        let s = |x: &Value| match x {
+            Value::Null => String::new(),
+            Value::String(t) => medrec::printable(t),
+            o => o.to_string(),
+        };
+        for ser in v["series"].as_array().into_iter().flatten() {
+            let points = ser["points"].as_array().map_or(0, Vec::len);
+            let last = ser["points"].as_array().and_then(|p| p.last());
+            println!(
+                "{} ({}): {points} day values; last {} {} {}",
+                s(&ser["name"]),
+                s(&ser["type"]),
+                last.map(|p| s(&p["date"])).unwrap_or_default(),
+                last.map(|p| s(&p["value"])).unwrap_or_default(),
+                s(&ser["unit"])
+            );
+        }
+        let none = |k: &str| v[k].as_array().is_none_or(Vec::is_empty);
+        if none("series") && none("sessions") {
+            println!("No wearable data for this person, or none of this type and these days.");
+        }
+        for x in v["sessions"].as_array().into_iter().flatten() {
+            println!(
+                "{} {} {} to {}: {} {}",
+                s(&x["date"]),
+                s(&x["name"]),
+                s(&x["start"]),
+                s(&x["end"]),
+                s(&x["value"]),
+                s(&x["unit"])
+            );
+        }
+    });
+    Ok(())
 }
 
 fn medicines_cmd(cli: &Cli, store: &ConfigStore, a: &ScheduleArgs) -> Result<(), CliError> {

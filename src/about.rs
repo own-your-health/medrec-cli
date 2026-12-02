@@ -203,6 +203,8 @@ pub fn says(p: &Person, who: &str) -> String {
 
 /// The index without it.
 pub fn shown(p: &Person, idx: PersonIndex) -> PersonIndex {
+    // A wearable's values show only in their own view (wearables.json).
+    let idx = crate::wearables::without(idx);
     let gone = ids(p, &idx);
     if gone.is_empty() {
         return idx;
