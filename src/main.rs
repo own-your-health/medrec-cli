@@ -430,8 +430,10 @@ struct McpCmdArgs {
     #[command(flatten)]
     mcp: pk_cli_mcp::McpArgs,
     /// Answer as this person (a name, alias or id), who sees what
-    /// `medrec people sees` set for them. Default: the household, which sees
-    /// everything only when every viewer does.
+    /// `medrec people sees` set for them; one who was never set gets the
+    /// private rules, and one medrec does not know is an error on every
+    /// call. Default: the household, which sees everything only when every
+    /// adult is a viewer and every viewer sees everything.
     #[arg(long, env = "MEDREC_MCP_VIEWER")]
     viewer: Option<String>,
 }
@@ -3298,9 +3300,7 @@ fn people_cmd(cli: &Cli, cmd: &PeopleCmd, store: &ConfigStore) -> Result<(), Cli
             };
             let f = Folder::open(&cfg, access)?;
             let out = people::set_sees(&f, &a.person, change, a.write)?;
-            if json {
-                println!("{}", serde_json::to_string(&out).expect("serializes"));
-            } else {
+            output::emit(json, "people-sees", to_value(&out), |_| {
                 let verb = match (out.changed, out.written) {
                     (false, _) => "unchanged",
                     (true, true) => "written",
@@ -3311,9 +3311,12 @@ fn people_cmd(cli: &Cli, cmd: &PeopleCmd, store: &ConfigStore) -> Result<(), Cli
                     out.person, out.sees, out.sees_before, out.accounts, out.accounts_before
                 );
                 if out.household_sees_everything {
-                    println!("every answer about the household shows everything");
+                    println!(
+                        "every answer about the household that names no viewer (medrec mcp \
+                         without --viewer) shows everything"
+                    );
                 }
-            }
+            });
             Ok(())
         }
     }

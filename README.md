@@ -777,8 +777,9 @@ The accounts are the Google accounts that sign in to the app and the hosted
 connector as that person. They are kept in `household.json` in the records
 folder, and no command prints them back. One account signs in as one person.
 `medrec mcp` answers for one person with `--viewer <person>` (or
-`MEDREC_MCP_VIEWER`). Without it, it shows everything only when every member
-who reads is set to see everything.
+`MEDREC_MCP_VIEWER`); one medrec does not know is an error. Without it, it
+shows everything only when every adult is set and every member set sees
+everything, so an adult never set keeps their private items out of it.
 
 ### Provider labels
 

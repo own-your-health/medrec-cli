@@ -253,7 +253,6 @@ pub struct SeesChange {
 /// accounts, before and after.
 #[derive(Debug, Serialize)]
 pub struct SeesOut {
-    pub schema: &'static str,
     pub person: String,
     pub sees_before: &'static str,
     pub sees: &'static str,
@@ -311,7 +310,6 @@ pub fn set_sees(
     let p = h.person(&id).expect("resolved");
     let changed = before != (p.sees, p.accounts.clone());
     let out = SeesOut {
-        schema: "people-sees/v1",
         person: p.id.clone(),
         sees_before: sees_before.as_str(),
         sees: p.sees().as_str(),

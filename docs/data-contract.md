@@ -3680,8 +3680,10 @@ person's answer shows it: no item, part or line is left out, no
 `derived.open`, not a month's `open`). Everyone else (a viewer with
 `private-rules`, an account that matches no one, no sign-in, views without
 `viewers`) gets the private rules below. A reader that cannot tell who
-is asking (`medrec mcp` without `--viewer`) shows everything only when there
-is a viewer and every viewer sees `everything`. Where a person's items sit
+is asking (`medrec mcp` without `--viewer`) shows everything only when every
+adult is a viewer and every viewer sees `everything`; an adult never set keeps
+their private items out of it. A `--viewer` medrec cannot find is an error on
+every call. Where a person's items sit
 (about-another-person, below) is not a private rule, and is the same for all.
 
 Anything that only reads the folder follows the files above and writes

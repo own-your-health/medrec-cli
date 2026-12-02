@@ -6184,6 +6184,12 @@ fn where_everyone_sees_everything_the_household_answer_holds_nothing_back() {
         assert_eq!(tagged(&v), tagged(&before), "{who}");
     }
     assert_eq!(tagged(&every_answer(&alex_as, None)), tagged(&shared));
+    // A viewer medrec does not know is an error, never the private rules
+    // in silence.
+    let nobody = e.tools().with_viewer(Some("Nobody Known".into()));
+    let r = call(&nobody, RECORDS, json!({"kind": "conditions"}));
+    assert!(r.is_error(), "{}", r.text());
+    assert!(r.text().contains("Nobody Known"), "{}", r.text());
 }
 
 /// Where everyone sees everything, an event shows another person's private

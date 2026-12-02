@@ -98,13 +98,21 @@ impl MedrecTools {
 
     /// Whether these answers show everything: each private item with its
     /// tag, nothing left out or counted apart. For a viewer, when they see
-    /// everything (one medrec cannot find sees nothing more); otherwise when
-    /// every viewer of the household does.
-    fn sees_all(&self, h: &Household) -> bool {
+    /// everything (one medrec cannot find is an error); otherwise when
+    /// [`Household::all_see_everything`].
+    fn sees_all(&self, h: &Household) -> Result<bool, ToolError> {
         match &self.viewer {
-            Some(v) => crate::people::resolve(h, v)
-                .is_ok_and(|p| p.sees() == crate::model::Sees::Everything),
-            None => h.all_see_everything(),
+            Some(v) => match crate::people::resolve(h, v) {
+                Ok(p) => Ok(p.sees() == crate::model::Sees::Everything),
+                Err(_) => Err(ToolError::usage(format!(
+                    "the server's viewer `{v}` is no one in this household"
+                ))
+                .with_fix(
+                    "Ask the user to correct medrec mcp's --viewer (or MEDREC_MCP_VIEWER) and \
+                     restart the server",
+                )),
+            },
+            None => Ok(h.all_see_everything()),
         }
     }
 
@@ -1255,7 +1263,7 @@ impl MedrecTools {
         }
         // Household-wide, unless everyone sees everything, a private hit is
         // left out unless the query names it.
-        let shared = person.is_none() && !self.sees_all(&h);
+        let shared = person.is_none() && !self.sees_all(&h)?;
         let mut items = PrivateItems::of(&f, &h, &people::selected(&h, person)?)?;
         items.parts.named(!shared);
         let leave_out = |x: &views::Hit| {
@@ -1368,7 +1376,7 @@ impl MedrecTools {
         let mut items: Vec<Item> = Vec::new();
         // An answer about the whole household keeps the private rules unless
         // everyone who reads sees everything.
-        let shared = person.is_none() && !self.sees_all(&h);
+        let shared = person.is_none() && !self.sees_all(&h)?;
         let mut private = PrivateItems::of(&f, &h, &selected)?;
         private.parts.named(!shared);
         let open = |title: &str| !shared || name.is_some_and(|n| crate::private::names(title, n));
@@ -1967,7 +1975,7 @@ impl MedrecTools {
         let (f, h) = self.open()?;
         let selected = people::selected(&h, person).map_err(person_error)?;
         let fold = name.map(classify::fold);
-        let all = self.sees_all(&h);
+        let all = self.sees_all(&h)?;
         let shared = person.is_none() && !all;
         let mut private = PrivateItems::of(&f, &h, &selected)?;
         private.parts.named(!shared);
@@ -2085,7 +2093,7 @@ impl MedrecTools {
         let mut private = PrivateItems::of(&f, &h, &[&p])?;
         // Unless everyone who reads sees everything, an answer that names
         // no person leaves out what the private rules do.
-        let whole = given(&a.person).is_none() && !self.sees_all(&h);
+        let whole = given(&a.person).is_none() && !self.sees_all(&h)?;
         if let Some(q) = given(&a.person) {
             if people::resolve(&h, q).map_err(person_error)?.id != p.id {
                 return Err(ToolError::usage(format!(

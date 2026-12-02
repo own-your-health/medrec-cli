@@ -123,7 +123,9 @@ jobs:
           retention-days: 3
           if-no-files-found: error
       - name: Attest the macOS archives' build provenance
-        if: runner.os == 'macOS'
+        # A tag's build only: a pull request's or a dispatch's is a dry run
+        # and records nothing.
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/')
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
         with:
           subject-path: |

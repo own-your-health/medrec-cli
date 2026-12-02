@@ -9,12 +9,13 @@ each place, and what medrec does and does not do with them.
 | Where | What | Who reads it |
 |---|---|---|
 | The records folder in Google Drive (`gdrive:<drive profile>/<folder id>`) | Every document, study, raw record, the index and extracted text, notes | The Google account, anyone it shares the folder with, and Google |
-| The macOS Keychain item `piekstra.medrec` | A random 256-bit key, the vault's: nothing else | This Mac's user, through the Keychain's approval for each binary |
+| The macOS Keychain item `piekstra.medrec` | A random 256-bit key, the vault's: nothing else | This Mac's user, through the Keychain's approval for each binary, or (0.9.21 and later) for the `pk-keyread` helper, which hands it to a release-signed medrec (below) |
 | `~/.config/medrec/vault/` | medrec's Drive sign-ins, per Drive profile the OAuth client (id and secret) and the token set (access and refresh), each in its own file sealed with the Keychain item's key (XChaCha20-Poly1305). A file is named by a hash, so no profile name is on disk in the clear | This Mac's user: an owner-only (0700) directory of 0600 files, unreadable without the key. A copy taken elsewhere (a backup, a dotfiles sync) holds the sign-ins sealed; it opens only with this Mac's Keychain item |
 | `~/.config/medrec/drive.json` | Each Drive profile's account email, the scopes Google granted, the client id and when it signed in; no secret. Owner-only (0600) | This Mac's user |
 | `~/.cache/medrec/` (or `$XDG_CACHE_HOME/medrec`) | The read cache (`household.json`, `index.json`, `text.json` and files read recently) and opened copies (`open/`, removed after 12 hours) | This Mac's user; mode 0700 directories and 0600 files |
 | A private temporary directory per command | A document or study being staged before upload; in a backup from Drive to Drive, the one file being copied; a provider's records stream spooled between its export and its filing (`medrec-spool-*`), for as long as a `refresh` pass or a several-member `import` runs; for `reindex`, and for `records fields` and `verify --events` of a folder on Drive, copies of the raw-record folders of the records they read; for `records raw` of a folder on Drive, each raw file, while it is read | This Mac's user (directory `0700`, spool file `0600`); removed when the command ends (a backup's, once each file is uploaded), and a spool whose command was killed is removed by the next export |
 | `~/.config/medrec/config.json` | Each profile's records folder location and settings, and this machine's settings; no secret. Written owner-only (0600). `config.json.pre-profiles` beside it, also 0600, is the file as it was before `profiles migrate` | This Mac's user |
+| `household.json` in the records folder, and `views/views.json` (0.9.21 and later) | With `medrec people sees --add-account`, the Google account emails that sign in to the app and the hosted connector as each household member, and what each member sees of the others' private items | Whoever reads the records folder (above). No command prints an address back |
 | A records folder or backup on a local disk (`init <dir>`, `backup --to <dir>`) | Everything the Drive folder holds | This Mac's user: medrec creates its folders 0700 and its files 0600, and `medrec doctor` warns when anything under the records folder can be read by other users |
 | A study exported with `images export` | That study's DICOM files | This Mac's user; 0700 folders and 0600 files |
 | `~/.cache/medrec/refresh/` | This machine's refresher id (`h_…`, random) and, per folder, the `status.json` it last wrote and when; ids, outcomes and counts, no names. The run lock is in `~/.cache/medrec/locks/`. `medrec cache clear` leaves both, so this Mac stays its folder's refresher | This Mac's user; 0700 directory, 0600 files |
@@ -27,7 +28,18 @@ each place, and what medrec does and does not do with them.
 medrec holds **one kind of credential**: its Google Drive sign-in, sealed in
 its vault with a key only the Keychain holds, never in the clear in a file,
 argv or a log. One Keychain item serves every sign-in, so a new build asks
-for one approval, however many Drive profiles there are. A vault whose key
+for one approval, however many Drive profiles there are. From 0.9.21 medrec
+reads that key through cli-common's `pk-keyread` helper first
+(`~/.local/libexec/pk-keyread`, cli-common's docs/keyread.md). The helper holds
+the item's grant once and hands the key, over a Mach port only medrec holds,
+to a parent signed with cli-common's pinned release certificate, with the
+hardened runtime and the identifier `medrec`, after checking the audit token
+of each message. So a release-signed medrec reads the key with no dialog. A
+local build, a helper that is absent or fails its own check, or an absent item
+falls back to the direct Keychain read and its approval, as before. A declined
+helper dialog fails the read. The Keychain prompt therefore no longer gates a
+new release-signed binary: what gates it is the release certificate, whose key
+only cli-common's `main` signing workflow holds, and the helper's checks. A vault whose key
 is gone (the Keychain item deleted) cannot be read and is not replaced
 while sealed files remain: remove each Drive profile (`medrec drive
 profiles remove <NAME> --force`, which deletes its files without the key),
@@ -112,7 +124,7 @@ The records folder is a plain, private Drive folder without encryption
 |---|---|---|
 | **Google** (the company, its systems, a legal request to it) | The whole folder | Google's terms and law. medrec adds no encryption. Keep the folder private and unshared. |
 | **The Google account** (password, session or recovery taken over) | The whole folder, and the rest of the Drive | 2-Step Verification or a passkey on the account; review "Sharing" on the folder |
-| **medrec's Drive sign-in** (the vault files under `~/.config/medrec/vault/` and the key in the Keychain item) | Under `drive.file`, the files the household's Cloud project's clients created, read and write, the records folder included; under `drive`, the whole Drive. Until revoked, or six months unused | The vault files alone open nothing: they are sealed with the Keychain item's key, and the Keychain asks before a new binary reads it. `medrec drive logout --revoke`, or removing the app in the Google account's third-party connections, revokes the grant for every client of the project, so it signs the own-your-health app out too. |
+| **medrec's Drive sign-in** (the vault files under `~/.config/medrec/vault/` and the key in the Keychain item) | Under `drive.file`, the files the household's Cloud project's clients created, read and write, the records folder included; under `drive`, the whole Drive. Until revoked, or six months unused | The vault files alone open nothing: they are sealed with the Keychain item's key. The Keychain asks before a new binary reads it, except a binary signed with cli-common's release certificate, which `pk-keyread` answers without asking (above): a tampered binary fails the helper's signature check and meets the Keychain prompt. `medrec drive logout --revoke`, or removing the app in the Google account's third-party connections, revokes the grant for every client of the project, so it signs the own-your-health app out too. |
 | **This Mac, unlocked** (malware or someone at the keyboard) | Everything above: the sign-in, the cache, the mounted Drive if Drive for desktop is used | macOS's own protections; lock the screen |
 | **A lost or stolen laptop, powered off or locked** | Nothing while FileVault is on and the account is locked | `medrec doctor` checks FileVault. On loss, revoke medrec's access in the Google account's third-party connections and sign out of the account's sessions. |
 | **A backup copy** (`medrec backup --to`) | The whole folder, as of that backup | It is a second copy with the same contents. Keep it on an encrypted disk, or in a remote as private as the first. |

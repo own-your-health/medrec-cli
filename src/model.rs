@@ -59,12 +59,15 @@ impl Household {
         self.people.iter_mut().find(|p| p.id == id)
     }
 
-    /// Whether every answer about the household shows everything: there is
-    /// at least one viewer, and every viewer sees everything. A household
-    /// with no viewers keeps the private rules.
+    /// Whether an answer that cannot say who asks shows everything: every
+    /// adult is a viewer, and every viewer sees everything. An adult who was
+    /// never set keeps their private items to themselves, whatever the
+    /// others are set to; a child is in their guardians' answers. A
+    /// household with no viewers keeps the private rules.
     pub fn all_see_everything(&self) -> bool {
         let mut viewers = self.people.iter().filter(|p| p.is_viewer()).peekable();
-        viewers.peek().is_some() && viewers.all(|p| p.sees() == Sees::Everything)
+        let adults_set = self.people.iter().all(|p| !p.adult || p.is_viewer());
+        adults_set && viewers.peek().is_some() && viewers.all(|p| p.sees() == Sees::Everything)
     }
 
     pub fn name_of(&self, id: &str) -> String {
@@ -900,6 +903,14 @@ mod tests {
         assert!(
             !one.all_see_everything(),
             "an account alone is the private rules"
+        );
+        let unset_adult = household(json!([
+            person("p_a", json!({"sees": "everything", "adult": true})),
+            person("p_b", json!({"adult": true})),
+        ]));
+        assert!(
+            !unset_adult.all_see_everything(),
+            "an adult never set keeps theirs"
         );
         let p: Person = serde_json::from_value(person("p_a", json!({}))).unwrap();
         let text = serde_json::to_string(&p).unwrap();
