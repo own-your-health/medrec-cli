@@ -113,10 +113,16 @@ pub fn shared_vault() -> Result<Arc<Vault>, CliError> {
     if let Some(v) = held.as_ref() {
         return Ok(Arc::clone(v));
     }
-    let mut v = Vault::new(
-        Keys(pk_cli_auth::vault::keychain_for(BIN)),
-        pk_cli_auth::vault::default_dir(BIN)?,
-    );
+    // `for_binary` reads the key through `pk-keyread` first when this is a
+    // release-signed medrec on its own service, so a new release reads with
+    // no dialog. A test's keychain hooks keep their own store.
+    let mut v = match Keys::test_log() {
+        Some(_) => Vault::new(
+            Keys(pk_cli_auth::vault::keychain_for(BIN)),
+            pk_cli_auth::vault::default_dir(BIN)?,
+        ),
+        None => Vault::for_binary(BIN)?,
+    };
     if let Some(wait) = KEY_READ_BOUND.get() {
         v = v.bound_key_reads(*wait);
     }

@@ -1364,11 +1364,11 @@ dependencies = [
  "md-5 0.10.6",
  "pk-cli-auth",
  "pk-cli-config",
- "pk-cli-core 0.39.2",
+ "pk-cli-core 0.41.0",
  "pk-cli-documents",
  "pk-cli-drive",
  "pk-cli-mcp",
- "pk-cli-secrets 0.39.2",
+ "pk-cli-secrets 0.41.0",
  "pk-cli-selfupdate",
  "pk-med-dicom",
  "pk-med-records",
@@ -1581,14 +1581,15 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-auth"
-version = "0.39.2"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.39.2#4be12e4fb8b00489e8e59b19c622211e2898bf7f"
+version = "0.41.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.41.0#17eebcd9f7dcd43ca748995634a5043e4305d91c"
 dependencies = [
  "chacha20poly1305",
  "clap",
  "getrandom 0.4.3",
- "pk-cli-core 0.39.2",
- "pk-cli-secrets 0.39.2",
+ "pk-cli-core 0.41.0",
+ "pk-cli-secrets 0.41.0",
+ "pk-keyread",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -1602,15 +1603,15 @@ source = "git+https://github.com/piekstra/cli-common?tag=v0.39.1#50d8bc9eb15f577
 
 [[package]]
 name = "pk-cli-buildinfo"
-version = "0.39.2"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.39.2#4be12e4fb8b00489e8e59b19c622211e2898bf7f"
+version = "0.41.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.41.0#17eebcd9f7dcd43ca748995634a5043e4305d91c"
 
 [[package]]
 name = "pk-cli-config"
-version = "0.39.2"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.39.2#4be12e4fb8b00489e8e59b19c622211e2898bf7f"
+version = "0.41.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.41.0#17eebcd9f7dcd43ca748995634a5043e4305d91c"
 dependencies = [
- "pk-cli-core 0.39.2",
+ "pk-cli-core 0.41.0",
  "serde",
  "serde_json",
 ]
@@ -1629,12 +1630,12 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-core"
-version = "0.39.2"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.39.2#4be12e4fb8b00489e8e59b19c622211e2898bf7f"
+version = "0.41.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.41.0#17eebcd9f7dcd43ca748995634a5043e4305d91c"
 dependencies = [
  "clap",
  "libc",
- "pk-cli-buildinfo 0.39.2",
+ "pk-cli-buildinfo 0.41.0",
  "reqwest",
  "serde",
  "serde_json",
@@ -1642,26 +1643,26 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-documents"
-version = "0.39.2"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.39.2#4be12e4fb8b00489e8e59b19c622211e2898bf7f"
+version = "0.41.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.41.0#17eebcd9f7dcd43ca748995634a5043e4305d91c"
 dependencies = [
- "pk-cli-core 0.39.2",
+ "pk-cli-core 0.41.0",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "pk-cli-drive"
-version = "0.39.2"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.39.2#4be12e4fb8b00489e8e59b19c622211e2898bf7f"
+version = "0.41.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.41.0#17eebcd9f7dcd43ca748995634a5043e4305d91c"
 dependencies = [
  "clap",
  "md-5 0.11.0",
  "pk-cli-auth",
  "pk-cli-config",
- "pk-cli-core 0.39.2",
+ "pk-cli-core 0.41.0",
  "pk-cli-http",
- "pk-cli-secrets 0.39.2",
+ "pk-cli-secrets 0.41.0",
  "reqwest",
  "serde",
  "serde_json",
@@ -1670,22 +1671,22 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-http"
-version = "0.39.2"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.39.2#4be12e4fb8b00489e8e59b19c622211e2898bf7f"
+version = "0.41.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.41.0#17eebcd9f7dcd43ca748995634a5043e4305d91c"
 dependencies = [
  "clap",
- "pk-cli-core 0.39.2",
+ "pk-cli-core 0.41.0",
  "reqwest",
  "serde_json",
 ]
 
 [[package]]
 name = "pk-cli-mcp"
-version = "0.39.2"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.39.2#4be12e4fb8b00489e8e59b19c622211e2898bf7f"
+version = "0.41.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.41.0#17eebcd9f7dcd43ca748995634a5043e4305d91c"
 dependencies = [
  "clap",
- "pk-cli-core 0.39.2",
+ "pk-cli-core 0.41.0",
  "rmcp",
  "schemars",
  "serde",
@@ -1711,13 +1712,13 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-secrets"
-version = "0.39.2"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.39.2#4be12e4fb8b00489e8e59b19c622211e2898bf7f"
+version = "0.41.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.41.0#17eebcd9f7dcd43ca748995634a5043e4305d91c"
 dependencies = [
  "clap",
  "core-foundation 0.10.1",
  "keyring",
- "pk-cli-core 0.39.2",
+ "pk-cli-core 0.41.0",
  "rpassword",
  "security-framework 3.7.0",
  "serde",
@@ -1727,16 +1728,28 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-selfupdate"
-version = "0.39.2"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.39.2#4be12e4fb8b00489e8e59b19c622211e2898bf7f"
+version = "0.41.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.41.0#17eebcd9f7dcd43ca748995634a5043e4305d91c"
 dependencies = [
  "clap",
  "flate2",
- "pk-cli-core 0.39.2",
+ "pk-cli-core 0.41.0",
+ "pk-keyread",
  "reqwest",
  "self-replace",
  "serde_json",
  "tar",
+]
+
+[[package]]
+name = "pk-keyread"
+version = "1.0.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.41.0#17eebcd9f7dcd43ca748995634a5043e4305d91c"
+dependencies = [
+ "core-foundation 0.10.1",
+ "libc",
+ "security-framework 3.7.0",
+ "zeroize",
 ]
 
 [[package]]
