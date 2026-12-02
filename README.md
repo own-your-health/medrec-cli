@@ -42,9 +42,12 @@ Or from source (Rust 1.89 or later): `cargo install --git
 https://github.com/own-your-health/medrec-cli --locked`, or `make install` from a
 checkout. medrec keeps its Google Drive sign-ins sealed under
 `~/.config/medrec/vault/`, with the key in one Keychain item
-(`piekstra.medrec`). macOS asks to approve each newly built binary's first
-read of it, once. Make that read right after an install or an update, at the
-screen, and choose "Always Allow":
+(`piekstra.medrec`). A release from 0.9.21 on, release-signed by cli-common's
+signing workflow (`self-update` installs that build where there is one), reads
+the key through cli-common's `pk-keyread` helper, which macOS approves once for
+every release (SECURITY.md). A build that is not release-signed, such as one
+from source, needs macOS to approve its own first read, once. Make that read
+right after an install or an update, at the screen, and choose "Always Allow":
 
 ```sh
 medrec auth key               # reads the key once and says whether macOS asked (auth-key/v1); no profile
@@ -782,6 +785,19 @@ person's JSON (`people show`, `list`, `add`, `edit`) has `account_count`, and no
 `MEDREC_MCP_VIEWER`); one medrec does not know is an error. Without it, it
 shows everything only when every adult is set and every member set sees
 everything, so an adult never set keeps their private items out of it.
+
+### Phrases for a leak check
+
+`medrec phrases` prints the household's rare names, one per line, for a check
+that keeps them out of public files (ppr's phrase index:
+`ppr index source add medrec -- medrec --profile household phrases`). It writes
+nothing. The names are those of people and their aliases, organizations and
+practices, the clinicians and practices records print, documents' practices and
+titles, and visits' titles that no code gives. Each is cut to its first 6 words,
+and kept only with at least 5 letters and digits and a word that is not generic
+("Office Visit" and "Lab Results" are left out, and so is any name a code table
+gives a record). A person whose records do not read stops it with exit 5, and its
+message counts them, never naming one.
 
 ### Provider labels
 

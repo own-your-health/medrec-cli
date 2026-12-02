@@ -625,7 +625,8 @@ impl Toolset for MedrecTools {
                  item per visit, ER trip, stay, test or fill, with the household's share. Items \
                  about mental health, reproductive or sexual health or substance use carry \
                  private, with its area. Where the household's readers see everything, every \
-                 answer has them, tagged. Otherwise an answer about the whole household leaves \
+                 answer has them, tagged: an answer without the private-per-person warning \
+                 includes every private item it matched, each marked private. Otherwise an answer about the whole household leaves \
                  them out (medrec_records and medrec_search then always warn \
                  private-per-person, whether or not any were, never how many), and leaves such \
                  lines out of a claim, an event or a paper's text, which not_shown or hint says; \
