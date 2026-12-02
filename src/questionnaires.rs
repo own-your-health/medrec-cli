@@ -103,36 +103,84 @@ static NAMES: LazyLock<Vec<(Regex, Questionnaire)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// LOINC codes of the questionnaires and of what they ask.
-const CODES: [(Questionnaire, &[&str]); 6] = [
+/// LOINC codes of the questionnaires and of what they ask, each with its LOINC
+/// long common name beside it, as LOINC's license asks of software that
+/// carries its codes. The names are from NLM's Clinical Table Search Service
+/// (`clinicaltables.nlm.nih.gov/api/loinc_items/v3`, `LONG_COMMON_NAME`), read
+/// 2026-11-29. Nothing matches by these names: they are LOINC's, kept beside
+/// its codes.
+const CODES: [(Questionnaire, &[(&str, &str)]); 6] = [
     (
         POSTNATAL,
         &[
-            "71354-5", "71348-7", "71349-5", "71350-3", "71351-1", "71352-9", "71353-7",
+            ("71354-5", "Edinburgh Postnatal Depression Scale [EPDS]"),
+            ("71348-7", "I have felt scared or panicky for no very good reason in the past 7 days [EPDS]"),
+            ("71349-5", "Things have been getting on top of me in the past 7 days [EPDS]"),
+            ("71350-3", "I have been so unhappy that I have had difficulty sleeping in the past 7 days [EPDS]"),
+            ("71351-1", "I have felt sad or miserable in the past 7 days [EPDS]"),
+            ("71352-9", "I have been so unhappy that I have been crying in the past 7 days [EPDS]"),
+            ("71353-7", "The thought of harming myself has occurred to me in the past 7 days [EPDS]"),
         ],
     ),
     (
         DEPRESSION,
         &[
-            "44249-1", "44250-9", "44251-7", "44252-5", "44253-3", "44254-1", "44255-8", "44258-2",
-            "44259-0", "44260-8", "44261-6", "55757-9", "55758-7", "69724-3", "89204-2",
+            ("44249-1", "PHQ-9 quick depression assessment panel [Reported.PHQ]"),
+            ("44250-9", "Little interest or pleasure in doing things in last 2 weeks"),
+            ("44251-7", "Poor appetite or overeating in last 2 weeks [Reported.PHQ]"),
+            ("44252-5", "Trouble concentrating on things, such as reading the newspaper or watching television in last 2 weeks [Reported.PHQ]"),
+            ("44253-3", "Moving or speaking so slowly that other people could have noticed. Or the opposite - being so fidgety or restless that you have been moving around a lot more than usual in last 2 weeks [Reported.PHQ]"),
+            ("44254-1", "Feeling tired or having little energy in last 2 weeks [Reported.PHQ]"),
+            ("44255-8", "Feeling down, depressed, or hopeless in last 2 weeks"),
+            ("44258-2", "Feeling bad about yourself - or that you are a failure or have let yourself or your family down in last 2 weeks [Reported.PHQ]"),
+            ("44259-0", "Trouble falling or staying asleep, or sleeping too much in last 2 weeks [Reported.PHQ]"),
+            ("44260-8", "Thoughts that you would be better off dead, or of hurting yourself in some way in last 2 weeks [Reported.PHQ]"),
+            ("44261-6", "Patient Health Questionnaire 9 item (PHQ-9) total score [Reported]"),
+            ("55757-9", "Patient Health Questionnaire 2 item (PHQ-2) [Reported]"),
+            ("55758-7", "Patient Health Questionnaire 2 item (PHQ-2) total score [Reported]"),
+            ("69724-3", "Patient Health Questionnaire 4 item (PHQ-4) [Reported]"),
+            ("89204-2", "Patient Health Questionnaire-9: Modified for Teens total score [Reported.PHQ.Teen]"),
         ],
     ),
-    (SUICIDE, &["93373-9"]),
+    (
+        SUICIDE,
+        &[
+            ("93373-9", "Columbia - suicide severity rating scale screener - recent [C-SSRS]"),
+        ],
+    ),
     (
         ANXIETY,
         &[
-            "69737-5", "70274-6", "69725-0", "68509-9", "69733-4", "69734-2", "69735-9", "69689-8",
-            "69736-7",
+            ("69737-5", "Generalized anxiety disorder 7 item (GAD-7)"),
+            ("70274-6", "Generalized anxiety disorder 7 item (GAD-7) total score [Reported.PHQ]"),
+            ("69725-0", "Feeling nervous, anxious or on edge in last 2 weeks"),
+            ("68509-9", "Not able to stop or control worrying in the last 2 weeks"),
+            ("69733-4", "Worrying too much about different things in last 2 weeks [Reported.PHQ]"),
+            ("69734-2", "Trouble relaxing in last 2 weeks [Reported.PHQ]"),
+            ("69735-9", "Being so restless that it is hard to sit still in last 2 weeks [Reported.PHQ]"),
+            ("69689-8", "Becoming easily annoyed or irritable in last 4 weeks [Reported.PHQ]"),
+            ("69736-7", "Feeling afraid as if something awful might happen in last 2 weeks [Reported.PHQ]"),
         ],
     ),
     (
         ALCOHOL,
         &[
-            "72109-2", "75626-2", "72110-0", "75624-7", "68518-0", "68519-8", "68520-6",
+            ("72109-2", "Alcohol Use Disorder Identification Test - Consumption [AUDIT-C]"),
+            ("75626-2", "Total score [AUDIT-C]"),
+            ("72110-0", "Alcohol Use Disorder Identification Test [AUDIT]"),
+            ("75624-7", "Total score [AUDIT]"),
+            ("68518-0", "How often do you have a drink containing alcohol"),
+            ("68519-8", "How many standard drinks containing alcohol do you have on a typical day"),
+            ("68520-6", "How often do you have 6 or more drinks on 1 occasion"),
         ],
     ),
-    (TOBACCO, &["72166-2", "11367-0"]),
+    (
+        TOBACCO,
+        &[
+            ("72166-2", "Tobacco smoking status"),
+            ("11367-0", "History of Tobacco use"),
+        ],
+    ),
 ];
 
 /// The questionnaire a result, a report or a paper is of, by its code, else by
@@ -141,7 +189,9 @@ pub fn of(name: &str, code: Option<&Code>) -> Option<Questionnaire> {
     let loinc = code.filter(|c| c.system.as_deref() == Some(LOINC));
     let coded = loinc.and_then(|c| c.code.as_deref()).and_then(|c| {
         let mut kinds = CODES.iter();
-        kinds.find(|(_, codes)| codes.contains(&c)).map(|(q, _)| *q)
+        kinds
+            .find(|(_, codes)| codes.iter().any(|(code, _)| *code == c))
+            .map(|(q, _)| *q)
     });
     let names = std::iter::once(name).chain(code.and_then(|c| c.display.as_deref()));
     coded.or_else(|| {

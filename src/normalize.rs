@@ -21,9 +21,17 @@ pub const RXNORM: &str = "http://www.nlm.nih.gov/research/umls/rxnorm";
 pub const CVX: &str = "http://hl7.org/fhir/sid/cvx";
 /// The field of a result that holds its parts.
 pub const COMPONENTS: &str = "components";
-/// The two parts of a blood pressure, by their LOINC codes.
+/// The two parts of a blood pressure, by their LOINC codes, each with its LOINC
+/// long common name beside it (`SYSTOLIC_NAME`, `DIASTOLIC_NAME`), as LOINC's
+/// license asks of software that carries its codes: from NLM's Clinical Table
+/// Search Service (`LONG_COMMON_NAME`), read 2026-11-29. Nothing matches by
+/// the names.
 const SYSTOLIC: &str = "8480-6";
+#[allow(dead_code)]
+const SYSTOLIC_NAME: &str = "Systolic blood pressure";
 const DIASTOLIC: &str = "8462-4";
+#[allow(dead_code)]
+const DIASTOLIC_NAME: &str = "Diastolic blood pressure";
 pub const NDC: &str = "http://hl7.org/fhir/sid/ndc";
 
 /// Each kind's `fields`, as data-contract.md's table lists them: a reader
