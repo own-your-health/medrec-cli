@@ -42,9 +42,12 @@ Or from source (Rust 1.89 or later): `cargo install --git
 https://github.com/own-your-health/medrec-cli --locked`, or `make install` from a
 checkout. medrec keeps its Google Drive sign-ins sealed under
 `~/.config/medrec/vault/`, with the key in one Keychain item
-(`piekstra.medrec`). macOS asks to approve each newly built binary's first
-read of it, once. Make that read right after an install or an update, at the
-screen, and choose "Always Allow":
+(`piekstra.medrec`). A release from 0.9.21 on, release-signed by cli-common's
+signing workflow (`self-update` installs that build where there is one), reads
+the key through cli-common's `pk-keyread` helper, which macOS approves once for
+every release (SECURITY.md). A build that is not release-signed, such as one
+from source, needs macOS to approve its own first read, once. Make that read
+right after an install or an update, at the screen, and choose "Always Allow":
 
 ```sh
 medrec auth key               # reads the key once and says whether macOS asked (auth-key/v1); no profile
