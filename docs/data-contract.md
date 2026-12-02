@@ -344,9 +344,9 @@ only a display.
 
 **Record**, one normalized clinical fact: `id`, `kind` (`encounter`,
 `result`, `report`, `condition`, `medication`, `allergy`, `immunization`,
-`procedure`, `coverage`, `claim`, from 0.9.14 `message`, and from 0.9.15 `bill`
-and `payment`), `key` (kind, code and date, so the same
-fact from two sources is one record; a fill, a claim, a message, a bill and a payment are keyed by their
+`procedure`, `coverage`, `claim`, from 0.9.14 `message`, from 0.9.15 `bill`
+and `payment`, and from 0.9.23 `wearable`), `key` (kind, code and date, so the same
+fact from two sources is one record; a fill, a claim, a message, a bill, a payment and a wearable's value are keyed by their
 identity instead, below), `date`, `code` (`{system, code,
 display}`), `display`, `status`, `fields` (kind-specific, with FHIR element
 names), `providers`, `words`, `errors`, `fields_from`, `lists` and `listed_by`
@@ -492,6 +492,14 @@ The last column is the FHIR element the value comes from.
 | `payment` | `identifier` | `system\|value` | `paymentIdentifier`, else the first `identifier` |
 | `payment` | `refund_of` | `system\|value` | a `detail.predecessor` |
 | `payment` | `detail` | a list of `{type, request, date, amount, bill, visit}`, below | `detail` |
+| `wearable` | `when` | as written | `effectiveDateTime` or `effectivePeriod.start` |
+| `wearable` | `value` | as a result's (0.9.23 and later) | `valueQuantity` and the others a result reads |
+| `wearable` | `components` | as a result's | each `component` with a code and a value |
+| `wearable` | `data_type` | googlehealth's name of the data type (`steps`, `sleep`, `weight`...) | the `data-type` extension |
+| `wearable` | `civil_date` | `YYYY-MM-DD`: the day it is of; the record's `date` | the `civil-date` extension |
+| `wearable` | `period` | `{start, end}` | `effectivePeriod` |
+| `wearable` | `session` | `true` for a sleep or an exercise session, `false` for a daily value or a reading | `meta.tag` `wearable-session` |
+| `wearable` | `note` | text (`Main sleep`, `Nap`) | first `note.text` |
 
 **Messages** (0.9.14 and later). A Communication is a `message`: what a
 portal's message says, read as it is. Its `display` is its `topic`, else
@@ -3306,6 +3314,57 @@ records and the pharmacy claims a fill is joined from ("Standing",
   medicine that is private whole; an answer about one person has them all. Each of the
   medicine's records and fills carries the same fields.
 
+### Wearables (`wearables.json`, `medrec-wearables/v1`, 0.9.23 and later)
+
+A watch's or band's data, as googlehealth exports it: one series of daily
+values per data type, and the sessions (sleep and exercise). Every person
+has one, with empty lists when they have none. It is made from the whole of
+the person's `index.json` (its `wearable` records). Wearable records show
+nowhere else: not in the record and timeline shards, search, `tests.json`,
+`summary.json` (nor its counts), `events.json`, the changes history, the
+people row's `records` or `views.json`'s `records` counts.
+
+```json
+{"schema": "medrec-wearables/v1", "person": "p_…",
+ "series": [{
+   "type": "weight", "code": {"system": "http://loinc.org", "code": "29463-7",
+   "display": "Body weight"}, "name": "Body weight", "unit": "kg",
+   "points": [
+     {"id": "r_1…", "date": "2026-03-02", "value": 70, "time": "2026-03-02T07:00:00-05:00"},
+     {"id": "r_2…", "date": "2026-03-02", "value": 70.4, "time": "2026-03-02T19:30:00-05:00"}]},
+  {"type": "daily-oxygen-saturation", "code": {…}, "name": "…", "unit": "%",
+   "points": [{"id": "r_3…", "date": "2026-03-02", "value": 96,
+     "parts": [{"name": "Lower bound", "value": 94, "unit": "%"}]}]}],
+ "sessions": [{
+   "id": "r_4…", "type": "sleep", "name": "Sleep duration", "date": "2026-03-03",
+   "start": "2026-03-02T23:10:00-05:00", "end": "2026-03-03T06:40:00-05:00",
+   "value": 400, "unit": "min", "note": "Main sleep",
+   "parts": [{"name": "Deep sleep duration", "value": 100, "unit": "min"}]}]}
+```
+
+- `series`: one per `type`, by `type`. Its `code` and `name` are its first
+  point's record's; `unit` is that point's. `points` are oldest first, by
+  `date`, then by time.
+- A point: `id` (its record), `date` (the day it is of), `value` (a number,
+  or what the source gave), `time` where the source gives a time of day (a
+  reading: weight, body fat), `parts` where it has components
+  (`{name, value, unit}`). A day has one point per daily value, and one per
+  reading: two weighings of a day are two points.
+- `sessions`: oldest first. `date` is the day it is of (a night's sleep is of
+  the morning it ends on), `start` and `end` its period, `value` and `unit`
+  its duration, `note` the source's, `parts` as a point's. Two sessions of a
+  day (a nap) are two.
+- Types are googlehealth's names: `sleep` and `exercise` (sessions); daily
+  values `daily-resting-heart-rate`, `heart-rate`,
+  `daily-heart-rate-variability`, `daily-oxygen-saturation`,
+  `daily-respiratory-rate`, `daily-sleep-temperature-derivations`,
+  `daily-vo2-max`, `steps`, `distance`, `floors`, `active-energy-burned`,
+  `active-minutes`, `active-zone-minutes`; readings `weight` and `body-fat`;
+  sessions also `electrocardiogram` and `irregular-rhythm-notification`. A
+  reader shows a type it does not know by its `name`.
+- Samples within a day are never filed (Import input), so nothing in it is
+  finer than a day's value, a reading or a session.
+
 ### Changes (`changes.json`, `medrec-changes-index/v1`, and `changes-YYYY-MM.json`, `medrec-changes/v1`, 0.9.19 and later)
 
 The history of a person's data updates: what each write added, changed and
@@ -3688,6 +3747,13 @@ adult is a viewer and every viewer sees `everything`; an adult never set keeps
 their private items out of it. A `--viewer` medrec cannot find is an error on
 every call. Where a person's items sit
 (about-another-person, below) is not a private rule, and is the same for all.
+
+**Wearables (0.9.23 and later).** A `wearable` record is in `index.json` but
+in no answer but its own: `medrec wearables`, `medrec_records` kind
+`wearables` (one person; the last 31 days of what there is unless `since`
+or `until`), and `wearables.json`. A reader that reads `index.json` itself
+leaves records of kind `wearable` out of everything else, as `medrec`'s
+views do. Wearable data is never part of an answer about the household.
 
 Anything that only reads the folder follows the files above and writes
 nothing but `_requests/` (the app, by that section's rules). A reader that
@@ -4147,6 +4213,13 @@ its human output gives each reason with its types, says their records may
 be incomplete, and counts only the other skips. Both fields drop control
 characters and the invisible format characters that reorder or hide text
 (bidi overrides, zero-width marks).
+
+A wearable's Observation (0.9.23 and later) is one with a `meta.tag` of
+system `https://github.com/own-your-health/googlehealth-cli/fhir/tag`. Tagged
+`wearable-daily` or `wearable-session`, it is filed as a `wearable` record.
+Tagged anything else (a sample within a day), it is not filed, nor its raw
+file written: medrec adds a skip `{resource_type: "Observation", id, code:
+"unsupported", reason: "intraday wearable data is not filed"}`.
 
 `medrec import --json` prints `import/v1`: `import` (the ImportRun's id),
 `person`, `person_name`, `cli`, `cli_version`, `organization`,

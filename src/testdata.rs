@@ -162,6 +162,30 @@ pub fn stream_with_messages() -> String {
     lines.join("\n") + "\n"
 }
 
+/// googlehealth's invented stream (tests/fixtures/wearables): daily values,
+/// readings and sessions, some repeated on a day, and one sample within a day.
+pub const WEARABLES: &str = include_str!("../tests/fixtures/wearables/wearables.ndjson");
+
+/// [`STREAM`] with [`WEARABLES`]' Observations, as of its patient, before its
+/// trailer, which counts them.
+pub fn stream_with_wearables() -> String {
+    let mut lines: Vec<String> = STREAM.lines().map(str::to_string).collect();
+    let mut trailer: serde_json::Value = serde_json::from_str(&lines.pop().unwrap()).unwrap();
+    let head: serde_json::Value = serde_json::from_str(lines.first().unwrap()).unwrap();
+    let patient = head["patient"]["id"].as_str().unwrap().to_string();
+    let body: Vec<&str> = WEARABLES.lines().skip(1).collect();
+    let body = &body[..body.len() - 1];
+    let n = trailer["counts"]["Observation"].as_u64().unwrap_or(0);
+    trailer["counts"]["Observation"] = (n + body.len() as u64).into();
+    for l in body {
+        let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+        v["subject"]["reference"] = format!("Patient/{patient}").into();
+        lines.push(v.to_string());
+    }
+    lines.push(trailer.to_string());
+    lines.join("\n") + "\n"
+}
+
 /// A provider's own bill (Invoice), its account, a statement that names it,
 /// and two payments: one of the bill, one at its visit.
 pub const PAYMENTS: &str = include_str!("../tests/fixtures/stream/payments.ndjson");

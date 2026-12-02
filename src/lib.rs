@@ -72,6 +72,7 @@ pub mod version;
 pub mod view;
 pub mod viewfiles;
 pub mod views;
+pub mod wearables;
 pub mod xml;
 
 /// Create `path` owner-only (0600) and write `bytes`; never replaces a file.

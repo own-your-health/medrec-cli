@@ -78,6 +78,7 @@ const EVERY_PERSON: &[&str] = &[
     crate::standing::FILE,
     crate::medicines::FILE,
     crate::history::FILE,
+    crate::wearables::FILE,
     SEARCH_PARTS,
 ];
 
@@ -106,6 +107,8 @@ struct Loaded {
     text_md5: Option<String>,
     idx: PersonIndex,
     texts: PersonText,
+    /// `wearables.json`, made from the whole index: the shown one has none.
+    wearables: Vec<u8>,
 }
 
 /// `views/views.json`.
@@ -637,6 +640,11 @@ fn make(
             Some(t) => parse(t, &trel)?,
             None => PersonText::new(&p.id),
         };
+        let wearables = json(&crate::wearables::build(
+            &p.id,
+            &idx,
+            &crate::wearables::Ask::default(),
+        ));
         let idx = crate::about::shown(p, idx);
         let md5 = |t: &Option<String>| t.as_deref().map(|t| md5_hex(t.as_bytes()));
         loaded.insert(
@@ -646,6 +654,7 @@ fn make(
                 text_md5: md5(&ttext),
                 idx,
                 texts,
+                wearables,
             },
         );
         Ok(())
@@ -869,6 +878,7 @@ fn make(
             me.index_md5.clone(),
             me.text_md5.clone(),
             from,
+            me.wearables.clone(),
             &mut files,
         )?;
         made_from.push((crate::labels::state_rel(p), v.provider_state.clone()));
@@ -1429,12 +1439,14 @@ pub(crate) fn person(
     index_md5: Option<String>,
     text_md5: Option<String>,
     from: EventsFrom,
+    wearables: Vec<u8>,
     out: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<PersonViews, CliError> {
     let dir = format!("{DIR}/{}", p.id);
     let mut put = |name: &str, bytes: Vec<u8>| {
         out.insert(format!("{dir}/{name}"), bytes);
     };
+    put(crate::wearables::FILE, wearables);
     put("events.json", json(&from.events));
     put("bills.json", json(&from.bills));
     put("private.json", json(&from.private));
@@ -2295,6 +2307,7 @@ pub(crate) mod tests {
                 provider_state: None,
                 directory: None,
             },
+            Vec::new(),
             &mut out,
         )
         .unwrap();

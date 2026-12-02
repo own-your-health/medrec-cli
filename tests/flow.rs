@@ -5863,3 +5863,155 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
     assert!(month_views() > 0);
     let _ = std::fs::remove_dir_all(&e.root);
 }
+
+/// A wearable's daily values and sessions are filed, each on its own (two
+/// weighings of a day are two), and shown only in their own view: not in
+/// results, the timeline, search, the summary or the views' record files. A
+/// sample within a day is refused.
+#[test]
+fn wearables_are_filed_apart_and_shown_only_in_their_own_view() {
+    let base = Env::new("wearables");
+    setup(&base);
+    let e = provider_env(&base, &medrec::testdata::stream_with_wearables());
+    let r = e.ok(&[
+        "import",
+        "--from",
+        "fakeprov",
+        "--from-profile",
+        "adult1",
+        "--patient",
+        "pat-0001",
+        "--person",
+        "Robin",
+    ]);
+    // The stream's own skip, and the sample within a day.
+    assert_eq!(r["skipped"], 2, "{r}");
+    let raw = e
+        .records()
+        .join("Robin Testperson/Records/fakeprov-example-health/Observation");
+    assert!(!raw.join("gh-hr-sample0001.json").exists());
+    assert!(raw.join("gh-weight-weight0002.json").exists());
+
+    let mut idx = None;
+    for entry in std::fs::read_dir(e.records()).unwrap() {
+        if let Ok(t) = std::fs::read_to_string(entry.unwrap().path().join("index.json")) {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if !v["records"].as_array().unwrap().is_empty() {
+                idx = Some(v);
+            }
+        }
+    }
+    let idx = idx.unwrap();
+    let records = idx["records"].as_array().unwrap();
+    let worn: Vec<&Value> = records.iter().filter(|r| r["kind"] == "wearable").collect();
+    assert_eq!(worn.len(), 26);
+    assert!(!records
+        .iter()
+        .any(|r| r["kind"] == "result" && r["key"].as_str().unwrap_or("").contains("gh-")));
+    // A night's sleep is of the morning it ends on.
+    let sleep = worn
+        .iter()
+        .find(|r| r["fields"]["data_type"] == "sleep" && r["fields"]["note"] == "Main sleep")
+        .unwrap();
+    assert_eq!(sleep["date"], sleep["fields"]["civil_date"]);
+
+    let w = e.ok(&["wearables", "--person", "Robin"]);
+    assert_eq!(w["schema"], "wearables/v1");
+    let series = w["series"].as_array().unwrap();
+    let of = |t: &str| series.iter().find(|s| s["type"] == t).unwrap();
+    let weight = of("weight")["points"].as_array().unwrap();
+    assert_eq!(weight.len(), 2);
+    assert_eq!(weight[0]["date"], weight[1]["date"]);
+    assert!(weight
+        .iter()
+        .all(|p| p["time"].is_string() && p["id"].is_string()));
+    assert_eq!(of("steps")["points"].as_array().unwrap().len(), 2);
+    assert!(!of("steps")["unit"].is_null());
+    let sessions = w["sessions"].as_array().unwrap();
+    let n = |t: &str| sessions.iter().filter(|s| s["type"] == t).count();
+    assert_eq!((n("sleep"), n("exercise")), (3, 2));
+    assert!(sessions.iter().any(|s| s["note"] == "Nap"));
+    let points: usize = series
+        .iter()
+        .map(|s| s["points"].as_array().unwrap().len())
+        .sum();
+    assert_eq!(points + sessions.len(), 26);
+    // Narrowed by type and days.
+    let one = e.ok(&[
+        "wearables",
+        "--person",
+        "Robin",
+        "--type",
+        "steps",
+        "--since",
+        "2026-03-02",
+    ]);
+    assert_eq!(one["series"].as_array().unwrap().len(), 1);
+    assert_eq!(one["series"][0]["points"].as_array().unwrap().len(), 1);
+    assert!(one["sessions"].as_array().unwrap().is_empty());
+    // One person, and only daily values and sessions.
+    assert_eq!(e.run(&["wearables"]).status.code(), Some(2));
+    assert_eq!(
+        e.run(&[
+            "wearables",
+            "--person",
+            "Robin",
+            "--type",
+            "heart-rate-intraday"
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+
+    // Nowhere else.
+    let said = |args: &[&str]| e.ok(args).to_string();
+    for args in [
+        &["timeline", "--person", "Robin"][..],
+        &["results"][..],
+        &["search", "sleep"][..],
+        &["search", "steps"][..],
+    ] {
+        let out = said(args);
+        assert!(
+            !out.contains("gh-") && !out.contains("wearable"),
+            "{args:?}: {out}"
+        );
+    }
+    e.ok(&["views", "write"]);
+    let h: Value =
+        serde_json::from_str(&std::fs::read_to_string(e.records().join("household.json")).unwrap())
+            .unwrap();
+    let robin = h["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Robin Testperson")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let views: Value = serde_json::from_str(
+        &std::fs::read_to_string(e.records().join("views/views.json")).unwrap(),
+    )
+    .unwrap();
+    let dir = e.records().join("views").join(&robin);
+    let files = views["people"][&robin]["files"].as_object().unwrap();
+    let stored = |name: &str| {
+        let md5 = files[name].as_str().unwrap();
+        dir.join(medrec::viewfiles::stored_name(name, md5))
+    };
+    let view: Value =
+        serde_json::from_str(&std::fs::read_to_string(stored("wearables.json")).unwrap()).unwrap();
+    assert_eq!(view["sessions"].as_array().unwrap().len(), sessions.len());
+    assert_eq!(view["series"].as_array().unwrap().len(), series.len());
+    for name in files.keys().filter(|n| *n != "wearables.json") {
+        let text = String::from_utf8_lossy(&std::fs::read(stored(name)).unwrap()).into_owned();
+        assert!(!text.contains("\"wearable\""), "{name}");
+        assert!(!text.contains("Sleep duration"), "{name}");
+    }
+    let mine = &views["people"][&robin];
+    assert!(mine["files"]["wearables.json"].is_string(), "{mine}");
+    assert!(mine["records"].get("wearable").is_none(), "{mine}");
+    let _ = std::fs::remove_dir_all(&e.root);
+}

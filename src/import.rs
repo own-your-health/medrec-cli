@@ -721,8 +721,23 @@ fn file_streamed(
         trailer,
         mut resources,
         binaries,
-        skipped: skipped_large,
+        skipped: mut skipped_large,
     } = streamed;
+    // A wearable's samples within a day are refused: only its daily values
+    // and sessions are filed (crate::wearables).
+    resources.retain(|r| {
+        let refused = r.resource_type == "Observation"
+            && r.value().is_ok_and(|v| crate::wearables::intraday(&v));
+        if refused {
+            skipped_large.push(Skip::resource(
+                "Observation",
+                r.id.clone(),
+                pk_med_records::stream::skip::UNSUPPORTED,
+                "intraday wearable data is not filed",
+            ));
+        }
+        !refused
+    });
     // A C-CDA's sections, as the resources a FHIR source gives for them.
     let ccda = from_ccda(&mut resources, &binaries, &header.patient.id);
 
