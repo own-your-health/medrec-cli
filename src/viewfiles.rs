@@ -59,7 +59,9 @@ const BUILD: &str = env!("BUILD_COMMIT");
 /// 0.9.19 `changes-YYYY-MM.json`, whose entries name private ids, and whose
 /// `open` it uses for the household; 0.9.20 the card charges of `bills.json`
 /// and `private.json` (`cards`, `unjudged_cards`), which a reader holds back
-/// from the household.
+/// from the household, and `changes.json` months with `open` and no
+/// `counts`, whose `at` is absent when nothing in them is open: a shared
+/// screen skips such a month.
 pub const READER: &str = "0.9.20";
 
 /// The views every person has. A person whose `views.json` entry lacks

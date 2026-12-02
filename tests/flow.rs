@@ -5652,9 +5652,10 @@ fn each_update_is_kept_in_the_history_with_what_it_changed() {
     assert_eq!(index["schema"], "medrec-changes-index/v1");
     let month = index["months"][0]["month"].as_str().unwrap().to_string();
     assert_eq!(
-        index["months"][0]["counts"]["changed"]["condition"], 1,
+        index["months"][0]["open"]["changed"]["condition"], 1,
         "{index}"
     );
+    assert!(index["months"][0].get("counts").is_none(), "{index}");
     let shown = find(&format!("changes-{month}"));
     assert_eq!(shown["schema"], "medrec-changes/v1");
     assert_eq!(

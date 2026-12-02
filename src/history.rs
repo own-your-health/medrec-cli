@@ -1169,34 +1169,40 @@ pub fn views(
     let mut index = Vec::new();
     let mut files = Vec::new();
     for m in months.iter().take(MONTHS) {
-        let mut counts = Counts::default();
+        // The index gives only what is open (0.9.20): beside it, the whole
+        // counts would tell how much of the month is private. The month's
+        // own entries keep both.
         let mut open_counts = Counts::default();
+        // The newest entry with anything open: an update of only what is
+        // private gives the index no time, as it gives it no count.
+        let mut open_at: Option<Value> = None;
         let entries: Vec<Value> = m
             .entries
             .iter()
             .map(|e| e.without(hidden))
             .filter(Entry::tells)
             .map(|e| {
-                let e = &e;
-                counts.add(&e.counts);
-                let v = shown(e, private);
+                let v = shown(&e, private);
                 if let Ok(c) = serde_json::from_value::<Counts>(v["open"]["counts"].clone()) {
+                    if !c.is_empty() && open_at.is_none() {
+                        open_at = Some(v["at"].clone());
+                    }
                     open_counts.add(&c);
                 }
                 v
             })
             .collect();
-        // A month of only what is hidden is in no view, and its newest
-        // entry is the newest shown.
-        let Some(at) = entries.first().map(|e| e["at"].clone()) else {
+        // A month of only what is hidden is in no view.
+        if entries.is_empty() {
             continue;
-        };
-        index.push(json!({
-            "month": m.month,
-            "at": at,
-            "counts": counts,
-            "open": open_counts,
-        }));
+        }
+        // `at` is the newest entry's with anything open, absent when none
+        // is: a shared screen skips a month whose `open` counts nothing.
+        let mut month = json!({"month": m.month, "open": open_counts});
+        if let Some(at) = open_at {
+            month["at"] = at;
+        }
+        index.push(month);
         files.push((
             format!("changes-{}.json", m.month),
             json!({"schema": SCHEMA, "person": pid, "month": m.month, "entries": entries}),
@@ -1301,7 +1307,7 @@ mod tests {
             dropped: Vec::new(),
         };
         let (index, files) = views("p_test", &[m], &private, &BTreeSet::new());
-        assert_eq!(index["months"][0]["counts"]["added"]["condition"], 2);
+        assert!(index["months"][0].get("counts").is_none(), "{index}");
         assert_eq!(index["months"][0]["open"]["added"]["condition"], 1);
         assert_eq!(files[0].0, "changes-2026-03.json");
         assert!(files[0].1["entries"][0].get("kinds").is_none());
@@ -1647,7 +1653,38 @@ mod tests {
         let (index, files) = views("p_test", &[hidden_only, only, m], &BTreeSet::new(), &hidden);
         let months = index["months"].as_array().unwrap();
         assert_eq!(months.len(), 1, "{index}");
-        assert_eq!(months[0]["at"], "2026-03-02T10:00:00Z", "{index}");
+        // Its one entry shown names nothing, so nothing in it is open.
+        assert!(months[0].get("at").is_none(), "{index}");
         assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn the_index_gives_no_time_of_an_update_of_only_what_is_private() {
+        let with = |e: &mut Entry, at: &str, id: &str| {
+            e.at = at.into();
+            e.records = Some(Items {
+                added: vec![id.into()],
+                ..Items::default()
+            });
+            e.kinds = BTreeMap::from([(id.into(), "condition".into())]);
+        };
+        let mut m = month("2026-03", &["g_private", "g_open"]);
+        with(&mut m.entries[0], "2026-03-20T10:00:00Z", "r_private");
+        with(&mut m.entries[1], "2026-03-02T10:00:00Z", "r_open");
+        let mut only = month("2026-04", &["g_alone"]);
+        with(&mut only.entries[0], "2026-04-09T10:00:00Z", "r_private");
+        let private = BTreeSet::from(["r_private".to_string()]);
+        let (index, files) = views("p_test", &[only, m], &private, &BTreeSet::new());
+        let months = index["months"].as_array().unwrap();
+        assert_eq!(months.len(), 2, "{index}");
+        // A month of only what is private: no time, and nothing open.
+        assert!(months[0].get("at").is_none(), "{index}");
+        assert_eq!(months[0]["open"], json!({}), "{index}");
+        // Else its newest update with anything open.
+        assert_eq!(months[1]["at"], "2026-03-02T10:00:00Z", "{index}");
+        assert_eq!(months[1]["open"]["added"]["condition"], 1, "{index}");
+        assert!(months[1].get("counts").is_none(), "{index}");
+        // The person's own month files keep every entry.
+        assert_eq!(files[1].1["entries"].as_array().unwrap().len(), 2);
     }
 }

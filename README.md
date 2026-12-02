@@ -744,7 +744,7 @@ medrec private reset <record id> --clinician    # back to the rules for them
 A claim of several services, a paper and an event stay open when only a part of
 them is private. That part (a claim's line, its diagnosis or its payer's note, a
 line of a paper's text, what an event says by them) is left out where private
-items are, with a count such as "1 service not shown", and the amounts stay.
+items are, with a line such as "services not shown", and the amounts stay.
 `medrec private list` lists the items with one, and `medrec private unmark` shows
 all of one.
 
@@ -1079,11 +1079,14 @@ supported.
 | `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills` (statements, and from 0.9.15 a source's own bills, kind `bill` with `fields.papers` its statements' ids, and from 0.9.20 each card charge `bills cards --write` kept, kind `payment` with its `c_` id, titled `Card charge <amount> <currency>`, `source` the shop and `detail` what it paid; never the card's digits, and in an answer about the whole household not a private one), `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due) or `changes` (0.9.19 and later: each data update, newest first, with what it added, changed and removed and what that moved; about the whole household, its `open` counts alone, and no update of nothing open); `medications` (0.9.18 and later) carry `fields.derived`, worked out by medrec (runs out, next refill, paid by year, gaps), and in a detailed answer `fields.fills` and `fields.changes`; an answer about the whole household works them out without private fills, lists none, and says nothing of a medicine that is private whole; `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended, nor for `changes`), and conditions, allergies and medicines say what each source says of them ("What is current") |
 | `medrec_document` | A filed document's extracted text, in parts of up to 16,000 characters, with page breaks marked, and its `labeled` lines, a line each and at most 20: a bill's amount due, and (0.9.12 and later) the follow-ups and drugs its labeled lines give, a drug "from a paper" |
 
-Private items (above) are left out of an answer about the whole household,
-whose warnings say how many. An answer about one person includes them, and
+Private items (above) are left out of an answer about the whole household.
+Every such answer from `medrec_records` and `medrec_search` carries the same
+warning, `private-per-person` ("Private items show only in their person's own
+answers."), whether or not it left anything out, and none says how many
+(0.9.20 and later). An answer about one person includes them, and
 so does one that names the item ("sertraline", not "tablets"), each marked
 `private` with its area. The private part of an open item is left out too, and
-`not_shown` says how much; `medrec_document` gives a paper's text without its
+`not_shown` names its kinds, never how many; `medrec_document` gives a paper's text without its
 private lines, and its `labeled` lines without a follow-up or drug private by
 what it says, unless `person` names its person.
 

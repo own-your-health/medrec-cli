@@ -456,11 +456,12 @@ fn a_sources_bill_is_listed_with_the_bills() {
             .as_array()
             .into_iter()
             .flatten()
-            .any(|w| w["code"] == "private-left-out")
+            .any(|w| w["code"] == "private-per-person")
     };
     let open = call(&t, RECORDS, json!({"kind": "bills"}));
     let open = assert_fits(&t, RECORDS, &open).clone();
-    assert!(!left_out(&open), "{open}");
+    // Household-wide, the line is there whether or not anything is private.
+    assert!(left_out(&open), "{open}");
     assert!(
         open.to_string().contains(card["id"].as_str().unwrap()),
         "{open}"
@@ -869,7 +870,7 @@ fn linked_letters_and_studies_follow_what_is_private() {
             .as_array()
             .into_iter()
             .flatten()
-            .any(|w| w["code"] == "private-left-out")
+            .any(|w| w["code"] == "private-per-person")
     };
     for (word, id, held) in [
         ("zebrafish", "d_linkedletteraaaaaaaa", true),
@@ -949,7 +950,7 @@ fn private_items_stay_out_of_household_wide_answers_unless_asked_about() {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|w| w["code"] == "private-left-out")
+            .find(|w| w["code"] == "private-per-person")
             .map(|w| w["message"].as_str().unwrap().to_string())
     };
     let item = |v: &Value, id: &str| -> Value {
@@ -962,15 +963,18 @@ fn private_items_stay_out_of_household_wide_answers_unless_asked_about() {
             .clone()
     };
 
-    // Household-wide: left out, and the warning says how many.
+    // Household-wide: left out, and the warning never says how many.
     let v = ask(RECORDS, json!({"kind": "conditions"}));
     assert!(!ids(&v).contains(&smoking.to_string()), "{v}");
     assert!(
         ids(&v).contains(&"r_migraineaaaaaaaaaaaa".to_string()),
         "{v}"
     );
-    let warn = left_out(&v).expect("a private-left-out warning");
-    assert!(warn.starts_with("1 private item left out"), "{warn}");
+    let warn = left_out(&v).expect("a private-per-person warning");
+    assert_eq!(
+        warn,
+        "Private items show only in their person's own answers."
+    );
     let v = ask(RECORDS, json!({"kind": "medications", "name": "tablet"}));
     assert!(
         !ids(&v).contains(&varenicline.to_string()),
@@ -991,24 +995,33 @@ fn private_items_stay_out_of_household_wide_answers_unless_asked_about() {
     assert!(!ids(&v).contains(&letter.to_string()), "{v}");
     assert!(left_out(&v).is_some(), "{v}");
     let v = ask(SEARCH, json!({"query": "diary"}));
-    assert!(left_out(&v).is_none(), "nothing private matched: {v}");
+    // Nothing private matched, and the answer says the same.
+    assert_eq!(
+        left_out(&v).as_deref(),
+        Some("Private items show only in their person's own answers."),
+        "{v}"
+    );
 
-    // A page counts what was left out between it and the page before; the
-    // pages add up to the answer's whole count.
-    let whole = ask(RECORDS, json!({"kind": "timeline"}));
-    let count = |v: &Value| -> usize {
-        left_out(v).map_or(0, |w| w.split(' ').next().unwrap().parse().unwrap())
-    };
-    let total = count(&whole);
-    assert!(total >= 2, "{whole}");
-    let (mut sum, mut pages, mut cursor) = (0, 0, None::<String>);
+    // Every page carries the line once, the same on each.
+    let (mut pages, mut cursor) = (0, None::<String>);
     loop {
         let mut args = json!({"kind": "timeline", "limit": 2});
         if let Some(c) = &cursor {
             args["cursor"] = json!(c);
         }
         let v = ask(RECORDS, args);
-        sum += count(&v);
+        let lines = v["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["code"] == "private-per-person")
+            .count();
+        assert_eq!(lines, 1, "{v}");
+        assert_eq!(
+            left_out(&v).as_deref(),
+            Some("Private items show only in their person's own answers."),
+            "{v}"
+        );
         pages += 1;
         match v["next_cursor"].as_str() {
             Some(c) => cursor = Some(c.to_string()),
@@ -1016,7 +1029,6 @@ fn private_items_stay_out_of_household_wide_answers_unless_asked_about() {
         }
     }
     assert!(pages > 1);
-    assert_eq!(sum, total, "{pages} pages");
 
     // About the person, or naming the item: in, and marked.
     let v = ask(RECORDS, json!({"kind": "conditions", "person": "Alex"}));
@@ -1095,7 +1107,7 @@ fn private_items_stay_out_of_household_wide_answers_unless_asked_about() {
     };
     let v = ask(RECORDS, json!({"kind": "tests"}));
     assert_eq!(series(&v).unwrap()["results"], 2, "{v}");
-    let held = count(&v);
+    let held = v["warnings"].clone();
     std::fs::write(
         folder.join("marks.json"),
         serde_json::to_vec(&json!({
@@ -1107,7 +1119,8 @@ fn private_items_stay_out_of_household_wide_answers_unless_asked_about() {
     .unwrap();
     let v = ask(RECORDS, json!({"kind": "tests"}));
     assert!(series(&v).is_none(), "{v}");
-    assert_eq!(count(&v), held + 1, "{v}");
+    // The warnings say the same: nothing tells that one more is held back.
+    assert_eq!(v["warnings"], held, "{v}");
     // About Alex, the series is there, marked with its private result's
     // area.
     let v = ask(RECORDS, json!({"kind": "tests", "person": "Alex"}));
@@ -1140,7 +1153,11 @@ fn private_items_stay_out_of_household_wide_answers_unless_asked_about() {
             .all(|i| i["person"] != "Alex Testperson"),
         "{v}"
     );
-    assert!(left_out(&v).unwrap().starts_with("2 private items"), "{v}");
+    assert_eq!(
+        left_out(&v).as_deref(),
+        Some("Private items show only in their person's own answers."),
+        "{v}"
+    );
     let unreadable: Vec<&Value> = v["warnings"]
         .as_array()
         .unwrap()
@@ -1330,7 +1347,7 @@ fn what_is_entered_in_error_is_counted_and_opened_by_its_id() {
                 Some(line),
                 "{kind} {person:?}"
             );
-            let private = warned(&v, "private-left-out").is_some();
+            let private = warned(&v, "private-per-person").is_some();
             assert_eq!(private, person.is_none(), "{kind}");
         }
         let v = of("bills");
@@ -1898,7 +1915,7 @@ fn what_is_current_is_by_every_sources_word() {
     e.ok(&["private", "mark", "r_resulterroraaaaaaaaa"]);
     let v = ask(RECORDS, json!({"kind": "results"}));
     assert_eq!((before, in_error(&v)), (1, 0));
-    assert_eq!(warned(&v, "private-left-out").len(), 1, "{v}");
+    assert_eq!(warned(&v, "private-per-person").len(), 1, "{v}");
 }
 
 /// The commands list the same.
@@ -3311,7 +3328,7 @@ fn what_a_questionnaire_asks_is_private_everywhere() {
     for v in [&shared["events, detailed"], &by_id] {
         let row = row(v, eid);
         let members = row["fields"]["members"].as_array().unwrap();
-        assert_eq!(row["fields"]["private_members"], 1, "{row}");
+        assert!(row["fields"].get("private_members").is_none(), "{row}");
         assert!(members.iter().any(|m| m["record"] == of), "{row}");
         assert!(!row.to_string().contains(id), "{row}");
     }
@@ -3357,19 +3374,19 @@ fn what_a_questionnaire_asks_is_private_everywhere() {
 /// Each open item of the parts fixture with a private part, and what is said of
 /// it in its place.
 const PARTS: [(&str, &str); 10] = [
-    ("r_mixedaaaaaaaaaaaaaaa", "1 service not shown"),
-    ("r_checksaaaaaaaaaaaaaa", "1 service not shown"),
-    ("r_notedaaaaaaaaaaaaaaa", "1 service not shown"),
-    ("r_roomsaaaaaaaaaaaaaaa", "1 service not shown"),
-    ("r_uncountedaaaaaaaaaaa", "1 service not shown"),
+    ("r_mixedaaaaaaaaaaaaaaa", "services not shown"),
+    ("r_checksaaaaaaaaaaaaaa", "services not shown"),
+    ("r_notedaaaaaaaaaaaaaaa", "services not shown"),
+    ("r_roomsaaaaaaaaaaaaaaa", "services not shown"),
+    ("r_uncountedaaaaaaaaaaa", "services not shown"),
     (
         "r_secondaaaaaaaaaaaaaa",
-        "1 diagnosis and 1 payer note not shown",
+        "diagnoses and payer notes not shown",
     ),
-    ("r_beforeaaaaaaaaaaaaaa", "1 service not shown"),
-    (ACCOUNT, "3 lines not shown"),
-    (EXPLAINED, "3 lines not shown"),
-    (AFTERWARD, "1 line not shown"),
+    ("r_beforeaaaaaaaaaaaaaa", "services not shown"),
+    (ACCOUNT, "lines not shown"),
+    (EXPLAINED, "lines not shown"),
+    (AFTERWARD, "lines not shown"),
 ];
 const ACCOUNT: &str = "d_accountaaaaaaaaaaaaa";
 const EXPLAINED: &str = "d_explainedaaaaaaaaaaa";
@@ -4283,7 +4300,7 @@ fn a_private_part_of_an_open_item_is_in_no_answer_about_the_household() {
             );
         } else {
             let warnings = v["warnings"].to_string();
-            assert!(warnings.contains("private-left-out"), "{warnings}");
+            assert!(warnings.contains("private-per-person"), "{warnings}");
         }
     }
     // An open event takes no place from a private paper.
@@ -4312,7 +4329,7 @@ fn a_private_part_of_an_open_item_is_in_no_answer_about_the_household() {
     let event = row_of(v, id.as_str().unwrap());
     assert_eq!(event["id"], id, "{v}");
     assert_eq!(event["title"], was, "{event}");
-    assert_eq!(event["fields"]["private_members"], 1, "{event}");
+    assert!(event["fields"].get("private_members").is_none(), "{event}");
     assert_eq!(event["detail"], "still expected: a bill");
     for k in ["source", "you_owe", "not_shown"] {
         assert!(event.get(k).is_none(), "{k}: {event}");
@@ -4333,20 +4350,20 @@ fn a_papers_private_lines_are_read_only_where_its_person_is_named() {
     for (id, text, words) in [
         (
             ACCOUNT,
-            "Example Pediatrics\nSample visit 20.00\n(2 lines not shown)\n\
+            "Example Pediatrics\nSample visit 20.00\n(lines not shown)\n\
              Ear wax look 20.00\nTotal 60.00--- page 2 ---Questions? Call us.\n\
-             (1 line not shown)\nThank you",
+             (lines not shown)\nThank you",
             ["Depression screening", "PHQ-9", "Fagerstrom"],
         ),
         (
             EXPLAINED,
-            "Example Health Plan\n99213 Sample visit\n(3 lines not shown)\n\
+            "Example Health Plan\n99213 Sample visit\n(lines not shown)\n\
              This is not a bill",
             ["96127", "Behavioral", "health hour"],
         ),
         (
             AFTERWARD,
-            "Sample visit\n(1 line not shown)\n",
+            "Sample visit\n(lines not shown)\n",
             ["Depression", "screening", "done"],
         ),
     ] {
@@ -4959,7 +4976,10 @@ fn what_an_event_shows_of_another_person_is_judged_as_theirs() {
         let list = events(person);
         let shoulder = holding(&list, visit);
         assert!(!shoulder.to_string().contains(paper), "{shoulder}");
-        assert_eq!(shoulder["fields"]["private_members"], 1, "{shoulder}");
+        assert!(
+            shoulder["fields"].get("private_members").is_none(),
+            "{shoulder}"
+        );
         let mut all = list.iter();
         let stay = all.find(|e| e["id"] == stay["id"]).unwrap();
         assert!(!stay.to_string().contains(born), "{stay}");
@@ -5959,17 +5979,20 @@ fn the_changes_kind_lists_each_update_and_holds_back_what_is_private() {
         .clone();
     let name = section["items"][0]["name"].as_str().unwrap();
     assert!(name.starts_with("2 data updates since "), "{section}");
-    // Nothing private, nothing held back.
+    // Nothing private: the answer about the whole household says what it
+    // says when something is.
     let r = call(&t, RECORDS, json!({"kind": "changes"}));
     let v = assert_fits(&t, RECORDS, &r).clone();
-    assert!(!v.to_string().contains("private-left-out"), "{v}");
+    let before = v["warnings"].clone();
+    assert!(v.to_string().contains("private-per-person"), "{v}");
     // Marked private, the condition is named in no answer about the whole
-    // household, its change is not counted there, and the answer says so.
+    // household, its change is not counted there, and the warnings are the
+    // same as before.
     e.ok(&["private", "mark", &condition]);
     let r = call(&t, RECORDS, json!({"kind": "changes"}));
     let v = assert_fits(&t, RECORDS, &r).clone();
     assert!(!v.to_string().contains(&condition), "{v}");
-    assert!(v.to_string().contains("private-left-out"), "{v}");
+    assert_eq!(v["warnings"], before, "{v}");
     let newest = &v["items"][0];
     assert!(newest["fields"].get("records").is_none(), "{newest}");
     let open = &newest["fields"]["open"]["counts"];

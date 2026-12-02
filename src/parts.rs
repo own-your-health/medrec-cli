@@ -82,15 +82,15 @@ impl OfClaim {
             && self.notes.is_superset(&other.notes)
     }
 
-    /// How much is left out.
+    /// What is left out: its kinds, never how many, since an answer about
+    /// the whole household shows it, and a number would tell how much of
+    /// the claim is private (0.9.20).
     fn says(&self) -> String {
-        let of = |n: usize, one: &str, many: &str| {
-            (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
-        };
+        let of = |n: usize, what: &str| (n > 0).then(|| what.to_string());
         let all = [
-            of(self.lines.len(), "service", "services"),
-            of(self.diagnoses.len(), "diagnosis", "diagnoses"),
-            of(self.notes.len(), "payer note", "payer notes"),
+            of(self.lines.len(), "services"),
+            of(self.diagnoses.len(), "diagnoses"),
+            of(self.notes.len(), "payer notes"),
         ];
         let all: Vec<String> = all.into_iter().flatten().collect();
         let listed = match all.as_slice() {
@@ -137,7 +137,8 @@ impl OfClaim {
     }
 }
 
-/// How many services are left out of an event.
+/// What is said of the services left out of an event: never how many, and
+/// only that some are (`n` is not 0).
 pub fn services_not_shown(n: usize) -> String {
     let of = OfClaim {
         lines: (0..n).collect(),
@@ -208,17 +209,12 @@ pub fn of_text(text: &str) -> Vec<Place> {
     held.into_iter().map(|i| lines[i]).collect()
 }
 
-/// What a text says in place of those lines.
-fn lines_not_shown(n: usize) -> String {
-    match n {
-        1 => "1 line not shown".into(),
-        n => format!("{n} lines not shown"),
-    }
-}
+/// What a text says in place of those lines: never how many.
+const LINES_NOT_SHOWN: &str = "lines not shown";
 
 /// A text's entry in `private.json`.
 pub fn text_json(places: &[Place]) -> Value {
-    json!({"text": places, "says": lines_not_shown(places.len())})
+    json!({"text": places, "says": LINES_NOT_SHOWN})
 }
 
 /// What is before, between and after some places of a text. None where they are
@@ -235,7 +231,7 @@ pub fn around<'a>(text: &'a str, places: &[Place]) -> Option<Vec<&'a str>> {
 }
 
 /// A text without some places of it. Those on lines one after the other are
-/// one line that says how many there were. Nothing where they are none of
+/// one line that says lines are not shown. Nothing where they are none of
 /// its own.
 pub fn text_without(text: &str, places: &[Place]) -> String {
     let around = around(text, places).unwrap_or_default();
@@ -245,7 +241,7 @@ pub fn text_without(text: &str, places: &[Place]) -> String {
         let place = i < places.len();
         if run == 0 || *between != "\n" || !place {
             if run > 0 {
-                out.push_str(&format!("({})", lines_not_shown(run)));
+                out.push_str(&format!("({LINES_NOT_SHOWN})"));
                 run = 0;
             }
             out.push_str(between);
@@ -417,7 +413,7 @@ mod tests {
             of.json(&r),
             json!({"display": "Office visit and Flu vaccine · Example Pediatrics",
                 "date": "2024-05-06", "lines": [1], "diagnoses": [1], "payer_notes": [1],
-                "says": "1 service, 1 diagnosis and 1 payer note not shown"})
+                "says": "services, diagnoses and payer notes not shown"})
         );
         let left = of.without(&r);
         assert_eq!(left.fields["items"].as_array().unwrap().len(), 2);
@@ -435,7 +431,7 @@ mod tests {
         );
         r.fields["items"][1]["counted"] = false.into();
         let of = OfClaim::of(&r);
-        assert_eq!(of.json(&r)["says"], "1 service not shown");
+        assert_eq!(of.json(&r)["says"], "services not shown");
         assert_eq!(of.without(&r).display, "Office visit · Example Pediatrics");
     }
 
@@ -446,9 +442,9 @@ mod tests {
         assert_eq!(places, [[6, 20], [27, 5], [43, 17]]);
         assert_eq!(
             text_without(text, &places),
-            "Visit\n(2 lines not shown)\nTotal due\u{c}(1 line not shown)\nThanks"
+            "Visit\n(lines not shown)\nTotal due\u{c}(lines not shown)\nThanks"
         );
-        assert_eq!(text_json(&places)["says"], "3 lines not shown");
+        assert_eq!(text_json(&places)["says"], "lines not shown");
         assert_eq!(text_without(text, &[]), text);
         // Places that are not the text's own leave none of it: past its end, in
         // the middle of a letter, or one before the other.
