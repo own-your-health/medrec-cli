@@ -647,8 +647,9 @@ impl Toolset for MedrecTools {
                  choose none. A medicine's fields.derived (runs_out, next_refill, gaps, \
                  paid_by_year) is worked out by medrec from its fills, not said by a pharmacy: \
                  say so, and never call a refill due or overdue. Kind wearables is one person's \
-                 watch or band data (daily values, sleep and exercise), the last 31 days \
-                 unless since or until; no other answer has it. For decisions about care, \
+                 watch or band data (daily values, sleep and exercise): unless since or until, \
+                 the 31 days ending on the newest day with wearable data, which may be long \
+                 ago (the window warning says); no other answer has it. For decisions about care, \
                  suggest the user ask their clinician.",
             )
     }
