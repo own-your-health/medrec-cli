@@ -6106,6 +6106,22 @@ fn where_everyone_sees_everything_the_household_answer_holds_nothing_back() {
         e.ok(&["people", "sees", "Alex", "everything", "--write"])["changed"],
         false
     );
+    // No command prints an address back: a person's JSON counts them.
+    let show = e.ok(&["people", "show", "Alex"]);
+    assert_eq!(show["accounts"], 1, "{show}");
+    for args in [
+        &["people", "list"][..],
+        &["people", "show", "Alex"],
+        &["people", "edit", "Alex"],
+    ] {
+        let v = e.ok(args);
+        assert!(!v.to_string().contains("example.com"), "{args:?}: {v}");
+        let text = e.run(args);
+        assert!(
+            !String::from_utf8_lossy(&text.stdout).contains("example.com"),
+            "{args:?}"
+        );
+    }
     // One account signs in as one person.
     let taken = e.run(&[
         "people",

@@ -174,7 +174,10 @@ item shown with its tag; nothing left out or counted apart) or
 answers); absent is `private-rules`. `accounts` lists `{provider, email}`,
 `provider` `google`; one account signs in as one person, and an address is
 compared without regard to case. A person with either is a *viewer*. The
-addresses are in the records folder only: no command prints one. Its one read of
+addresses are in the records folder only: no command prints one. A person's
+JSON from `people show`, `list`, `add` and `edit` has `accounts` as how many
+there are, and `people sees` (`people-sees/v1`) gives `accounts_before` and
+`accounts`, both counts. Its one read of
 Huishouden is `medrec bills cards` (0.9.20 and later), which reads Spending's card
 transactions as the signed-in person and writes nothing there (`marks.json`, `cards`).
 
@@ -3863,8 +3866,9 @@ readers ship with medrec:
     a paper: <drug>: <directions> (RxNorm …; NDC …; the person's medicine <id>)"
     of each drug (Fields of a paper, above), leaving out, without `person`, each
     whose lines are private places, and a private medicine's id.
-  - for a viewer who sees everything (`--viewer`, or every viewer when it
-    has none; Who sees what, above), every answer is as one about its
+  - for a `--viewer` who sees everything, or, with no `--viewer`, where
+    every adult is a viewer and every viewer sees everything (Who sees what,
+    above), every answer is as one about its
     person: each private item is in it with its area, nothing is left out of
     a claim, an event or a paper's text, events show every person's members,
     links and places, and no page has `private-per-person` (0.9.21 and

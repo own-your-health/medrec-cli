@@ -775,7 +775,8 @@ medrec people sees Robin private-rules --write
 
 The accounts are the Google accounts that sign in to the app and the hosted
 connector as that person. They are kept in `household.json` in the records
-folder, and no command prints them back. One account signs in as one person.
+folder. No command prints them back: `people sees` prints how many, and a
+person's JSON (`people show`, `list`, `add`, `edit`) has `accounts` as a count. One account signs in as one person.
 `medrec mcp` answers for one person with `--viewer <person>` (or
 `MEDREC_MCP_VIEWER`); one medrec does not know is an error. Without it, it
 shows everything only when every adult is set and every member set sees
@@ -1102,8 +1103,9 @@ supported.
 | `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills` (statements, and from 0.9.15 a source's own bills, kind `bill` with `fields.papers` its statements' ids, and from 0.9.20 each card charge `bills cards --write` kept, kind `payment` with its `c_` id, titled `Card charge <amount> <currency>`, `source` the shop and `detail` what it paid; never the card's digits, and in an answer about the whole household not a private one), `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due) or `changes` (0.9.19 and later: each data update, newest first, with what it added, changed and removed and what that moved; about the whole household, its `open` counts alone, and no update of nothing open); `medications` (0.9.18 and later) carry `fields.derived`, worked out by medrec (runs out, next refill, paid by year, gaps), and in a detailed answer `fields.fills` and `fields.changes`; an answer about the whole household works them out without private fills, lists none, and says nothing of a medicine that is private whole; `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended, nor for `changes`), and conditions, allergies and medicines say what each source says of them ("What is current") |
 | `medrec_document` | A filed document's extracted text, in parts of up to 16,000 characters, with page breaks marked, and its `labeled` lines, a line each and at most 20: a bill's amount due, and (0.9.12 and later) the follow-ups and drugs its labeled lines give, a drug "from a paper" |
 
-Where every member who reads sees everything ("Who sees everything", above),
-or for a `--viewer` who does (0.9.21 and later), every answer is as one about
+For a `--viewer` who sees everything, or, with no `--viewer`, where every
+adult is set and every member set sees everything ("Who sees everything",
+above; 0.9.21 and later), every answer is as one about
 its person: private items are in it, each marked `private` with its area, and
 nothing is left out or warned of. Otherwise, private items are left out of an
 answer about the whole household. Every such answer from `medrec_records` and `medrec_search` carries the same

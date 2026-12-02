@@ -3201,6 +3201,25 @@ fn events_cmd(cli: &Cli, cmd: &EventsCmd, store: &ConfigStore) -> Result<(), Cli
     Ok(())
 }
 
+/// A person's JSON with the count of their accounts in place of the
+/// addresses, which no command prints (`people sees`): in each person of a
+/// list, or in the one person.
+fn no_addresses(mut v: serde_json::Value) -> serde_json::Value {
+    fn one(p: &mut serde_json::Value) {
+        if let Some(o) = p.as_object_mut() {
+            if let Some(a) = o.remove("accounts") {
+                let n = a.as_array().map_or(0, Vec::len);
+                o.insert("accounts".into(), n.into());
+            }
+        }
+    }
+    match v.get_mut("items").and_then(serde_json::Value::as_array_mut) {
+        Some(items) => items.iter_mut().for_each(one),
+        None => one(&mut v),
+    }
+    v
+}
+
 fn people_cmd(cli: &Cli, cmd: &PeopleCmd, store: &ConfigStore) -> Result<(), CliError> {
     let json = cli.common.json;
     match cmd {
@@ -3225,23 +3244,26 @@ fn people_cmd(cli: &Cli, cmd: &PeopleCmd, store: &ConfigStore) -> Result<(), Cli
                     baby_profile: a.baby_profile.clone(),
                 },
             )?;
-            output::emit(json, "person", to_value(&p), |_| {
+            output::emit(json, "person", no_addresses(to_value(&p)), |_| {
                 println!("added {} ({}), folder `{}`", p.name, p.id, p.folder)
             });
             Ok(())
         }
         PeopleCmd::List { list } => {
             let (_, h) = read(store, cli)?;
-            output::emit(json, "person-list", items(list.take(&h.people)), |v| {
-                table(v, &["id", "name", "birth_date", "adult", "folder"])
-            });
+            output::emit(
+                json,
+                "person-list",
+                no_addresses(items(list.take(&h.people))),
+                |v| table(v, &["id", "name", "birth_date", "adult", "folder"]),
+            );
             Ok(())
         }
         PeopleCmd::Show { person } => {
             let cfg = load(store, cli)?;
             let f = Folder::open(&cfg, Access::Read)?;
             let d = people::show(&f, person)?;
-            output::emit_one(json, "person", to_value(&d));
+            output::emit_one(json, "person", no_addresses(to_value(&d)));
             Ok(())
         }
         PeopleCmd::Edit(a) => {
@@ -3271,7 +3293,7 @@ fn people_cmd(cli: &Cli, cmd: &PeopleCmd, store: &ConfigStore) -> Result<(), Cli
                     clear_links: a.clear_links,
                 },
             )?;
-            output::emit_one(json, "person", to_value(&p));
+            output::emit_one(json, "person", no_addresses(to_value(&p)));
             Ok(())
         }
         PeopleCmd::Sees(a) => {
