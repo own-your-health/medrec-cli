@@ -2196,7 +2196,9 @@ reader uses for the household; and (0.9.20) the card charges, `bills.json`
 `cards` and `private.json` `cards` and `unjudged_cards`, which a reader that
 does not know them shows in an answer about the whole household with no
 visit's privacy reaching them, and the months of `changes.json`, which
-have `open` and no `counts`.
+have `open` and no `counts`, and whose `at` is the newest entry with
+anything open, absent when none has: a shared screen skips a month whose
+`open` counts nothing.
 `reader` (0.9.11 and later) is the oldest medrec version whose contract a
 reader must follow to read the views: medrec raises it, in the release that
 adds such a field, to that release's version, and its notes say so. It is
