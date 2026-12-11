@@ -221,8 +221,14 @@ register and a sign-in per Google account. It runs no rclone.
      wait for any medrec command still running on that profile to finish,
      a manual `import` or `intake` included: it writes too, and a copy
      taken meanwhile misses or splits what it writes.
-  1. With the medrec release before this one, back the folder up to a
-     local directory: `medrec backup --to ~/records-copy`.
+  1. Copy the old folder to a local directory with `gdrv`
+     ([piekstra/drive-cli](https://github.com/piekstra/drive-cli)), signed
+     in to the Google account that owns it with a scope that sees files
+     rclone made: `gdrv login --profile <gdrv profile> --scope readonly`,
+     then `gdrv cp gdrive:<gdrv profile>/<old folder id> ~/records-copy`.
+     Every download is checked against Drive's MD5. This needs no rclone
+     and no medrec release before 0.6.0, which read the folder only through
+     rclone.
   2. In the Drive web app, rename the old folder (for example to
      `Medical Records (moved)`). A binary before 0.6.0 that still names it
      then stops on a missing `household.json` instead of writing there.
@@ -245,9 +251,8 @@ register and a sign-in per Google account. It runs no rclone.
      the agent again with this release: `medrec --profile <NAME> refresh
      --install`.
 
-  Going back to a release before 0.6.0 means setting `folder` to the
-  rclone remote again; such a binary reads a `gdrive:` spec as an rclone
-  path.
+  A release before 0.6.0 reads Drive only through rclone and takes a
+  `gdrive:` spec for an rclone path, so it cannot use the new folder.
 
 ## Provider CLIs
 
