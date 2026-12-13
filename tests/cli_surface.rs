@@ -23,7 +23,6 @@ fn medrec() -> Command {
         .env("MEDREC_VIEWER", "none")
         .env("PATH", no_viewer())
         .env_remove("MEDREC_DRIVE_PROFILE")
-        .env_remove("MEDREC_PROFILE")
         .env_remove("NO_COLOR");
     c
 }
@@ -54,7 +53,6 @@ fn with_profile() -> impl Fn(&[&str]) -> std::process::Output {
             .env("MEDREC_VIEWER", "none")
             .env("PATH", no_viewer())
             .env_remove("MEDREC_DRIVE_PROFILE")
-            .env_remove("MEDREC_PROFILE")
             .env_remove("NO_COLOR");
         c.args(args).output().unwrap()
     };
@@ -331,19 +329,20 @@ fn without_a_profile_commands_say_how_to_add_one() {
 }
 
 #[test]
-fn a_profile_is_named_by_flag_or_environment_and_never_picked() {
+fn a_profile_is_named_by_the_flag_and_never_picked() {
     let run = with_profile();
     // One profile configured, and still not picked for the caller.
     let out = run(&["--json", "people", "list"]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(json_of(&out).to_string().contains("configured: home"));
+    let text = json_of(&out).to_string();
+    assert!(
+        text.contains("--profile <NAME>") && text.contains("home"),
+        "{text}"
+    );
     let out = run(&["--json", "--profile", "away", "people", "list"]);
     assert_eq!(out.status.code(), Some(2));
     let text = json_of(&out).to_string();
-    assert!(
-        text.contains("no profile `away`") && text.contains("configured: home"),
-        "{text}"
-    );
+    assert!(text.contains("away") && text.contains("home"), "{text}");
     // A profile without a records folder says how to give it one.
     let out = run(&["--json", "--profile", "home", "people", "list"]);
     assert_eq!(out.status.code(), Some(2));
@@ -437,8 +436,7 @@ fn config_round_trips() {
             .env("XDG_CACHE_HOME", dir.join("cache"))
             .env("MEDREC_KEYCHAIN_SERVICE", "piekstra.medrec.hermetic-tests")
             .env("MEDREC_VIEWER", "none")
-            .env("PATH", no_viewer())
-            .env_remove("MEDREC_PROFILE");
+            .env("PATH", no_viewer());
         c.args(args).output().unwrap()
     };
     let _ = std::fs::remove_dir_all(&dir);

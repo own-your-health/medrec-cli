@@ -28,7 +28,7 @@ session is a third-party service.
   discs and a fake provider (`fakeprov`, with login profiles `adult1` and
   `adult2`). Point a config at it with `XDG_CONFIG_HOME` and
   `XDG_CACHE_HOME` in that directory, and give it a profile of its own
-  (`medrec profiles add dog`, then `MEDREC_PROFILE=dog`).
+  (`medrec profiles add dog`, then `--profile dog` on each command).
 - A check against real data reports counts, statuses and exit codes only,
   or is left to the user in their own terminal.
 - `medrec mcp` (src/mcp.rs) is the one route by which records reach a

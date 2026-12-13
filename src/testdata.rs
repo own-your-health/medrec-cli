@@ -564,6 +564,7 @@ case "$1" in
         case "$mode" in
           hang) sleep 600 ;;
           fail) echo "fakeprov: the portal answered 503" >&2; exit 5 ;;
+          keychain) printf '%s\n' '{{"error":{{"code":"auth","message":"the keychain refused the read (status -128)","reason":"key_not_read","remedy":"run this again at the screen and choose Always Allow"}}}}'; echo "error: the keychain refused the read (status -128)" >&2; exit 3 ;;
           expired) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":true,"session_valid":false}}' ;;
           signed-out) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":false}}' ;;
           short) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":true,"session_valid":true,"renews":false,"lasts_secs":1800}}' ;;

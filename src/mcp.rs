@@ -199,6 +199,14 @@ impl MedrecTools {
                 "Ask the user to answer the macOS Keychain dialog for medrec, choosing Always \
                  Allow so it does not ask again, then call the tool again",
             )),
+            // Drive's sign-in is medrec's own read: it times out rather than
+            // answer this, but it is the keychain all the same.
+            signin::Read::KeyNotRead { message, .. } => {
+                Err(ToolError::from(CliError::Auth(message)).with_fix(
+                    "Ask the user to answer the macOS Keychain dialog for medrec, choosing Always \
+                     Allow so it does not ask again, then call the tool again",
+                ))
+            }
             signin::Read::Failed(m) => Err(CliError::Upstream(m).into()),
         }
     }
@@ -2866,6 +2874,18 @@ mod conformance {
         let m: Value =
             serde_json::from_str(include_str!("../packaging/mcpb/manifest.json")).unwrap();
         assert_eq!(m["version"], env!("CARGO_PKG_VERSION"));
+        // The profile is an argument: no variable names one (0.10.0).
+        let config = &m["server"]["mcp_config"];
+        for args in [
+            &config["args"],
+            &config["platform_overrides"]["linux"]["args"],
+        ] {
+            assert_eq!(
+                args,
+                &serde_json::json!(["--profile", "${user_config.profile}", "mcp"])
+            );
+        }
+        assert!(!m.to_string().contains("MEDREC_PROFILE"));
         let listed: Vec<&str> = m["tools"]
             .as_array()
             .unwrap()

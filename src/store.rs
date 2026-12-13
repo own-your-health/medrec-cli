@@ -239,6 +239,16 @@ impl KeyStore for Keys {
     fn keychain_service(&self) -> Option<&str> {
         Some(self.0.service())
     }
+
+    /// The keychain's reach, which the vault asks before it calls a key lost
+    /// or removes anything. A test's stand-in (`MEDREC_TEST_KEYCHAIN_LOG`)
+    /// is in reach: it is no keychain, whatever HOME is.
+    fn reach(&self) -> pk_cli_secrets::Reach {
+        match Self::test_log() {
+            Some(_) => pk_cli_secrets::Reach::Reachable,
+            None => self.0.reach(),
+        }
+    }
 }
 
 /// The Drive store at `spec`, every request bounded by `budget`.

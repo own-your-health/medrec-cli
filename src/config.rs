@@ -1,9 +1,9 @@
 //! Non-secret, per-machine settings (`~/.config/medrec/config.json`).
 //!
 //! A records folder is a login (the Drive profile its spec names), so its
-//! settings belong to a profile (cli-common `pk_cli_config::profile`): `--profile <NAME>`,
-//! or `MEDREC_PROFILE`, names the one a command uses, with no default. The
-//! rest are this machine's, whatever the profile.
+//! settings belong to a profile (cli-common `pk_cli_config::profile`): `--profile <NAME>`
+//! names the one a command uses, with no default and no variable. The rest are
+//! this machine's, whatever the profile.
 
 use pk_cli_config::profile::{self, ProfileName, Profiles};
 use pk_cli_config::ConfigStore;
@@ -11,9 +11,6 @@ use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
 
 use crate::store::{Location, BIN};
-
-/// The environment's fallback for `--profile`.
-pub const PROFILE_ENV: &str = "MEDREC_PROFILE";
 
 /// A profile's settings, set with `--profile <NAME> config set`.
 pub const PROFILE_KEYS: &[&str] = &["folder", "mount", "inbox", "me"];
@@ -161,31 +158,32 @@ impl Config {
         store.load()
     }
 
-    /// Run as the profile `given` (`--profile`), else `MEDREC_PROFILE`'s:
-    /// it must be configured, and a missing or unknown one is exit 2 listing
-    /// those that are. Its settings become [`Config::active`].
+    /// Run as the profile `given` (`--profile`): it must be configured, and a
+    /// missing or unknown one is exit 2 listing those that are. No variable
+    /// names one. Its settings become [`Config::active`].
     pub fn select(&mut self, given: Option<&str>) -> Result<&ProfileName, CliError> {
-        let from_env = std::env::var(PROFILE_ENV).ok().filter(|v| !v.is_empty());
-        self.select_from(given, from_env.as_deref())
-    }
-
-    /// [`Config::select`] with the environment's value passed in.
-    pub fn select_from(
-        &mut self,
-        given: Option<&str>,
-        from_env: Option<&str>,
-    ) -> Result<&ProfileName, CliError> {
-        let name = profile::resolve_from(given, from_env, PROFILE_ENV, &self.profiles, BIN)
-            .map_err(|e| {
-                if self.profiles.is_empty() && !self.unprofiled.is_empty() {
-                    e.with_remedy(format!(
-                        "move this machine's records folder into a profile with `{BIN} profiles \
+        let unread = given.is_none_or(str::is_empty)
+            && std::env::var_os("MEDREC_PROFILE").is_some_and(|v| !v.is_empty());
+        let name = profile::require_without_adopt(given, &self.profiles, BIN).map_err(|e| {
+            let e = if self.profiles.is_empty() && !self.unprofiled.is_empty() {
+                e.with_remedy(format!(
+                    "move this machine's records folder into a profile with `{BIN} profiles \
                          migrate <NAME>`"
+                ))
+            } else {
+                e
+            };
+            // Not honoured, but said: a script that still sets it finds out.
+            match unread {
+                true => {
+                    let remedy = e.remedy().unwrap_or_default().to_string();
+                    e.with_remedy(format!(
+                        "{remedy}; `MEDREC_PROFILE` is not read from 0.10.0: pass `--profile <NAME>`"
                     ))
-                } else {
-                    e
                 }
-            })?;
+                false => e,
+            }
+        })?;
         self.active = self.profiles.settings(&name)?;
         Ok(self.profile.insert(name))
     }
@@ -383,18 +381,17 @@ mod tests {
         c
     }
 
+    /// Only the flag names a profile: one profile configured is not
+    /// guessed, and `MEDREC_PROFILE` is not read.
     #[test]
-    fn the_flag_wins_over_the_environment_and_neither_is_guessed() {
+    fn only_the_flag_names_a_profile() {
         let mut c = with(&["home", "away"]);
-        assert_eq!(
-            c.select_from(Some("home"), Some("away")).unwrap().as_str(),
-            "home"
-        );
-        assert_eq!(c.select_from(None, Some("away")).unwrap().as_str(), "away");
+        assert_eq!(c.select(Some("away")).unwrap().as_str(), "away");
         let mut lone = with(&["home"]);
-        let e = lone.select_from(None, None).unwrap_err();
-        assert!(e.to_string().contains("configured: home"), "{e}");
-        assert!(lone.select_from(Some("nope"), None).is_err());
+        let e = lone.select(None).unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        assert!(e.to_string().contains("home"), "{e}");
+        assert_eq!(lone.select(Some("nope")).unwrap_err().exit_code(), 2);
     }
 
     #[test]
@@ -402,13 +399,13 @@ mod tests {
         let mut c = Config::default();
         c.unprofiled.folder = Some("gdrive:home-drive/1Records_synthetic".into());
         c.unprofiled.me = Some("p_aaaaaaaaaaaaaaaaaaaa".into());
-        let e = c.select_from(None, None).unwrap_err();
+        let e = c.select(None).unwrap_err();
         assert!(e.remedy().unwrap_or("").contains("profiles migrate"), "{e}");
         let home = ProfileName::parse("home").unwrap();
         assert!(c.migrate(&home).unwrap());
         assert!(c.unprofiled.is_empty());
         assert!(!c.migrate(&home).unwrap());
-        c.select_from(Some("home"), None).unwrap();
+        c.select(Some("home")).unwrap();
         assert_eq!(
             c.active.folder.as_deref(),
             Some("gdrive:home-drive/1Records_synthetic")
@@ -441,7 +438,7 @@ mod tests {
     #[test]
     fn a_profile_setting_is_saved_in_its_profile_only() {
         let mut c = with(&["home"]);
-        c.select_from(Some("home"), None).unwrap();
+        c.select(Some("home")).unwrap();
         c.set("folder", "gdrive:home-drive/1Records_synthetic")
             .unwrap();
         c.set("viewer", "none").unwrap();
