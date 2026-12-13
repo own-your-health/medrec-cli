@@ -1808,6 +1808,7 @@ fn profiles_keep_records_folders_apart_and_the_old_folder_moves_into_one() {
     let (code, text) = said(&e.bare_env(&["people", "list"], &[("MEDREC_PROFILE", "home")]));
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("away, home"), "{text}");
+    assert!(text.contains("`MEDREC_PROFILE` is not read"), "{text}");
 
     // A config from before profiles: one top-level records folder.
     let config = e.root.join("config/medrec/config.json");

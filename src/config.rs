@@ -162,14 +162,26 @@ impl Config {
     /// missing or unknown one is exit 2 listing those that are. No variable
     /// names one. Its settings become [`Config::active`].
     pub fn select(&mut self, given: Option<&str>) -> Result<&ProfileName, CliError> {
+        let unread = given.is_none_or(str::is_empty)
+            && std::env::var_os("MEDREC_PROFILE").is_some_and(|v| !v.is_empty());
         let name = profile::require_without_adopt(given, &self.profiles, BIN).map_err(|e| {
-            if self.profiles.is_empty() && !self.unprofiled.is_empty() {
+            let e = if self.profiles.is_empty() && !self.unprofiled.is_empty() {
                 e.with_remedy(format!(
                     "move this machine's records folder into a profile with `{BIN} profiles \
                          migrate <NAME>`"
                 ))
             } else {
                 e
+            };
+            // Not honoured, but said: a script that still sets it finds out.
+            match unread {
+                true => {
+                    let remedy = e.remedy().unwrap_or_default().to_string();
+                    e.with_remedy(format!(
+                        "{remedy}; `MEDREC_PROFILE` is not read from 0.10.0: pass `--profile <NAME>`"
+                    ))
+                }
+                false => e,
             }
         })?;
         self.active = self.profiles.settings(&name)?;

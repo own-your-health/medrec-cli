@@ -141,8 +141,8 @@ A records folder is a login (the Drive profile its spec names), so it belongs to
 named by the household and kept in this machine's config only. Every command
 that reaches a records folder needs `--profile <NAME>`; no variable names
 one (`MEDREC_PROFILE` is not read from 0.10.0), there is no default, and a
-lone profile is never picked: without one the command is exit 2 and lists the configured profiles. `profiles`, `providers
-list`, `tables` (but `tables fetch nppes`), `config path|show`, a machine
+lone profile is never picked: without one the command is exit 2 and lists
+the configured profiles. `profiles`, `providers list`, `tables` (but `tables fetch nppes`), `config path|show`, a machine
 setting's `config set|unset`, `cache clear`, `auth status`, `info`,
 `completions` and `self-update` take none.
 
@@ -152,8 +152,8 @@ purpose. Only `medrec --profile <NAME> refresh add --source <id>
 --provider-profile <LOGIN>`, which names both the medrec profile and the
 provider's login on its command line, binds a source for refresh; nothing
 infers a binding, not even when the machine has one profile. `sign-in` finds
-the profile whose binding holds the source. A `--profile` (or
-`--profile` that names another is exit 2. Before it opens any sign-in
+the profile whose binding holds the source. A `--profile` that names
+another is exit 2. Before it opens any sign-in
 it prints the medrec profile and the provider profile it resolved, names
 only. No binding, or more than one, is exit 2 and lists them. So the command
 a background refresh leaves for a person in `_status/status.json` names no
@@ -371,8 +371,9 @@ Every command takes `--json` (one document on stdout) and `--help`. Every
 list (`timeline`, the record views, `documents list`, `note list`,
 `images list`, `review list`, `people list`) takes `--limit N`; it is whole
 by default, and `search` stops at 50 hits. Exit codes: 0 ok, 1 a check
-failed, 2 usage, 3 a provider needs a sign-in, 4 not found, 5 upstream, 6
-confirmation required.
+failed, 2 usage, 3 a provider needs a sign-in or a person (its keychain, its
+password step, or another account its profile holds now: the error's reason
+says which), 4 not found, 5 upstream, 6 confirmation required.
 
 `--from-profile` names the provider's own login profile (one of `<cli>
 profiles list`), which medrec passes to its export as `--profile`. It is
@@ -477,7 +478,23 @@ outlives the limit (a Keychain approval nobody gave), marks the source as
 needing a person, with the command `medrec refresh sign-in <id>`, and
 scheduled passes do not try it again until that has run. So does an export
 the provider refuses for its sign-in (exit 3), as a member site does with a
-session `auth status` still reads as valid. `medrec refresh` at the terminal
+session `auth status` still reads as valid. A provider whose keychain did not
+give its key (`error.reason` `key_not_read`, from its `auth status --json`, a
+keepalive's read or its export) is different (0.10.0 and later): the source
+needs a person with the reason `keychain`, and the command is the provider's
+own, `<cli> profiles leftovers` (it reads the key and changes nothing) or the
+command of that CLI its remedy names, run at the screen with "Always Allow";
+never `medrec refresh sign-in`.
+
+What an export's failure is called follows the provider's reason, where it
+gives one (0.10.0 and later; a provider prints it as the last stderr line
+from medical-common v0.6.20): `account_mismatch` and `sign_in_changed` (the
+profile was signed in to another account meanwhile) are `failed`, and the next
+import reads the account signed in now; `password_refused`, `account_locked`,
+`password_needs_person`, `password_outcome_unknown` and `credential_refused`
+keep their reason and the provider's remedy. Without a reason, a provider's
+remedy that names one of its commands is quoted as it wrote it; a command
+other than `auth login` is not called a sign-in. `medrec refresh` at the terminal
 waits up to 10 minutes for an approval. `--scheduled` runs a pass as the
 LaunchAgent does.
 
@@ -496,7 +513,9 @@ imported only on request too, but not for a paused one, nor one
 `household.json` no longer gives with that CLI.
 
 - A refused session marks the source as needing a person, as above, and no
-  keepalive runs until `medrec refresh sign-in <id>` has.
+  keepalive runs until `medrec refresh sign-in <id>` has. A keychain that did
+  not give the provider its key (`key_not_read`) waits on the provider's own
+  command instead, as above.
 - A read that outlives its limit is followed by the local read (`auth
   status` without `--check`). If that outlives the limit too, it is a
   Keychain wait. If it finds the session unusable, the source needs a

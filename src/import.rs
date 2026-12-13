@@ -1845,20 +1845,12 @@ pub fn provider_said(stderr: &str) -> ProviderSaid {
         .rev()
         .find(|l| !l.trim().is_empty())
         .unwrap_or("");
-    if let Ok(v) = serde_json::from_str::<Value>(last.trim()) {
-        if let Some(e) = v.get("error").filter(|e| e.is_object()) {
-            let text = |k: &str| {
-                e.get(k)
-                    .and_then(Value::as_str)
-                    .map(|s| crate::printable(s).trim().to_string())
-                    .filter(|s| !s.is_empty())
-            };
-            return ProviderSaid {
-                message: text("message").unwrap_or_default(),
-                remedy: text("remedy"),
-                reason: text("reason"),
-            };
-        }
+    if let Some(said) = serde_json::from_str::<Value>(last.trim())
+        .ok()
+        .as_ref()
+        .and_then(error_document)
+    {
+        return said;
     }
     let line = crate::printable(last);
     let line = line.trim();
@@ -1876,6 +1868,41 @@ pub fn provider_said(stderr: &str) -> ProviderSaid {
     }
 }
 
+/// A provider's `--json` error document (`{"error": {...}}`), its text made
+/// printable: from its `auth status --json` or its export's last stderr line.
+/// `None` for anything else.
+pub fn error_document(v: &Value) -> Option<ProviderSaid> {
+    let e = v.get("error").filter(|e| e.is_object())?;
+    let text = |k: &str| {
+        e.get(k)
+            .and_then(Value::as_str)
+            .map(|s| crate::printable(s).trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    Some(ProviderSaid {
+        message: text("message").unwrap_or_default(),
+        remedy: text("remedy"),
+        reason: text("reason"),
+    })
+}
+
+/// The family's subcommands a remedy may name: a word after the CLI's name
+/// that is none of these is prose (`kp is unavailable`), not a command.
+const SUBCOMMANDS: &[&str] = &[
+    "auth",
+    "profiles",
+    "records",
+    "patients",
+    "documents",
+    "orgs",
+    "config",
+    "api",
+    "claims",
+    "results",
+    "accumulators",
+    "import",
+];
+
 /// The command of `cli` that its remedy names, as it wrote it: in backticks
 /// (``run `kp auth login --org o` ``) or as the whole remedy
 /// (`uhc auth login --browser --profile adult1`). `None` when the remedy
@@ -1883,16 +1910,31 @@ pub fn provider_said(stderr: &str) -> ProviderSaid {
 pub fn provider_command(cli: &str, remedy: &str) -> Option<String> {
     let names = |c: &str| {
         let c = c.trim();
-        c.strip_prefix(cli)
-            .is_some_and(|rest| rest.starts_with(' ') && !rest.trim().is_empty())
-            .then(|| c.to_string())
+        let sub = c.strip_prefix(cli)?.strip_prefix(' ')?.split(' ').next()?;
+        SUBCOMMANDS.contains(&sub).then(|| c.to_string())
+    };
+    // A whole remedy is a command only without a sentence's punctuation.
+    let bare = |r: &str| {
+        let sentence = r.contains(", ") || r.contains("; ") || r.trim_end().ends_with('.');
+        if sentence {
+            None
+        } else {
+            names(r)
+        }
     };
     remedy
         .split('`')
         .skip(1)
         .step_by(2)
         .find_map(names)
-        .or_else(|| names(remedy))
+        .or_else(|| bare(remedy))
+}
+
+/// Whether `command` is the provider's `auth login`, with its arguments or
+/// none: not `auth logins` or `auth login-help`.
+fn is_login(cli: &str, command: &str) -> bool {
+    let login = format!("{cli} auth login");
+    command == login || command.starts_with(&format!("{login} "))
 }
 
 /// A provider's exit code, read as the family contract defines it, with its
@@ -1951,9 +1993,10 @@ pub fn provider_exit(cli: &str, code: Option<i32>, stderr: &str, org: Option<&st
             // The provider's own command, quoted as it wrote it: more exact
             // than medrec's guess (it may name a patient label too), so it
             // replaces it, and the reason is shown without it.
-            Some(command) if command.starts_with(&format!("{cli} auth login")) => typed(
-                CliError::Auth(format!("{cli} needs a sign-in{}", paren(&said.message))),
-            )
+            Some(command) if is_login(cli, &command) => typed(CliError::Auth(format!(
+                "{cli} needs a sign-in{}",
+                paren(&said.message)
+            )))
             .with_remedy(format!("run `{command}`, then import again")),
             Some(command) => typed(CliError::Auth(format!(
                 "{cli} needs a person{}",
@@ -5399,6 +5442,19 @@ mod tests {
         );
         assert_eq!(e.reason(), None);
         assert_eq!(e.remedy(), Some("run `kp auth login`, then import again"));
+        // What a provider says is made printable before medrec stores or
+        // prints it, in its `auth status --json` document too.
+        let v = serde_json::json!({"error": {"message": "it\u{1b}[31m stopped",
+            "remedy": "run `kp auth key`\u{7}", "reason": "key_not_read"}});
+        let said = error_document(&v).unwrap();
+        assert!(
+            !format!("{said:?}").contains('\u{1b}') && !format!("{said:?}").contains('\u{7}'),
+            "{said:?}"
+        );
+        assert_eq!(
+            provider_command("kp", said.remedy.as_deref().unwrap()).as_deref(),
+            Some("kp auth key")
+        );
         // A last line that is JSON but no error document is read as text.
         assert_eq!(provider_said("{\"x\": 1}\n").message, "{\"x\": 1}");
     }
@@ -5440,6 +5496,10 @@ mod tests {
             "error: no session \u{2014} run `mychart auth login --org o`",
             "error: no session \u{2014} sign in again",
             "error: no session \u{2014} run `kp`",
+            "error: no session \u{2014} run `kp setup`",
+            // Prose that starts with the CLI's name is no command.
+            "error: no session \u{2014} kp is unavailable, try later",
+            "error: no session \u{2014} kp auth is down.",
             "error: no session",
         ] {
             let e = provider_exit("kp", Some(3), line, None);
@@ -5453,15 +5513,31 @@ mod tests {
 
         // Another command of this provider: quoted as is, and not called a
         // sign-in.
-        let e = provider_exit(
-            "kp",
-            Some(3),
-            "error: no session \u{2014} run `kp setup`",
-            None,
-        );
-        assert_eq!(e.remedy(), Some("run `kp setup`, then import again"));
-        assert_eq!(e.message(), "kp needs a person (no session)");
-        assert_eq!(provider_words("kp", e.message()), "no session");
+        for (remedy, command) in [
+            ("run `kp profiles leftovers`", "kp profiles leftovers"),
+            // Not `auth login`: no word boundary after it.
+            ("run `kp auth logins`", "kp auth logins"),
+            (
+                "kp auth login-help --profile adult1",
+                "kp auth login-help --profile adult1",
+            ),
+        ] {
+            let line = format!("error: no session \u{2014} {remedy}");
+            let e = provider_exit("kp", Some(3), &line, None);
+            assert_eq!(
+                e.remedy(),
+                Some(format!("run `{command}`, then import again").as_str()),
+                "{line}"
+            );
+            assert_eq!(e.message(), "kp needs a person (no session)", "{line}");
+            assert_eq!(provider_words("kp", e.message()), "no session");
+        }
+        // `auth login` itself, with arguments or none, is a sign-in.
+        for command in ["kp auth login", "kp auth login --org o"] {
+            let line = format!("error: no session \u{2014} run `{command}`");
+            let e = provider_exit("kp", Some(3), &line, None);
+            assert_eq!(e.message(), "kp needs a sign-in (no session)", "{line}");
+        }
 
         assert!(matches!(
             provider_exit("x", Some(4), "", None),

@@ -138,11 +138,15 @@ pub fn read_with(
             if ran.code != Some(0)
                 && v.pointer("/error/reason").and_then(Value::as_str) == Some("key_not_read") =>
         {
-            let text = |p: &str| v.pointer(p).and_then(Value::as_str).unwrap_or_default();
+            // The same reading of the document as an export's, printable.
+            let said = crate::import::error_document(&v).unwrap_or_default();
             Read::KeyNotRead {
-                message: crate::printable(text("/error/message")).trim().to_string(),
-                command: crate::import::provider_command(&provider.cli, text("/error/remedy"))
+                command: said
+                    .remedy
+                    .as_deref()
+                    .and_then(|r| crate::import::provider_command(&provider.cli, r))
                     .unwrap_or_else(|| format!("{} profiles leftovers", provider.cli)),
+                message: said.message,
             }
         }
         _ if ran.code != Some(0) => Read::Failed(format!(
