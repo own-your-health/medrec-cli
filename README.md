@@ -54,6 +54,11 @@ medrec auth key               # reads the key once and says whether macOS asked 
 medrec auth key --no-dialog   # exit 0: the next read raises no dialog; exit 3: it would
 ```
 
+A key that was not given is exit 1 from every command but `auth key`, and
+exit 3 from `auth key` (cli-common's `auth key` contract, DESIGN.md §1.4). A
+script that must tell "allow the keychain's dialog" from "sign in again" reads
+`error.reason`: `key_not_read` is the dialog, whatever the exit code.
+
 `medrec --version` and `medrec info` say which commit a binary was built from.
 
 The tools it runs, all local (Homebrew on macOS; on Linux, your package
@@ -93,7 +98,6 @@ nothing, a paper or a study, and prints the copy's path.
 
    ```sh
    medrec profiles add home                        # one profile per records folder
-   export MEDREC_PROFILE=home                      # or --profile home on each command
    medrec init gdrive:home-drive/<folder id>       # creates the folder layout
    medrec people add "Alex Example" --birth-date 1990-01-01 --adult
    medrec people add "Robin Example" --birth-date 2020-02-02 --guardian Alex
@@ -135,9 +139,9 @@ are in [docs/data-contract.md](docs/data-contract.md).
 
 A records folder is a login (the Drive profile its spec names), so it belongs to a profile,
 named by the household and kept in this machine's config only. Every command
-that reaches a records folder needs `--profile <NAME>`, or `MEDREC_PROFILE`;
-there is no default, and a lone profile is never picked: without one the
-command is exit 2 and lists the configured profiles. `profiles`, `providers
+that reaches a records folder needs `--profile <NAME>`; no variable names
+one (`MEDREC_PROFILE` is not read from 0.10.0), there is no default, and a
+lone profile is never picked: without one the command is exit 2 and lists the configured profiles. `profiles`, `providers
 list`, `tables` (but `tables fetch nppes`), `config path|show`, a machine
 setting's `config set|unset`, `cache clear`, `auth status`, `info`,
 `completions` and `self-update` take none.
@@ -149,7 +153,7 @@ purpose. Only `medrec --profile <NAME> refresh add --source <id>
 provider's login on its command line, binds a source for refresh; nothing
 infers a binding, not even when the machine has one profile. `sign-in` finds
 the profile whose binding holds the source. A `--profile` (or
-`MEDREC_PROFILE`) that names another is exit 2. Before it opens any sign-in
+`--profile` that names another is exit 2. Before it opens any sign-in
 it prints the medrec profile and the provider profile it resolved, names
 only. No binding, or more than one, is exit 2 and lists them. So the command
 a background refresh leaves for a person in `_status/status.json` names no
@@ -165,6 +169,21 @@ medrec profiles migrate <NAME>                  # the folder this machine used b
 `profiles migrate` moves the records folder a config kept before profiles
 (its top-level `folder`, `mount`, `inbox` and `me`) into the profile, adding
 it when it is new. It is local: no network.
+
+Upgrading to 0.10.0: `MEDREC_PROFILE` is not read. Pass `--profile <NAME>` on
+each command that reaches a records folder: in scripts, in a Claude Code
+server (`claude mcp add medrec -- medrec --profile <NAME> mcp`) and in
+anything else that set the variable. The Claude Desktop extension passes the
+profile you gave it as `--profile`, so it needs nothing. A command run
+without one is exit 2 and lists the profiles. A provider whose keychain did
+not give its key (`error.reason` `key_not_read`, from its `auth status --json`
+or its export) waits on a person with the reason `keychain` and the provider's
+own command (`<cli> profiles leftovers`, or the one the provider names), never
+`refresh sign-in`; the provider's remedy that names one of its commands is
+quoted as it is. A keychain that did not give medrec's own key has
+`error.reason` `key_not_read` (it was `credential_unreadable`, in `auth key`
+and a scheduled pass too), and a keychain out of reach is exit 5,
+`keychain_unreachable` (it was exit 1).
 
 Upgrading to 0.2.0: run `medrec profiles migrate <NAME>` once. It keeps the
 file as it was beside it, as `config.json.pre-profiles`. medrec before 0.2.0
@@ -1175,7 +1194,7 @@ What the server does and does not do:
   through the read cache, but no copy older than 15 minutes answers a call
   (`MEDREC_CACHE_MAX_STALE` overrides), and one call's Drive reads stop
   after 45 seconds with an `upstream` error.
-- It needs a profile at start (`--profile` or `MEDREC_PROFILE`). Without
+- It needs a profile at start (`--profile`). Without
   one it exits 2 and names the configured ones. `medrec mcp --list-tools`
   prints the tool definitions and reads nothing.
 - A list returns 25 items unless `limit` asks for up to 200, stops before

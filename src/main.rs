@@ -37,8 +37,9 @@ const REPO: &str = "own-your-health/medrec-cli";
 struct Cli {
     #[command(flatten)]
     common: CommonArgs,
-    /// The profile, one per records folder (env MEDREC_PROFILE). Required
-    /// by every command that reaches a records folder; there is no default.
+    /// The profile, one per records folder. Required by every command that
+    /// reaches a records folder; there is no default, and no variable names
+    /// one.
     #[arg(long, global = true, value_name = "NAME", value_parser = profile_name_text)]
     profile: Option<String>,
     /// Read a records folder on Google Drive from Drive itself, and not from
@@ -1346,7 +1347,7 @@ fn note(cli: &Cli, msg: &str) {
 }
 
 /// This machine's settings, with the profile the command names
-/// (`--profile`, else `MEDREC_PROFILE`) selected: every command that reaches
+/// (`--profile`) selected: every command that reaches
 /// a records folder loads through this.
 fn load(store: &ConfigStore, cli: &Cli) -> Result<Config, CliError> {
     let mut cfg = Config::load(store)?;
@@ -1822,10 +1823,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             }
             Ok(())
         }
-        Command::Auth(AuthCmd::Status)
-            if cli.profile.is_none()
-                && std::env::var(medrec::config::PROFILE_ENV).map_or(true, |v| v.is_empty()) =>
-        {
+        Command::Auth(AuthCmd::Status) if cli.profile.as_deref().is_none_or(str::is_empty) => {
             // No records folder named: none is needed until one is.
             AuthStatus::not_required().emit(json);
             if !json {
@@ -4024,12 +4022,7 @@ fn refresh_cmd(cli: &Cli, a: &RefreshArgs, store: &ConfigStore) -> Result<(), Cl
         }
         RefreshCmd::SignIn { source } => {
             let mut cfg = Config::load(store)?;
-            let given = cli.profile.clone().or_else(|| {
-                std::env::var(medrec::config::PROFILE_ENV)
-                    .ok()
-                    .filter(|v| !v.is_empty())
-            });
-            let name = refresh::binding_profile(&cfg, source, given.as_deref())?;
+            let name = refresh::binding_profile(&cfg, source, cli.profile.as_deref())?;
             cfg.select(Some(name.as_str()))?;
             let pp = cfg
                 .active
@@ -5218,9 +5211,7 @@ fn config_cmd(cli: &Cli, cmd: &ConfigCmd, store: &ConfigStore) -> Result<(), Cli
         }
         ConfigCmd::Show => {
             let mut cfg = Config::load(store)?;
-            let named = cli.profile.is_some()
-                || std::env::var(medrec::config::PROFILE_ENV).is_ok_and(|v| !v.is_empty());
-            if named {
+            if cli.profile.is_some() {
                 cfg.select(cli.profile.as_deref())?;
             }
             output::emit_one(json, "config", config_view(&cfg));
@@ -5346,7 +5337,7 @@ fn profiles_cmd(cli: &Cli, cmd: &ProfilesCmd, store: &ConfigStore) -> Result<(),
         ProfilesCmd::Remove { name, force } => {
             if !cfg.profiles.contains(name) {
                 return Err(cfg
-                    .select_from(Some(name.as_str()), None)
+                    .select(Some(name.as_str()))
                     .err()
                     .unwrap_or_else(|| CliError::Usage(format!("no profile `{name}`"))));
             }

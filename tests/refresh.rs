@@ -45,13 +45,17 @@ impl Env {
     }
 
     fn run_env(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        self.command(env).args(with_profile(args)).output().unwrap()
+    }
+
+    /// The command with this run's environment and no arguments.
+    fn command(&self, env: &[(&str, &str)]) -> Command {
         let mut c = Command::cargo_bin("medrec").unwrap();
         c.env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("TZ", "America/New_York")
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("HOME", &self.root)
             .env("PATH", &self.path)
-            .env("MEDREC_PROFILE", "home")
             .env("MEDREC_KEYCHAIN_SERVICE", "piekstra.medrec.hermetic-tests")
             .env("MEDREC_LAUNCH_AGENTS_DIR", self.root.join("LaunchAgents"))
             .env("MEDREC_LAUNCHCTL", self.root.join("launchctl"))
@@ -62,7 +66,7 @@ impl Env {
         for (k, v) in env {
             c.env(k, v);
         }
-        c.args(args).output().unwrap()
+        c
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -92,6 +96,19 @@ impl Env {
         let (code, v) = self.doc(args, env);
         assert_eq!(code, Some(0), "medrec {args:?}: {v}");
         v
+    }
+
+    /// [`code`](Self::code) with no `--profile` at all.
+    fn bare_code(&self, args: &[&str]) -> (Option<i32>, String) {
+        let out = self.command(&[]).args(args).output().unwrap();
+        (
+            out.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
     }
 
     fn code(&self, args: &[&str]) -> (Option<i32>, String) {
@@ -264,7 +281,7 @@ fn refresh_imports_on_request_and_never_waits_on_a_person() {
     let src = setup(&e);
 
     // A binding names both profiles, on the command line.
-    let (code, text) = e.code(&[
+    let (code, text) = e.bare_code(&[
         "refresh",
         "add",
         "--source",
@@ -1229,6 +1246,62 @@ fn a_kept_site_is_read_before_its_idle_limit_and_not_once_refused() {
     let _ = std::fs::remove_dir_all(&e.root);
 }
 
+/// A provider whose keychain did not give its key waits on a person who
+/// allows it with the provider's own command, never on a sign-in: from its
+/// `auth status --json` (`error.reason` `key_not_read`), and from an export
+/// whose last stderr line is its error document (medical-common v0.6.20).
+#[test]
+fn a_providers_keychain_needs_a_person_and_never_a_sign_in() {
+    let e = Env::new("keychain");
+    let src = setup(&e);
+    e.ok(&[
+        "--profile",
+        "home",
+        "refresh",
+        "add",
+        "--source",
+        &src,
+        "--provider-profile",
+        "adult1",
+    ]);
+    e.age_imports();
+    let check = |st: &Value, command: &str| {
+        let s0 = &st["sources"][0];
+        assert_eq!(s0["sign_in"]["needs_person"]["reason"], "keychain", "{st}");
+        assert_eq!(s0["sign_in"]["needs_person"]["command"], command, "{st}");
+        let error = &s0["last_attempt"]["error"];
+        assert_eq!(error["code"], "needs_person", "{error}");
+        let said = error.to_string();
+        assert!(
+            !said.contains("auth login") && !said.contains("sign-in"),
+            "{said}"
+        );
+        assert!(said.contains("Always Allow"), "{said}");
+    };
+    let v = e.ok_env(
+        &["refresh", "--scheduled"],
+        &[("FAKEPROV_AUTH", "keychain")],
+    );
+    assert_eq!(v["attempts"][0]["outcome"], "needs_person", "{v}");
+    check(
+        &e.json_at("_status/status.json"),
+        "fakeprov profiles leftovers",
+    );
+
+    // The export's own document, naming the provider's command.
+    let doc = json!({"error": {"code": "auth", "message": "the keychain refused the read",
+        "reason": "key_not_read", "remedy": "run `fakeprov auth key` at the screen"}});
+    let line = format!("error: the keychain refused the read\n{doc}");
+    e.age_imports();
+    let (_, v) = e.doc(
+        &["refresh", "--source", &src],
+        &[("FAKEPROV_EXIT", "3"), ("FAKEPROV_STDERR", &line)],
+    );
+    assert_eq!(v["attempts"][0]["outcome"], "needs_person", "{v}");
+    check(&e.json_at("_status/status.json"), "fakeprov auth key");
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
 #[test]
 fn a_refused_export_signs_in_again_with_the_providers_own_command_and_names_no_profile() {
     let e = Env::new("refused");
@@ -1727,7 +1800,7 @@ fn a_scheduled_pass_raises_no_keychain_dialog() {
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
         let x = error(&out);
         assert_eq!(out.status.code(), Some(3), "{x}");
-        assert_eq!(x["reason"], "credential_unreadable", "{x}");
+        assert_eq!(x["reason"], "key_not_read", "{x}");
         assert!(
             x["remedy"].as_str().unwrap().contains("medrec auth key"),
             "{x}"
@@ -1809,7 +1882,7 @@ fn auth_key_says_what_the_keychain_did() {
         (Some(3), &json!("needs_dialog"), &json!(true)),
         "{v}"
     );
-    assert_eq!(v["error"]["reason"], "credential_unreadable", "{v}");
+    assert_eq!(v["error"]["reason"], "key_not_read", "{v}");
     assert_eq!(keychain_reads(&log), ["quiet", "quiet"]);
     // One that nobody answers, raised once and waited for as long as said.
     let (code, v) = key(&["--wait", "1"], &asks);
@@ -3798,4 +3871,19 @@ fn an_event_request_records_the_households_decision_and_the_views_follow() {
 
 fn md5_of(path: &Path) -> String {
     medrec::hash::md5_hex(&std::fs::read(path).unwrap())
+}
+
+/// The harness's profile, `home`, unless the args name one: no variable
+/// names a profile any more, so every run passes `--profile`.
+fn with_profile<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let named = args
+        .iter()
+        .any(|a| *a == "--profile" || a.starts_with("--profile="));
+    let mut all = if named {
+        vec![]
+    } else {
+        vec!["--profile", "home"]
+    };
+    all.extend_from_slice(args);
+    all
 }

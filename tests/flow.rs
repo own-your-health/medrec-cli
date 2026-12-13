@@ -37,7 +37,27 @@ impl Env {
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("HOME", &self.root)
             .env("PATH", &self.path)
-            .env("MEDREC_PROFILE", "home")
+            .env("MEDREC_KEYCHAIN_SERVICE", "piekstra.medrec.hermetic-tests")
+            .env("MEDREC_VIEWER", "none")
+            .env_remove("NO_COLOR");
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.args(with_profile(args)).output().unwrap()
+    }
+
+    /// A run with no `--profile` at all.
+    fn bare(&self, args: &[&str]) -> Output {
+        self.bare_env(args, &[])
+    }
+
+    fn bare_env(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut c = Command::cargo_bin("medrec").unwrap();
+        c.env("XDG_CONFIG_HOME", self.root.join("config"))
+            .env("TZ", "America/New_York")
+            .env("XDG_CACHE_HOME", self.root.join("cache"))
+            .env("HOME", &self.root)
+            .env("PATH", &self.path)
             .env("MEDREC_KEYCHAIN_SERVICE", "piekstra.medrec.hermetic-tests")
             .env("MEDREC_VIEWER", "none")
             .env_remove("NO_COLOR");
@@ -1541,11 +1561,12 @@ fn held_import(e: &Env, hold: &Path) -> std::process::Child {
         .env("XDG_CACHE_HOME", e.root.join("cache"))
         .env("HOME", &e.root)
         .env("PATH", &e.path)
-        .env("MEDREC_PROFILE", "home")
         .env("MEDREC_KEYCHAIN_SERVICE", "piekstra.medrec.hermetic-tests")
         .env("MEDREC_VIEWER", "none")
         .env("FAKEPROV_HOLD", hold)
         .args([
+            "--profile",
+            "home",
             "--json",
             "import",
             "--from",
@@ -1768,30 +1789,31 @@ fn profiles_keep_records_folders_apart_and_the_old_folder_moves_into_one() {
     setup(&e);
     let second = e.root.join("second");
     e.ok(&["profiles", "add", "away"]);
-    let away = [("MEDREC_PROFILE", "away")];
-    let out = e.run_env(&["--json", "init", second.to_str().unwrap()], &away);
+    let out = e.run(&[
+        "--json",
+        "--profile",
+        "away",
+        "init",
+        second.to_str().unwrap(),
+    ]);
     assert!(out.status.success(), "{}", said(&out).1);
-    let out = e.run_env(&["--json", "people", "list"], &away);
+    let out = e.run(&["--json", "--profile", "away", "people", "list"]);
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["items"].as_array().unwrap().len(), 0);
     assert_eq!(
         e.ok(&["people", "list"])["items"].as_array().unwrap().len(),
         2
     );
-    // --profile wins over the environment.
-    let out = e.run_env(&["--json", "--profile", "home", "people", "list"], &away);
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["items"].as_array().unwrap().len(), 2);
-    // Without either, nothing runs.
-    let (code, text) = said(&e.run_env(&["people", "list"], &[("MEDREC_PROFILE", "")]));
+    // MEDREC_PROFILE is not read: without --profile, nothing runs.
+    let (code, text) = said(&e.bare_env(&["people", "list"], &[("MEDREC_PROFILE", "home")]));
     assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains("configured: away, home"), "{text}");
+    assert!(text.contains("away, home"), "{text}");
 
     // A config from before profiles: one top-level records folder.
     let config = e.root.join("config/medrec/config.json");
     let old = serde_json::json!({ "folder": e.records().to_str().unwrap(), "viewer": "none" });
     std::fs::write(&config, old.to_string()).unwrap();
-    let (code, text) = said(&e.run_env(&["people", "list"], &[("MEDREC_PROFILE", "")]));
+    let (code, text) = said(&e.bare(&["people", "list"]));
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("medrec profiles migrate <NAME>"), "{text}");
     let v = e.ok(&["profiles", "migrate", "home"]);
@@ -6030,4 +6052,19 @@ fn wearables_are_filed_apart_and_shown_only_in_their_own_view() {
     assert!(mine["files"]["wearables.json"].is_string(), "{mine}");
     assert!(mine["records"].get("wearable").is_none(), "{mine}");
     let _ = std::fs::remove_dir_all(&e.root);
+}
+
+/// The harness's profile, `home`, unless the args name one: no variable
+/// names a profile any more, so every run passes `--profile`.
+fn with_profile<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let named = args
+        .iter()
+        .any(|a| *a == "--profile" || a.starts_with("--profile="));
+    let mut all = if named {
+        vec![]
+    } else {
+        vec!["--profile", "home"]
+    };
+    all.extend_from_slice(args);
+    all
 }

@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pk_cli_auth::vault::QuietLoad;
 use pk_cli_config::profile::ProfileName;
-use pk_cli_core::CliError;
+use pk_cli_core::{CliError, Reason};
 use serde::Serialize;
 
 use crate::config::{Binding, Config};
@@ -619,6 +619,17 @@ fn keep_alive(
                         wait.as_secs()
                     )),
                 }
+            }
+            // The provider's keychain did not give its key: a person allows
+            // it with the provider's command, never with a sign-in.
+            signin::Read::KeyNotRead { message, command } => {
+                e.sign_in.state = "unknown".into();
+                row.outcome = "needs_person".into();
+                row.command = Some(command.clone());
+                wait_on_person(e, "keychain", &command);
+                e.next_run_at = None;
+                changed = true;
+                Some(message)
             }
             signin::Read::Failed(msg) => Some(msg),
         }
@@ -1917,6 +1928,22 @@ fn prepare(
                 });
                 return Err("needs_person".into());
             }
+            signin::Read::KeyNotRead { message, command } => {
+                e.sign_in.state = "unknown".into();
+                wait_on_person(e, "keychain", &command);
+                a.error = Some(ErrorInfo {
+                    code: "needs_person".into(),
+                    message: clip(
+                        &format!("{} could not read its keychain ({message})", provider.cli),
+                        MESSAGE_MAX,
+                    ),
+                    remedy: Some(format!(
+                        "run `{command}` at the screen and choose Always Allow"
+                    )),
+                    ..ErrorInfo::default()
+                });
+                return Err("needs_person".into());
+            }
             signin::Read::Failed(msg) => {
                 e.sign_in.state = "unknown".into();
                 a.error = Some(ErrorInfo {
@@ -1970,8 +1997,10 @@ fn prepare(
 }
 
 /// An export or import that failed: `needs_person` when the provider
-/// answered that its sign-in ended, with medrec's own instruction; else
-/// `failed`.
+/// answered that its sign-in ended, with medrec's own instruction, or that
+/// its keychain did not give its key, with the provider's command that asks
+/// for it; else `failed`, also for a profile that changed account meanwhile,
+/// which the next pass reads.
 fn import_failed(
     err: &CliError,
     cli: &str,
@@ -1980,9 +2009,29 @@ fn import_failed(
     a: &mut Attempt,
 ) -> String {
     a.exit_code = Some(err.exit_code());
-    if !err.is_auth() {
+    let changed = matches!(
+        err.reason(),
+        Some(Reason::AccountMismatch) | Some(Reason::Provider("sign_in_changed"))
+    );
+    if !err.is_auth() || changed {
         a.error = Some(error_info(err));
         return "failed".into();
+    }
+    if err.reason() == Some(Reason::KeyNotRead) {
+        let remedy = err.remedy().unwrap_or_default();
+        let command = import::provider_command(cli, remedy)
+            .unwrap_or_else(|| format!("{cli} profiles leftovers"));
+        a.error = Some(ErrorInfo {
+            code: "needs_person".into(),
+            message: clip(err.message(), MESSAGE_MAX),
+            remedy: Some(clip(remedy, MESSAGE_MAX)),
+            provider_message: Some(clip(
+                import::provider_words(cli, err.message()),
+                MESSAGE_MAX,
+            )),
+        });
+        wait_on_person(e, "keychain", &command);
+        return "needs_person".into();
     }
     let command = sign_in_command(source);
     // The provider's remedy names its own sign-in command; the one to run is
@@ -2519,6 +2568,11 @@ pub fn sign_in(cfg: &Config, source: &str) -> Result<SignedIn, CliError> {
                 e.sign_in.needs_person = None;
             }
             (*state).to_string()
+        }
+        signin::Read::KeyNotRead { command, .. } => {
+            e.sign_in.state = "unknown".into();
+            wait_on_person(e, "keychain", command);
+            "unknown".into()
         }
         signin::Read::TimedOut | signin::Read::Failed(_) => {
             e.sign_in.state = "unknown".into();

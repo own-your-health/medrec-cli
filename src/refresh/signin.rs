@@ -51,6 +51,10 @@ pub enum Read {
     },
     /// The call outlived its wait.
     TimedOut,
+    /// It answered that its keychain did not give its key (`error.reason`
+    /// `key_not_read`): a person must allow it, at the screen, with the
+    /// command named.
+    KeyNotRead { message: String, command: String },
     /// It exited non-zero or printed no `auth-status/v1`.
     Failed(String),
 }
@@ -128,6 +132,17 @@ pub fn read_with(
                     renews: v.get("renews").and_then(Value::as_bool),
                     lasts_secs: v.get("lasts_secs").and_then(Value::as_u64),
                 },
+            }
+        }
+        Some(v)
+            if ran.code != Some(0)
+                && v.pointer("/error/reason").and_then(Value::as_str) == Some("key_not_read") =>
+        {
+            let text = |p: &str| v.pointer(p).and_then(Value::as_str).unwrap_or_default();
+            Read::KeyNotRead {
+                message: crate::printable(text("/error/message")).trim().to_string(),
+                command: crate::import::provider_command(&provider.cli, text("/error/remedy"))
+                    .unwrap_or_else(|| format!("{} profiles leftovers", provider.cli)),
             }
         }
         _ if ran.code != Some(0) => Read::Failed(format!(

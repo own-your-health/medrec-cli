@@ -53,10 +53,9 @@ impl Env {
                 "PATH",
                 format!("{}:{path}", self.root.join("provider").display()),
             )
-            .env("MEDREC_PROFILE", "home")
             .env("MEDREC_KEYCHAIN_SERVICE", "piekstra.medrec.hermetic-tests")
             .env("MEDREC_VIEWER", "none")
-            .arg("--json")
+            .args(["--profile", "home", "--json"])
             .args(args)
             .output()
             .unwrap()

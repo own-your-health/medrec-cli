@@ -37,7 +37,6 @@ impl Env {
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("HOME", &self.root)
             .env("PATH", &self.path)
-            .env("MEDREC_PROFILE", "home")
             .env("MEDREC_KEYCHAIN_SERVICE", "piekstra.medrec.hermetic-tests")
             .env("MEDREC_VIEWER", "none")
             .env_remove("MEDREC_DRIVE_PROFILE")
@@ -46,7 +45,7 @@ impl Env {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.command().args(args).output().unwrap()
+        self.command().args(with_profile(args)).output().unwrap()
     }
 
     fn ok(&self, args: &[&str]) -> Value {
@@ -1958,7 +1957,7 @@ fn the_record_commands_list_what_is_current_by_every_sources_word() {
     // and what it leaves out is said beside them.
     let text = |args: &[&str]| {
         let mut cmd = e.command();
-        let out = cmd.args(args).output().unwrap();
+        let out = cmd.args(with_profile(args)).output().unwrap();
         (
             String::from_utf8(out.stdout).unwrap(),
             String::from_utf8(out.stderr).unwrap(),
@@ -2635,23 +2634,12 @@ fn the_binary_serves_over_stdio_and_writes_nothing() {
     snapshot(&e.records(), &mut before);
 
     // A client set up without a profile fails at start, naming the fix.
-    let out = e
-        .command()
-        .env_remove("MEDREC_PROFILE")
-        .args(["mcp"])
-        .write_stdin("")
-        .output()
-        .unwrap();
+    let out = e.command().args(["mcp"]).write_stdin("").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--profile"));
 
     // The tool list needs no profile and reads nothing.
-    let out = e
-        .command()
-        .env_remove("MEDREC_PROFILE")
-        .args(["mcp", "--list-tools"])
-        .output()
-        .unwrap();
+    let out = e.command().args(["mcp", "--list-tools"]).output().unwrap();
     assert!(out.status.success());
     let list: Value = serde_json::from_slice(&out.stdout).unwrap();
     let tools = list["tools"]
@@ -2666,11 +2654,10 @@ fn the_binary_serves_over_stdio_and_writes_nothing() {
         .env("XDG_CACHE_HOME", e.root.join("cache"))
         .env("HOME", &e.root)
         .env("PATH", &e.path)
-        .env("MEDREC_PROFILE", "home")
         .env("MEDREC_KEYCHAIN_SERVICE", "piekstra.medrec.hermetic-tests")
         .env("MEDREC_VIEWER", "none")
         .env_remove("MEDREC_DRIVE_PROFILE")
-        .arg("mcp")
+        .args(["--profile", "home", "mcp"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -2747,7 +2734,6 @@ fn call_summary(e: &Env, env: &[(&str, &str)], calls: usize) -> Vec<(Value, std:
         .env("XDG_CACHE_HOME", e.root.join("cache"))
         .env("HOME", &e.root)
         .env("PATH", &e.path)
-        .env("MEDREC_PROFILE", "home")
         .env("MEDREC_KEYCHAIN_SERVICE", "piekstra.medrec.hermetic-tests")
         .env("MEDREC_VIEWER", "none")
         .env_remove("MEDREC_DRIVE_PROFILE");
@@ -2755,7 +2741,7 @@ fn call_summary(e: &Env, env: &[(&str, &str)], calls: usize) -> Vec<(Value, std:
         cmd.env(k, v);
     }
     let mut child = cmd
-        .arg("mcp")
+        .args(["--profile", "home", "mcp"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -6414,4 +6400,19 @@ fn wearables_answer_one_person_and_the_other_answers_leave_them_out() {
         );
     }
     let _ = std::fs::remove_dir_all(&e.root);
+}
+
+/// The harness's profile, `home`, unless the args name one: no variable
+/// names a profile any more, so every run passes `--profile`.
+fn with_profile<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let named = args
+        .iter()
+        .any(|a| *a == "--profile" || a.starts_with("--profile="));
+    let mut all = if named {
+        vec![]
+    } else {
+        vec!["--profile", "home"]
+    };
+    all.extend_from_slice(args);
+    all
 }
