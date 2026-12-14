@@ -207,9 +207,16 @@ impl MedrecTools {
                      Allow so it does not ask again, then call the tool again",
                 ))
             }
-            signin::Read::Failed(m) | signin::Read::UnknownProfile(m) => {
-                Err(CliError::Upstream(m).into())
+            // The records folder's Drive profile is not one Drive knows: a
+            // usage error with what mends it, as `refresh` gives one.
+            signin::Read::UnknownProfile(m) => {
+                Err(ToolError::from(CliError::Usage(m)).with_fix(format!(
+                    "Ask the user to check the records folder's Drive profile with `{BIN} drive \
+                     profiles list` and sign it in with `{BIN} drive login --drive-profile \
+                     {profile}`, then call the tool again"
+                )))
             }
+            signin::Read::Failed(m) => Err(CliError::Upstream(m).into()),
         }
     }
 }

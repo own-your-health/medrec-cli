@@ -161,12 +161,7 @@ pub fn read_with(
         }
         Some(v)
             if ran.code == Some(2)
-                && crate::import::error_document(&v).is_some_and(|d| {
-                    d.remedy
-                        .as_deref()
-                        .is_some_and(|r| r.contains("profiles add"))
-                        && d.message.contains("profile")
-                }) =>
+                && crate::import::error_document(&v).is_some_and(|d| unknown_profile(&d)) =>
         {
             Read::UnknownProfile(
                 crate::import::error_document(&v)
@@ -323,35 +318,68 @@ pub fn login_args(cli: &str, hint: Option<&str>, fill: Fill) -> Result<Vec<Strin
     Ok(args)
 }
 
+/// Whether a provider's error document says it has no such login profile:
+/// by its `error.reason` `profile_unknown` (cli-common v0.57.0 and later),
+/// else by cli-common v0.56.0's words, `no profile \`<name>\`` with the
+/// remedy `profiles add`. Any other reason is not this.
+pub fn unknown_profile(d: &crate::import::ProviderSaid) -> bool {
+    match d.reason.as_deref() {
+        Some(reason) => reason == "profile_unknown",
+        None => {
+            d.message.starts_with("no profile `")
+                && d.remedy
+                    .as_deref()
+                    .is_some_and(|r| r.contains("profiles add"))
+        }
+    }
+}
+
 /// Whether the provider's `auth login` takes `--overwrite` (the family's
 /// flag for replacing a stored sign-in), from its `auth login --help`.
 pub fn login_overwrites(provider: &Provider) -> bool {
-    takes_flag(provider, "login", "--overwrite")
+    takes_flag(provider, "login", "--overwrite").unwrap_or(false)
 }
 
 /// Whether the provider's `auth status` takes `--org`, from its `auth status
-/// --help`; asked once per provider binary in a run.
+/// --help`; read once per provider binary in a run. A read that fails twice
+/// (a slow first start, a crash) is not taken for "no": the org is passed,
+/// so a provider that refuses the flag says so rather than reading another
+/// practice's sign-in, and it is asked again next time.
 pub fn status_takes_org(provider: &Provider) -> bool {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     static KNOWN: OnceLock<Mutex<HashMap<std::path::PathBuf, bool>>> = OnceLock::new();
-    let known = KNOWN.get_or_init(Default::default);
-    if let Some(k) = known.lock().unwrap().get(&provider.path) {
+    // Held through the read, so two first calls for one binary read once. It
+    // holds plain answers: one left by a panic is as good.
+    let mut known = KNOWN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = known.get(&provider.path) {
         return *k;
     }
-    let takes = takes_flag(provider, "status", "--org");
-    known.lock().unwrap().insert(provider.path.clone(), takes);
-    takes
+    let read =
+        takes_flag(provider, "status", "--org").or_else(|| takes_flag(provider, "status", "--org"));
+    match read {
+        Some(takes) => {
+            known.insert(provider.path.clone(), takes);
+            takes
+        }
+        None => true,
+    }
 }
 
-/// Whether `<cli> auth <command> --help` lists `flag`.
-fn takes_flag(provider: &Provider, command: &str, flag: &str) -> bool {
+/// Whether `<cli> auth <command> --help` lists `flag`; `None` when it did
+/// not answer (exit not 0, a timeout).
+fn takes_flag(provider: &Provider, command: &str, flag: &str) -> Option<bool> {
     Bounded::new(&provider.path)
         .args(["auth", command, "--help"])
         .timeout(Duration::from_secs(15))
         .max_stdout(256 * 1024)
         .run()
-        .is_ok_and(|r| lists_flag(&String::from_utf8_lossy(&r.stdout), flag))
+        .ok()
+        .filter(|r| r.code == Some(0))
+        .map(|r| lists_flag(&String::from_utf8_lossy(&r.stdout), flag))
 }
 
 /// Whether a `--help` text lists `flag` as a flag: on an option line
@@ -488,6 +516,44 @@ mod tests {
 
     fn lists_overwrite(help: &str) -> bool {
         lists_flag(help, "--overwrite")
+    }
+
+    /// By the reason where the provider gives one; by cli-common v0.56.0's
+    /// words otherwise; never by another reason or other words.
+    #[test]
+    fn an_unknown_login_is_known_by_its_reason_else_its_words() {
+        let said =
+            |message: &str, remedy: &str, reason: Option<&str>| crate::import::ProviderSaid {
+                message: message.into(),
+                remedy: Some(remedy.into()),
+                reason: reason.map(str::to_string),
+            };
+        let add = "add it with `x profiles add adult1`";
+        assert!(unknown_profile(&said(
+            "no profile `adult1`; configured: adult2",
+            add,
+            None
+        )));
+        assert!(unknown_profile(&said(
+            "the login is not set up",
+            "set it up",
+            Some("profile_unknown")
+        )));
+        assert!(!unknown_profile(&said(
+            "no profile `adult1`",
+            add,
+            Some("bad_request")
+        )));
+        assert!(!unknown_profile(&said(
+            "this profile needs --org",
+            add,
+            None
+        )));
+        assert!(!unknown_profile(&said(
+            "no profile `adult1`",
+            "pass --org",
+            None
+        )));
     }
 
     #[test]

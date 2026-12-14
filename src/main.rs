@@ -327,7 +327,12 @@ enum RefreshCmd {
         /// The patient at the provider, when the source does not say.
         #[arg(long)]
         patient: Option<String>,
-        /// The provider organization, when the source does not say.
+        /// The provider organization, when the source does not say. For a
+        /// provider that signs in per practice (ecw, mycareplan: its login
+        /// hint names `<PRACTICE>`) it is required, and names the practice
+        /// its config lists (`<cli> orgs list`); it fills `<PRACTICE>` in the
+        /// sign-in, and goes to the export and to an `auth status` that
+        /// takes `--org`.
         #[arg(long)]
         org: Option<String>,
         /// Import only when asked (a request or `medrec refresh`), never on

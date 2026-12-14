@@ -4106,6 +4106,19 @@ fn a_bindings_practice_goes_where_the_provider_takes_it() {
         calls()
     );
 
+    // A `--help` that does not answer is not "no `--org`": it is passed.
+    e.age_imports();
+    let v = e.ok_env(
+        &["refresh", "--source", &src],
+        &[("FAKEPROV_STATUS_HELP_FAIL", "1")],
+    );
+    assert_eq!(v["attempts"][0]["outcome"], "ok", "{v}");
+    assert!(
+        last("auth status").contains("--org clinic-1"),
+        "{}",
+        calls()
+    );
+
     // `<PRACTICE>` is the binding's practice, not the source's organization.
     let (_, v) = e.doc(
         &["refresh", "sign-in", &src],
@@ -4173,5 +4186,108 @@ fn a_login_the_provider_does_not_know_names_the_binding_to_make() {
     let text = String::from_utf8_lossy(&out.stderr).into_owned();
     assert_eq!(out.status.code(), Some(2), "{text}");
     assert!(text.contains(&named), "{text}");
+    let _ = std::fs::remove_dir_all(&e.root);
+
+    // By the provider's reason (cli-common v0.57.0), whatever its words.
+    let e = Env::new("unknown-login-reason");
+    let src = setup(&e);
+    e.ok(&[
+        "refresh",
+        "add",
+        "--source",
+        &src,
+        "--provider-profile",
+        "adult1",
+    ]);
+    e.age_imports();
+    let reason = [("FAKEPROV_AUTH", "unknown-profile-reason")];
+    let (_, v) = e.doc(&["refresh", "--source", &src], &reason);
+    assert_eq!(v["attempts"][0]["outcome"], "failed", "{v}");
+    let error = &e.json_at("_status/status.json")["sources"][0]["last_attempt"]["error"];
+    let named =
+        format!("medrec --profile <NAME> refresh add --source {src} --provider-profile <LOGIN>");
+    assert!(
+        error["remedy"].as_str().unwrap().contains(&named),
+        "{error}"
+    );
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+/// A keepalive's `auth status --check` carries the binding's practice where
+/// the provider takes `--org`, and a login the provider does not know names
+/// the binding to make there too.
+#[test]
+fn a_keepalive_passes_the_practice_and_names_an_unknown_login() {
+    let e = Env::new("keepalive-org");
+    let src = setup(&e);
+    e.ok(&[
+        "refresh",
+        "add",
+        "--source",
+        &src,
+        "--provider-profile",
+        "adult1",
+        "--org",
+        "clinic-1",
+    ]);
+    let keep = |more: &[(&'static str, &'static str)]| {
+        let mut v = vec![
+            ("MEDREC_TEST_KEEP_ALIVE_CLI", "fakeprov"),
+            ("FAKEPROV_CHECK_CAP", "1"),
+            ("FAKEPROV_STATUS_ORG", "1"),
+        ];
+        v.extend_from_slice(more);
+        v
+    };
+    // The last read, import and keepalive `secs` ago.
+    let idle = |secs: i64| {
+        let at = medrec::refresh::time::now() - secs;
+        e.local(&mut |l| {
+            if let Some(m) = l.get_mut("ran_at").and_then(Value::as_object_mut) {
+                for t in m.values_mut() {
+                    *t = json!(at);
+                }
+            }
+            if let Some(m) = l.get_mut("kept_alive").and_then(Value::as_object_mut) {
+                for k in m.values_mut() {
+                    k["tried"] = json!(at);
+                }
+            }
+            for s in l["status"]["sources"].as_array_mut().unwrap() {
+                s["sign_in"]["checked_at"] = json!(medrec::refresh::time::fmt(at));
+            }
+        });
+    };
+    let checks = || {
+        std::fs::read_to_string(e.root.join("provider/auth-calls"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("--check"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    e.age_imports();
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep(&[]));
+    assert_eq!(v["attempts"][0]["outcome"], "ok", "{v}");
+    idle(850);
+    let v = e.ok_env(&["refresh", "--scheduled"], &keep(&[]));
+    assert_eq!(v["kept_alive"][0]["outcome"], "ok", "{v}");
+    let read = checks();
+    assert_eq!(read.len(), 1, "{read:?}");
+    assert!(read[0].contains("--org clinic-1"), "{read:?}");
+
+    idle(850);
+    let v = e.ok_env(
+        &["refresh", "--scheduled"],
+        &keep(&[("FAKEPROV_AUTH", "unknown-profile")]),
+    );
+    let row = &v["kept_alive"][0];
+    let error = row["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains(&format!(
+            "medrec --profile <NAME> refresh add --source {src} --provider-profile <LOGIN>"
+        )),
+        "{v}"
+    );
     let _ = std::fs::remove_dir_all(&e.root);
 }

@@ -409,6 +409,18 @@ fn entry(
     e
 }
 
+/// What skips left out, for a gap's `what` and `refresh gaps` alike: each
+/// search, else resource type, once, sorted, printable and clipped; never an
+/// id.
+fn what_left_out<'a>(skips: impl Iterator<Item = &'a pk_med_records::Skip>) -> Vec<String> {
+    let what: BTreeSet<String> = skips
+        .filter_map(|k| k.search.clone().or_else(|| k.resource_type.clone()))
+        .map(|w| clip(&w, SHOWN_MAX))
+        .filter(|w| !w.is_empty())
+        .collect();
+    what.into_iter().collect()
+}
+
 /// What an import whose skips include `upstream` ones (the site did not
 /// answer) makes of the source's gap: `None` for one with none. The same
 /// skips as the one before wait the interval; others wait as after a first
@@ -432,12 +444,7 @@ fn gap_after(prev: Option<&Gap>, upstream: &[pk_med_records::Skip], started: &st
     keys.sort();
     keys.dedup();
     let sha = crate::hash::sha256_hex(keys.join("\n").as_bytes());
-    let what: BTreeSet<String> = upstream
-        .iter()
-        .filter_map(|k| k.search.clone().or_else(|| k.resource_type.clone()))
-        .map(|w| clip(&w, SHOWN_MAX))
-        .filter(|w| !w.is_empty())
-        .collect();
+    let what = what_left_out(upstream.iter());
     let same = prev.is_some_and(|g| g.skips_sha256 == sha);
     let before = prev.map_or(0, |g| g.short_waits);
     let short = !same && before < SHORT_WAITS;
@@ -445,7 +452,7 @@ fn gap_after(prev: Option<&Gap>, upstream: &[pk_med_records::Skip], started: &st
         since: prev.map_or_else(|| started.to_string(), |g| g.since.clone()),
         attempts: prev.map_or(1, |g| g.attempts.saturating_add(1)),
         skipped: upstream.len() as u64,
-        what: what.into_iter().collect(),
+        what,
         skips_sha256: sha,
         short_waits: if short { before + 1 } else { 0 },
     })
@@ -2619,19 +2626,14 @@ pub fn gaps(cfg: &Config) -> Result<Vec<SourceGap>, CliError> {
             if upstream.is_empty() {
                 continue;
             }
-            let what: BTreeSet<String> = upstream
-                .iter()
-                .filter_map(|k| k.search.clone().or_else(|| k.resource_type.clone()))
-                .map(|w| clip(&w, SHOWN_MAX))
-                .filter(|w| !w.is_empty())
-                .collect();
+            let what = what_left_out(upstream.iter().copied());
             out.push(SourceGap {
                 source: src.id.clone(),
                 cli: run.cli.clone(),
                 import: run.id.clone(),
                 imported_at: run.imported_at.clone(),
                 skipped: upstream.len() as u64,
-                what: what.into_iter().collect(),
+                what,
             });
         }
     }
