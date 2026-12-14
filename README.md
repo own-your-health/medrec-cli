@@ -170,6 +170,14 @@ medrec profiles migrate <NAME>                  # the folder this machine used b
 (its top-level `folder`, `mount`, `inbox` and `me`) into the profile, adding
 it when it is new. It is local: no network.
 
+Upgrading to 0.11.0: an import the site did not answer for in part is
+`partial` (Refresh, below), with a `gap` in `_status/status.json`, and a
+request that covered it is `partial` too; the counts of an attempt and of
+`last_success` have `skipped`. Run `medrec --profile <NAME> refresh gaps`
+once: it lists the sources whose latest import has such a gap, and a refresh
+of each fills it. A binding of ecw or mycareplan without `--org <PRACTICE>`
+fails until it is bound again with it.
+
 Upgrading to 0.10.0: `MEDREC_PROFILE` is not read. Pass `--profile <NAME>` on
 each command that reaches a records folder: in scripts, in a Claude Code
 server (`claude mcp add medrec -- medrec --profile <NAME> mcp`) and in
@@ -434,6 +442,7 @@ medrec refresh                                  # import every bound source now,
 medrec refresh --person Robin                   # one person's sources; --source <id> for one
 medrec refresh --install                        # a LaunchAgent: a pass every 5 minutes (--pass-every)
 medrec refresh status                           # what _status/status.json records
+medrec refresh gaps                             # sources whose latest import the site left gaps in (0.11.0)
 medrec refresh pause <id> --reason consent      # until `medrec refresh resume <id>`
 medrec refresh sign-in <id>                     # sign a source's login in; clears "needs a person"
 medrec refresh --uninstall
@@ -497,6 +506,37 @@ remedy that names one of its commands is quoted as it wrote it; a command
 other than `auth login` is not called a sign-in. `medrec refresh` at the terminal
 waits up to 10 minutes for an approval. `--scheduled` runs a pass as the
 LaunchAgent does.
+
+An import the site did not answer for in part (0.11.0 and later: the
+provider's skips of the code `upstream`, a 5xx or a 429 not waited out) is
+filed, and its outcome is `partial`, not `ok`: the source's `gap` in
+`_status/status.json` says since when and what it left out, by resource type
+or search, never an id; `refresh` and `refresh status` say it too ("its last
+2 imports left out Observation?category=laboratory (the site did not
+answer)"), and exit 0. A skip the site answered for (`unsupported`,
+`forbidden`, `not_found`, `too_large`, `page_cap`) is no gap. `failures` goes
+to 0, since the site answered. The schedule asks again as soon as the
+provider's minimum interval allows (6 hours for a developer app; a member
+site's floor is a day, its interval), not after its interval, when the gap is
+new or other than the one before, at most three times in a row; the same gap
+again waits the interval. A request that covered a `partial` source is
+`partial`. The next import with nothing left out closes the gap.
+`refresh gaps [--json]` (refresh-gaps/v1) reads the records, not the status:
+each source whose latest import has such skips, when, and what; run once
+after upgrading, it finds the gaps of imports filed before 0.11.0, and a
+refresh of each source fills them, since every import asks for everything.
+
+A provider that signs in per practice (ecw, mycareplan: its login hint names
+`<PRACTICE>`) is bound with the practice its config names: `medrec --profile
+<NAME> refresh add --source <id> --provider-profile <LOGIN> --org <PRACTICE>`
+(0.11.0 and later refuses one without, exit 2; a binding made before is
+reported as `failed` with that command, and nothing is read). The practice
+fills `<PRACTICE>` in its sign-in command, and goes to its `auth status` as
+`--org` where that takes it, in a pass, a keepalive and `refresh sign-in`, as
+it goes to the export. A binding whose login the provider does not list (its
+`auth status` answers exit 2, `profiles add`) fails with the command that
+binds another: `medrec --profile <NAME> refresh add --source <id>
+--provider-profile <LOGIN>`.
 
 One site is kept signed in between imports (0.9.17 and later): `fertemr`,
 whose portal ends a session after 20 to 40 minutes idle (fertemr's own

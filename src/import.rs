@@ -319,6 +319,10 @@ pub struct Report {
     /// How many of `skipped` say so, for the human output.
     #[serde(skip)]
     pub withheld_skips: usize,
+    /// The skips the site did not answer for (code `upstream`): a refresh
+    /// files the import as `partial` and asks again sooner.
+    #[serde(skip)]
+    pub upstream: Vec<Skip>,
     pub resources_written: usize,
     pub resources_unchanged: usize,
     pub records_added: usize,
@@ -1057,6 +1061,11 @@ fn file_streamed(
         withheld_types: withheld_types(&skipped),
         withheld: withheld(&skipped),
         withheld_skips: skipped.iter().filter_map(withheld_type).count(),
+        upstream: skipped
+            .iter()
+            .filter(|k| k.code == pk_med_records::stream::skip::UPSTREAM)
+            .cloned()
+            .collect(),
         resources_written: written.written,
         resources_unchanged: written.unchanged,
         records_added: added,

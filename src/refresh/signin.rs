@@ -55,6 +55,10 @@ pub enum Read {
     /// `key_not_read`): a person must allow it, at the screen, with the
     /// command named.
     KeyNotRead { message: String, command: String },
+    /// It has no login profile of the name the binding gives (exit 2, its
+    /// remedy `profiles add`): the binding names another login, or the
+    /// provider's was removed or renamed.
+    UnknownProfile(String),
     /// It exited non-zero or printed no `auth-status/v1`.
     Failed(String),
 }
@@ -91,14 +95,17 @@ pub fn usable(state: &str) -> bool {
 }
 
 /// `<cli> auth status --json [--profile <p>]`, waiting at most `wait`.
-pub fn read(provider: &Provider, profile: Option<&str>, wait: Duration) -> Read {
-    read_with(provider, profile, wait, &[])
+pub fn read(provider: &Provider, profile: Option<&str>, org: Option<&str>, wait: Duration) -> Read {
+    read_with(provider, profile, org, wait, &[])
 }
 
-/// [`read`] with `extra` arguments after `--json`.
+/// [`read`] with `extra` arguments after `--json`. The binding's `org` goes
+/// with it when the provider's `auth status` takes `--org` (ecw,
+/// mycareplan, athena), which says which practice's sign-in is meant.
 pub fn read_with(
     provider: &Provider,
     profile: Option<&str>,
+    org: Option<&str>,
     wait: Duration,
     extra: &[&str],
 ) -> Read {
@@ -115,6 +122,9 @@ pub fn read_with(
         .max_stdout(1024 * 1024);
     if let Some(p) = profile {
         cmd = cmd.args(["--profile", p]);
+    }
+    if let Some(o) = org.filter(|_| status_takes_org(provider)) {
+        cmd = cmd.args(["--org", o]);
     }
     let ran = match cmd.run() {
         Ok(r) => r,
@@ -148,6 +158,16 @@ pub fn read_with(
                     .unwrap_or_else(|| format!("{} profiles leftovers", provider.cli)),
                 message: said.message,
             }
+        }
+        Some(v)
+            if ran.code == Some(2)
+                && crate::import::error_document(&v).is_some_and(|d| unknown_profile(&d)) =>
+        {
+            Read::UnknownProfile(
+                crate::import::error_document(&v)
+                    .unwrap_or_default()
+                    .message,
+            )
         }
         _ if ran.code != Some(0) => Read::Failed(format!(
             "`{}` exited {}",
@@ -205,6 +225,10 @@ pub struct Fill<'a> {
     pub profile: Option<&'a str>,
     /// `<ORG>`: the source's organization, as the provider names it.
     pub org: Option<&'a str>,
+    /// `<PRACTICE>`: the practice as the provider's config names it (ecw,
+    /// mycareplan), which the binding gives; the source's organization id
+    /// (`ecw-<name>`) is not it.
+    pub practice: Option<&'a str>,
     /// `<LABEL>`, `<WHO>`: the patient's label at that sign-in.
     pub label: Option<&'a str>,
 }
@@ -241,7 +265,8 @@ pub fn login_args(cli: &str, hint: Option<&str>, fill: Fill) -> Result<Vec<Strin
     }
     let value = |name: &str| match name {
         "NAME" | "PROFILE" => fill.profile,
-        "ORG" | "ORGANIZATION" | "PRACTICE" => fill.org,
+        "ORG" | "ORGANIZATION" => fill.org,
+        "PRACTICE" => fill.practice,
         "LABEL" | "WHO" => fill.label,
         _ => None,
     };
@@ -293,26 +318,79 @@ pub fn login_args(cli: &str, hint: Option<&str>, fill: Fill) -> Result<Vec<Strin
     Ok(args)
 }
 
+/// Whether a provider's error document says it has no such login profile:
+/// by its `error.reason` `profile_unknown` (cli-common v0.57.0 and later),
+/// else by cli-common v0.56.0's words, `no profile \`<name>\`` with the
+/// remedy `profiles add`. Any other reason is not this.
+pub fn unknown_profile(d: &crate::import::ProviderSaid) -> bool {
+    match d.reason.as_deref() {
+        Some(reason) => reason == "profile_unknown",
+        None => {
+            d.message.starts_with("no profile `")
+                && d.remedy
+                    .as_deref()
+                    .is_some_and(|r| r.contains("profiles add"))
+        }
+    }
+}
+
 /// Whether the provider's `auth login` takes `--overwrite` (the family's
 /// flag for replacing a stored sign-in), from its `auth login --help`.
 pub fn login_overwrites(provider: &Provider) -> bool {
+    takes_flag(provider, "login", "--overwrite").unwrap_or(false)
+}
+
+/// Whether the provider's `auth status` takes `--org`, from its `auth status
+/// --help`; read once per provider binary in a run. A read that fails twice
+/// (a slow first start, a crash) is not taken for "no": the org is passed,
+/// so a provider that refuses the flag says so rather than reading another
+/// practice's sign-in, and it is asked again next time.
+pub fn status_takes_org(provider: &Provider) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static KNOWN: OnceLock<Mutex<HashMap<std::path::PathBuf, bool>>> = OnceLock::new();
+    // Held through the read, so two first calls for one binary read once. It
+    // holds plain answers: one left by a panic is as good.
+    let mut known = KNOWN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = known.get(&provider.path) {
+        return *k;
+    }
+    let read =
+        takes_flag(provider, "status", "--org").or_else(|| takes_flag(provider, "status", "--org"));
+    match read {
+        Some(takes) => {
+            known.insert(provider.path.clone(), takes);
+            takes
+        }
+        None => true,
+    }
+}
+
+/// Whether `<cli> auth <command> --help` lists `flag`; `None` when it did
+/// not answer (exit not 0, a timeout).
+fn takes_flag(provider: &Provider, command: &str, flag: &str) -> Option<bool> {
     Bounded::new(&provider.path)
-        .args(["auth", "login", "--help"])
+        .args(["auth", command, "--help"])
         .timeout(Duration::from_secs(15))
         .max_stdout(256 * 1024)
         .run()
-        .is_ok_and(|r| lists_overwrite(&String::from_utf8_lossy(&r.stdout)))
+        .ok()
+        .filter(|r| r.code == Some(0))
+        .map(|r| lists_flag(&String::from_utf8_lossy(&r.stdout), flag))
 }
 
-/// Whether a `--help` text lists `--overwrite` as a flag: on an option line
+/// Whether a `--help` text lists `flag` as a flag: on an option line
 /// (`      --overwrite`, `  -o, --overwrite`), not in prose about it.
-fn lists_overwrite(help: &str) -> bool {
+fn lists_flag(help: &str, flag: &str) -> bool {
     help.lines().any(|l| {
         let l = l.trim_start();
         l.starts_with('-')
             && l.split(|c: char| c.is_whitespace() || c == ',')
                 .take_while(|t| t.is_empty() || t.starts_with('-'))
-                .any(|t| t == "--overwrite")
+                .any(|t| t == flag)
     })
 }
 
@@ -345,6 +423,7 @@ mod tests {
         let fill = Fill {
             profile: Some("p1"),
             org: Some("org-1"),
+            practice: Some("clinic-1"),
             label: Some("kid one"),
         };
         let args = |cli: &str, hint: &str, fill: Fill| login_args(cli, Some(hint), fill);
@@ -433,6 +512,61 @@ mod tests {
         assert!(args("x", "x auth login [--label <LABEL>", fill)
             .unwrap_err()
             .contains("leaves a `[` open"));
+    }
+
+    fn lists_overwrite(help: &str) -> bool {
+        lists_flag(help, "--overwrite")
+    }
+
+    /// By the reason where the provider gives one; by cli-common v0.56.0's
+    /// words otherwise; never by another reason or other words.
+    #[test]
+    fn an_unknown_login_is_known_by_its_reason_else_its_words() {
+        let said =
+            |message: &str, remedy: &str, reason: Option<&str>| crate::import::ProviderSaid {
+                message: message.into(),
+                remedy: Some(remedy.into()),
+                reason: reason.map(str::to_string),
+            };
+        let add = "add it with `x profiles add adult1`";
+        assert!(unknown_profile(&said(
+            "no profile `adult1`; configured: adult2",
+            add,
+            None
+        )));
+        assert!(unknown_profile(&said(
+            "the login is not set up",
+            "set it up",
+            Some("profile_unknown")
+        )));
+        assert!(!unknown_profile(&said(
+            "no profile `adult1`",
+            add,
+            Some("bad_request")
+        )));
+        assert!(!unknown_profile(&said(
+            "this profile needs --org",
+            add,
+            None
+        )));
+        assert!(!unknown_profile(&said(
+            "no profile `adult1`",
+            "pass --org",
+            None
+        )));
+    }
+
+    #[test]
+    fn org_is_known_from_its_option_line() {
+        assert!(lists_flag(
+            "      --org <NAME>  A practice added with\n",
+            "--org"
+        ));
+        assert!(!lists_flag("      --organization <ID>\n", "--org"));
+        assert!(!lists_flag(
+            "  Whether a sign-in is stored for --profile and --org\n",
+            "--org"
+        ));
     }
 
     #[test]
