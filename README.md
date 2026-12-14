@@ -170,6 +170,11 @@ medrec profiles migrate <NAME>                  # the folder this machine used b
 (its top-level `folder`, `mount`, `inbox` and `me`) into the profile, adding
 it when it is new. It is local: no network.
 
+Upgrading to 0.11.1: nothing to do. A provider's error that medrec prints or
+stores says its remedy once: the message of its `--json` error document, which
+cli-common ends with ` — <remedy>`, is kept without that ending, and the remedy
+stays beside it as before.
+
 Upgrading to 0.11.0: an import the site did not answer for in part is
 `partial` (Refresh, below), with a `gap` in `_status/status.json`, and a
 request that covered it is `partial` too; the counts of an attempt and of
