@@ -207,7 +207,9 @@ impl MedrecTools {
                      Allow so it does not ask again, then call the tool again",
                 ))
             }
-            signin::Read::Failed(m) => Err(CliError::Upstream(m).into()),
+            signin::Read::Failed(m) | signin::Read::UnknownProfile(m) => {
+                Err(CliError::Upstream(m).into())
+            }
         }
     }
 }

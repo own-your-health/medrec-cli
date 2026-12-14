@@ -345,6 +345,10 @@ enum RefreshCmd {
     List,
     /// What refresh last recorded for each source (`_status/status.json`).
     Status,
+    /// The sources whose latest import left something out because the site
+    /// did not answer, read from the records (refresh-gaps/v1). Read-only: a
+    /// refresh of the source fills it.
+    Gaps,
     /// Stop a source's imports, scheduled and requested, until `resume`.
     Pause {
         source: String,
@@ -3785,6 +3789,9 @@ fn refresh_cmd(cli: &Cli, a: &RefreshArgs, store: &ConfigStore) -> Result<(), Cl
                 if let Some(c) = &x.command {
                     line.push_str(&format!("; run `{c}`"));
                 }
+                if let Some(g) = &x.gap {
+                    line.push_str(&format!("; {g}, and it is asked again"));
+                }
                 println!("{line}");
             }
             for k in &r.kept_alive {
@@ -3902,6 +3909,31 @@ fn refresh_cmd(cli: &Cli, a: &RefreshArgs, store: &ConfigStore) -> Result<(), Cl
             });
             Ok(())
         }
+        RefreshCmd::Gaps => {
+            let cfg = load(store, cli)?;
+            let rows = refresh::gaps(&cfg)?;
+            output::emit(
+                json,
+                "refresh-gaps",
+                json!({ "items": to_value(&rows) }),
+                |_| {
+                    if rows.is_empty() {
+                        println!("no source's latest import left anything out");
+                    }
+                    for g in &rows {
+                        println!(
+                            "{} {}: its import of {} left out {} (the site did not answer); `medrec --profile <NAME> refresh --source {}` asks again",
+                            g.source,
+                            g.cli,
+                            g.imported_at,
+                            g.what.join(", "),
+                            g.source
+                        );
+                    }
+                },
+            );
+            Ok(())
+        }
         RefreshCmd::Status => {
             let cfg = load(store, cli)?;
             let st = refresh::read_status(&cfg)?;
@@ -3958,6 +3990,14 @@ fn refresh_cmd(cli: &Cli, a: &RefreshArgs, store: &ConfigStore) -> Result<(), Cl
                         ],
                     );
                     for e in &s.sources {
+                        if let Some(g) = &e.gap {
+                            println!(
+                                "{}: {}; asked again at {}",
+                                e.source,
+                                refresh::gap_words(g),
+                                e.next_run_at.as_deref().unwrap_or("its next request")
+                            );
+                        }
                         if let Some(why) = &e.sign_in.keep_alive_error {
                             println!(
                                 "{}: its session is not being kept signed in: {why}",

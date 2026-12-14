@@ -553,6 +553,7 @@ case "$1" in
   profiles) cat "$d/fakeprov-profiles.json" ;;
   auth)
     case " $* " in
+      *" status --help "*) printf '%s\n' 'Usage: fakeprov auth status [OPTIONS]' '      --json'; [ -n "$FAKEPROV_STATUS_ORG" ] && printf '%s\n' '      --org <NAME>' '          A practice added with orgs add'; exit 0 ;;
       *" --help "*) printf '%s\n' 'Usage: fakeprov auth login [OPTIONS]' '      --browser' '      --overwrite' '          Replace a stored sign-in'; exit 0 ;;
     esac
     printf '%s\n' "$*" >> "$d/auth-calls"
@@ -564,6 +565,7 @@ case "$1" in
         case "$mode" in
           hang) sleep 600 ;;
           fail) echo "fakeprov: the portal answered 503" >&2; exit 5 ;;
+          unknown-profile) printf '%s\n' '{{"error":{{"code":"usage","message":"no profile `adult1`; profiles: adult2","remedy":"add it with `fakeprov profiles add adult1`"}}}}'; exit 2 ;;
           keychain) printf '%s\n' '{{"error":{{"code":"auth","message":"the keychain refused the read (status -128)","reason":"key_not_read","remedy":"run this again at the screen and choose Always Allow"}}}}'; echo "error: the keychain refused the read (status -128)" >&2; exit 3 ;;
           expired) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":true,"session_valid":false}}' ;;
           signed-out) printf '%s\n' '{{"schema":"auth-status/v1","required":true,"authenticated":false}}' ;;

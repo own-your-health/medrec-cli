@@ -79,7 +79,39 @@ pub struct SourceStatus {
     pub sign_in: SignIn,
     pub last_attempt: Option<AttemptSummary>,
     pub last_success: Option<Success>,
+    /// What the source's latest imports left out because the site did not
+    /// answer (skips of the code `upstream`), from the first `partial` in a
+    /// row; gone with the next `ok` (0.11.0 and later).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<Gap>,
 }
+
+/// [`SourceStatus::gap`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    /// When the first `partial` attempt of them started.
+    pub since: String,
+    /// `partial` attempts in a row.
+    pub attempts: u32,
+    /// How many reads the latest one left out.
+    pub skipped: u64,
+    /// The resource types or searches left out (`Observation`,
+    /// `Observation?category=laboratory`, a portal's read), each once and
+    /// sorted: never an id.
+    pub what: Vec<String>,
+    /// SHA-256 of the latest one's skips (type, id and search), to tell the
+    /// same ones again from others.
+    pub skips_sha256: String,
+    /// Short waits in a row ([`SHORT_WAITS`]): after a `partial` with other
+    /// skips than the one before, the next import comes as soon as the
+    /// provider's minimum interval allows, not after its interval; 0 when it
+    /// waits its interval.
+    pub short_waits: u32,
+}
+
+/// The most short waits in a row a source with a gap gets, whatever it left
+/// out, so a site whose faults change every time is not asked every half hour.
+pub const SHORT_WAITS: u32 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SignIn {
@@ -142,7 +174,8 @@ pub struct Attempt {
     /// `schedule`, `request` or `manual`.
     pub trigger: String,
     pub requests: Vec<String>,
-    /// `running` (in status.json only), `ok`, `failed`, `needs_person`,
+    /// `running` (in status.json only), `ok`, `partial` (filed, but the site
+    /// did not answer for some of it: [`Gap`]), `failed`, `needs_person`,
     /// `skipped_interval` or `skipped_paused`.
     pub outcome: String,
     pub exit_code: Option<i32>,
@@ -222,10 +255,13 @@ pub struct HandledSource {
 /// A request's outcome from its sources' (data-contract.md, `handled`).
 pub fn request_outcome(sources: &[HandledSource]) -> &'static str {
     let any = |o: &str| sources.iter().any(|s| s.outcome == o);
-    let ok = any("ok");
+    // A source filed with a gap counts as filed, and makes the request
+    // `partial`.
+    let gap = any("partial");
+    let ok = any("ok") || gap;
     let failed = any("failed");
     let person = any("needs_person");
-    match (ok, failed || person) {
+    match (ok, failed || person || gap) {
         (true, false) => "ok",
         (true, true) => "partial",
         (false, _) if failed => "failed",
@@ -275,6 +311,11 @@ mod tests {
         assert_eq!(of(&["needs_person", "failed"]), "failed");
         assert_eq!(of(&["skipped_interval", "skipped_paused"]), "skipped");
         assert_eq!(of(&[]), "skipped");
+        // A source filed with a gap is filed, and the request is partial.
+        assert_eq!(of(&["partial"]), "partial");
+        assert_eq!(of(&["partial", "skipped_interval"]), "partial");
+        assert_eq!(of(&["ok", "partial"]), "partial");
+        assert_eq!(of(&["partial", "failed"]), "partial");
     }
 
     #[test]

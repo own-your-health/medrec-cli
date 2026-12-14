@@ -362,6 +362,8 @@ fn refresh_imports_on_request_and_never_waits_on_a_person() {
         "records_updated",
         "resources_unchanged",
         "resources_written",
+        // 0.11.0 and later: the reads the source left out, of any code.
+        "skipped",
     ];
     assert_eq!(counted, in_contract);
     assert!(st["refresher"]["machine"]
@@ -3886,4 +3888,290 @@ fn with_profile<'a>(args: &[&'a str]) -> Vec<&'a str> {
     };
     all.extend_from_slice(args);
     all
+}
+
+/// The synthetic stream with `skips` as its trailer's: what the site left out.
+fn stream_skipping(skips: Value) -> String {
+    let mut lines: Vec<String> = medrec::testdata::STREAM
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let mut end: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+    end["skipped"] = skips;
+    *lines.last_mut().unwrap() = end.to_string();
+    lines.join("\n") + "\n"
+}
+
+/// A skip of the code `upstream`: the site did not answer for it.
+fn upstream(resource_type: &str, search: Option<&str>, id: Option<&str>) -> Value {
+    let mut k = json!({"resource_type": resource_type, "reason": "the server answered 503", "code": "upstream"});
+    if let Some(s) = search {
+        k["search"] = json!(s);
+    }
+    if let Some(i) = id {
+        k["id"] = json!(i);
+    }
+    k
+}
+
+/// An import the site did not answer for in part is filed `partial` with a
+/// gap that says what it left out; the same skips again wait the interval,
+/// others are asked about sooner, at most three times in a row; a request
+/// that covered it is `partial`; `refresh gaps` finds it in the records; an
+/// `ok` closes it.
+#[test]
+fn a_site_that_did_not_answer_leaves_a_gap_until_an_import_fills_it() {
+    let e = Env::new("gap");
+    let src = setup(&e);
+    e.ok(&[
+        "refresh",
+        "add",
+        "--source",
+        &src,
+        "--provider-profile",
+        "adult1",
+    ]);
+    let feed = |skips: Value| {
+        std::fs::write(
+            e.root.join("provider/synthetic-pat-0001.ndjson"),
+            stream_skipping(skips),
+        )
+        .unwrap();
+    };
+    let unsupported = json!({"resource_type": "Media", "search": "Media?patient=pat-0001",
+        "reason": "the server does not support Media", "code": "unsupported"});
+    let labs = || upstream("Observation", Some("Observation?category=laboratory"), None);
+    let run = || {
+        e.age_imports();
+        e.ok(&["refresh", "--source", &src])
+    };
+    let gap = || e.json_at("_status/status.json")["sources"][0]["gap"].clone();
+
+    // A skip the site answered for (unsupported) is no gap.
+    feed(json!([unsupported.clone()]));
+    let v = run();
+    assert_eq!(v["attempts"][0]["outcome"], "ok", "{v}");
+    assert!(gap().is_null());
+
+    // The first `partial`: filed, its counts, and what it left out.
+    feed(json!([unsupported.clone(), labs()]));
+    let v = run();
+    let row = &v["attempts"][0];
+    assert_eq!(row["outcome"], "partial", "{v}");
+    assert_eq!(
+        row["gap"],
+        "its last import left out Observation?category=laboratory (the site did not answer)"
+    );
+    let st = e.json_at("_status/status.json");
+    let s0 = &st["sources"][0];
+    assert_eq!(s0["failures"], 0);
+    assert_eq!(s0["last_attempt"]["outcome"], "partial");
+    assert_ne!(
+        s0["last_success"]["attempt"], s0["last_attempt"]["attempt"],
+        "{s0}"
+    );
+    let g = gap();
+    assert_eq!(
+        (&g["attempts"], &g["skipped"], &g["what"], &g["short_waits"]),
+        (
+            &json!(1),
+            &json!(1),
+            &json!(["Observation?category=laboratory"]),
+            &json!(1)
+        ),
+        "{g}"
+    );
+    let since = g["since"].clone();
+    let attempts = std::fs::read_dir(e.records().join("_status/attempts")).unwrap();
+    let month = attempts.map(|f| f.unwrap().path()).max().unwrap();
+    let last: Value = serde_json::from_str(
+        std::fs::read_to_string(month)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(last["counts"]["skipped"], 2, "{last}");
+    // Said in `refresh status`, and found in the records by `refresh gaps`.
+    let (_, text) = e.code(&["refresh", "status"]);
+    assert!(
+        text.contains(&format!(
+            "{src}: its last import left out Observation?category=laboratory"
+        )),
+        "{text}"
+    );
+    let v = e.ok(&["refresh", "gaps"]);
+    assert_eq!(v["items"][0]["source"], src.as_str(), "{v}");
+    assert_eq!(
+        v["items"][0]["what"],
+        json!(["Observation?category=laboratory"])
+    );
+    assert_eq!(v["items"][0]["skipped"], 1);
+
+    // The same skips again: the interval.
+    run();
+    let g = gap();
+    assert_eq!(
+        (&g["attempts"], &g["short_waits"], &g["since"]),
+        (&json!(2), &json!(0), &since)
+    );
+    // Others: sooner, at most three times in a row.
+    for (n, short) in [(1, 1), (2, 2), (3, 3), (4, 0), (5, 1)] {
+        feed(json!([upstream("Binary", None, Some(&format!("bin-{n}")))]));
+        run();
+        assert_eq!(gap()["short_waits"], short, "{n}: {}", gap());
+        assert_eq!(gap()["what"], json!(["Binary"]));
+    }
+
+    // A request that covers it is `partial`.
+    e.age_imports();
+    e.request("x_aaaaaaaaaaaaaaaaaaaa", json!({"all": true}));
+    let v = e.ok(&["refresh", "--scheduled"]);
+    assert_eq!(v["requests"][0]["outcome"], "partial", "{v}");
+
+    // An import with nothing left out closes it.
+    std::fs::remove_file(e.root.join("provider/synthetic-pat-0001.ndjson")).unwrap();
+    let v = run();
+    assert_eq!(v["attempts"][0]["outcome"], "ok", "{v}");
+    assert!(gap().is_null());
+    let st = e.json_at("_status/status.json");
+    assert_eq!(
+        st["sources"][0]["last_success"]["attempt"],
+        st["sources"][0]["last_attempt"]["attempt"]
+    );
+    assert_eq!(e.ok(&["refresh", "gaps"])["items"], json!([]));
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+/// A provider that signs in per practice (its login hint names
+/// `<PRACTICE>`): a binding without `--org` is refused, one from before is
+/// reported with the command that mends it, `<PRACTICE>` is the binding's
+/// practice, and the binding's org goes to an `auth status` that takes it.
+#[test]
+fn a_bindings_practice_goes_where_the_provider_takes_it() {
+    let e = Env::new("practice");
+    let src = setup(&e);
+    let info = e.root.join("provider/fakeprov-info.json");
+    let text = std::fs::read_to_string(&info).unwrap().replace(
+        "--browser --profile <NAME> --org <ORG> [--label <LABEL>]",
+        "--browser --profile <NAME> --org <PRACTICE>",
+    );
+    std::fs::write(&info, text).unwrap();
+    // A binding without the practice is refused, with it taken.
+    let add = |org: &[&str]| {
+        let mut a = vec![
+            "refresh",
+            "add",
+            "--source",
+            &src,
+            "--provider-profile",
+            "adult1",
+        ];
+        a.extend_from_slice(org);
+        e.code(&a)
+    };
+    let (code, text) = add(&[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("--org <PRACTICE>"), "{text}");
+    assert_eq!(add(&["--org", "clinic-1"]).0, Some(0));
+
+    // `auth status` gets it only when it takes `--org`.
+    let calls = || std::fs::read_to_string(e.root.join("provider/auth-calls")).unwrap_or_default();
+    let last = |what: &str| {
+        calls()
+            .lines()
+            .rfind(|l| l.starts_with(what))
+            .unwrap_or_default()
+            .to_string()
+    };
+    e.age_imports();
+    let v = e.ok(&["refresh", "--source", &src]);
+    assert_eq!(v["attempts"][0]["outcome"], "ok", "{v}");
+    assert!(
+        last("auth status").starts_with("auth status"),
+        "{}",
+        calls()
+    );
+    assert!(!last("auth status").contains("--org"), "{}", calls());
+    e.age_imports();
+    let v = e.ok_env(
+        &["refresh", "--source", &src],
+        &[("FAKEPROV_STATUS_ORG", "1")],
+    );
+    assert_eq!(v["attempts"][0]["outcome"], "ok", "{v}");
+    assert!(
+        last("auth status").contains("--org clinic-1"),
+        "{}",
+        calls()
+    );
+
+    // `<PRACTICE>` is the binding's practice, not the source's organization.
+    let (_, v) = e.doc(
+        &["refresh", "sign-in", &src],
+        &[("FAKEPROV_AUTH", "signed-out")],
+    );
+    assert!(
+        last("auth login").contains("--org clinic-1"),
+        "{} {v}",
+        calls()
+    );
+
+    // A binding from before, without the practice, names the command that
+    // mends it, and reads nothing.
+    let config = e.root.join("config/medrec/config.json");
+    let mut c: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    let binding = c["profiles"]["home"]["refresh"]["sources"][src.as_str()]
+        .as_object_mut()
+        .unwrap();
+    assert!(binding.remove("org").is_some(), "{binding:?}");
+    std::fs::write(&config, c.to_string()).unwrap();
+    let before = calls().lines().count();
+    e.age_imports();
+    let (_, v) = e.doc(&["refresh", "--source", &src], &[]);
+    assert_eq!(v["attempts"][0]["outcome"], "failed", "{v}");
+    assert_eq!(calls().lines().count(), before);
+    let error = &e.json_at("_status/status.json")["sources"][0]["last_attempt"]["error"];
+    let remedy = error["remedy"].as_str().unwrap();
+    assert!(
+        remedy.contains(&format!(
+            "refresh add --source {src} --provider-profile <LOGIN> --org <PRACTICE>"
+        )),
+        "{error}"
+    );
+    let _ = std::fs::remove_dir_all(&e.root);
+}
+
+/// A login the provider does not know names `refresh add
+/// --provider-profile`, in a pass and in `refresh sign-in`.
+#[test]
+fn a_login_the_provider_does_not_know_names_the_binding_to_make() {
+    let e = Env::new("unknown-login");
+    let src = setup(&e);
+    e.ok(&[
+        "refresh",
+        "add",
+        "--source",
+        &src,
+        "--provider-profile",
+        "adult1",
+    ]);
+    let unknown = [("FAKEPROV_AUTH", "unknown-profile")];
+    e.age_imports();
+    let v = e.ok_env(&["refresh", "--scheduled"], &unknown);
+    assert_eq!(v["attempts"][0]["outcome"], "failed", "{v}");
+    let error = &e.json_at("_status/status.json")["sources"][0]["last_attempt"]["error"];
+    assert_eq!(error["code"], "usage", "{error}");
+    let named =
+        format!("medrec --profile <NAME> refresh add --source {src} --provider-profile <LOGIN>");
+    assert!(
+        error["remedy"].as_str().unwrap().contains(&named),
+        "{error}"
+    );
+    assert!(!error.to_string().contains("adult1"), "{error}");
+    let out = e.run_env(&["refresh", "sign-in", &src], &unknown);
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(text.contains(&named), "{text}");
+    let _ = std::fs::remove_dir_all(&e.root);
 }

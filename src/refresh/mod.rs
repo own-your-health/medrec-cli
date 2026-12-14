@@ -105,6 +105,25 @@ pub struct AttemptRow {
     pub documents_added: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// For a `partial` attempt: what its imports left out, in words
+    /// ([`gap_words`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap: Option<String>,
+}
+
+/// A gap in words: "its last 2 imports left out Binary and Observation (the
+/// site did not answer)". Types and searches only, never an id.
+pub fn gap_words(g: &Gap) -> String {
+    let what = match g.what.as_slice() {
+        [] => "some reads".to_string(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let imports = match g.attempts {
+        1 => "its last import".to_string(),
+        n => format!("its last {n} imports"),
+    };
+    format!("{imports} left out {what} (the site did not answer)")
 }
 
 #[derive(Debug, Serialize)]
@@ -375,6 +394,7 @@ fn entry(
         },
         last_attempt: None,
         last_success: None,
+        gap: None,
     });
     if let Some(s) = src {
         e.person = s.person.clone();
@@ -389,17 +409,115 @@ fn entry(
     e
 }
 
+/// What an import whose skips include `upstream` ones (the site did not
+/// answer) makes of the source's gap: `None` for one with none. The same
+/// skips as the one before wait the interval; others wait as after a first
+/// failure, at most [`SHORT_WAITS`] times in a row.
+fn gap_after(prev: Option<&Gap>, upstream: &[pk_med_records::Skip], started: &str) -> Option<Gap> {
+    if upstream.is_empty() {
+        return None;
+    }
+    let mut keys: Vec<String> = upstream
+        .iter()
+        .map(|k| {
+            let part = |s: &Option<String>| s.clone().unwrap_or_default();
+            format!(
+                "{}\u{1f}{}\u{1f}{}",
+                part(&k.resource_type),
+                part(&k.id),
+                part(&k.search)
+            )
+        })
+        .collect();
+    keys.sort();
+    keys.dedup();
+    let sha = crate::hash::sha256_hex(keys.join("\n").as_bytes());
+    let what: BTreeSet<String> = upstream
+        .iter()
+        .filter_map(|k| k.search.clone().or_else(|| k.resource_type.clone()))
+        .map(|w| clip(&w, SHOWN_MAX))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let same = prev.is_some_and(|g| g.skips_sha256 == sha);
+    let before = prev.map_or(0, |g| g.short_waits);
+    let short = !same && before < SHORT_WAITS;
+    Some(Gap {
+        since: prev.map_or_else(|| started.to_string(), |g| g.since.clone()),
+        attempts: prev.map_or(1, |g| g.attempts.saturating_add(1)),
+        skipped: upstream.len() as u64,
+        what: what.into_iter().collect(),
+        skips_sha256: sha,
+        short_waits: if short { before + 1 } else { 0 },
+    })
+}
+
+/// When a source whose last attempt was `partial` is asked again sooner
+/// than its interval: as soon as the provider's minimum interval allows
+/// after that import (the wait of a first failure, 30 minutes, is always
+/// shorter than that floor, which counts from the import). `None` when it
+/// waits its interval.
+fn gap_retry_at(e: &SourceStatus) -> Option<i64> {
+    e.gap.as_ref().filter(|g| g.short_waits > 0)?;
+    let a = e.last_attempt.as_ref().filter(|a| a.outcome == "partial")?;
+    let wait = backoff(1, e.min_interval_secs).max(e.min_interval_secs);
+    Some(time::parse(&a.started_at)? + wait as i64)
+}
+
+/// Whether the provider signs in per practice of its own config (ecw,
+/// mycareplan): its login hint names `<PRACTICE>`, which only the binding's
+/// `--org` gives.
+fn needs_practice(provider: &Provider) -> bool {
+    provider
+        .login_hint
+        .as_deref()
+        .is_some_and(|h| h.contains("<PRACTICE>"))
+}
+
+/// A binding of a provider that signs in per practice, without the practice.
+fn no_practice(cli: &str, source: &str) -> CliError {
+    CliError::Usage(format!(
+        "`{cli}` signs in per practice, so the binding names the practice: --org <PRACTICE>"
+    ))
+    .with_remedy(format!(
+        "bind it again with the practice `{cli} orgs list` lists: `medrec --profile <NAME> refresh \
+         add --source {source} --provider-profile <LOGIN> --org <PRACTICE>`"
+    ))
+}
+
+/// A binding whose provider profile the provider does not know: the login
+/// was removed or renamed there, or the binding names another. Names no
+/// profile: `_status/` keeps none.
+fn unknown_login(cli: &str, source: &str) -> CliError {
+    CliError::Usage(format!(
+        "`{cli}` has no login profile of the name this source's binding gives"
+    ))
+    .with_remedy(format!(
+        "bind the login `{cli} profiles list` lists: `medrec --profile <NAME> refresh add --source \
+         {source} --provider-profile <LOGIN>`, or add that login with `{cli} profiles add`"
+    ))
+}
+
 /// When the source is next imported on its schedule.
 fn next_run(e: &SourceStatus, b: &Binding) -> Option<String> {
     if !b.auto || b.paused.is_some() || e.sign_in.needs_person.is_some() {
         return None;
     }
     let every = policy::every(&e.cli, b.every_secs) as i64;
-    let after_success = e
-        .last_success
+    // A `partial` import is filed: the interval runs from it, unless the
+    // gap is asked about sooner.
+    let partial = e
+        .last_attempt
         .as_ref()
-        .and_then(|s| time::parse(&s.finished_at))
-        .map(|t| t + every);
+        .filter(|a| a.outcome == "partial")
+        .and_then(|a| time::parse(a.finished_at.as_deref().unwrap_or(&a.started_at)));
+    let after_success = match partial {
+        Some(t) => Some(gap_retry_at(e).unwrap_or(t + every)),
+        None => e
+            .last_success
+            .as_ref()
+            .and_then(|s| time::parse(&s.finished_at))
+            .map(|t| t + every),
+    };
     let after_failure = e
         .last_attempt
         .as_ref()
@@ -567,7 +685,13 @@ fn keep_alive(
         kept.unsupported = None;
         kept.read = Some(now);
         e.sign_in.checked_at = Some(time::fmt(now));
-        match signin::read_with(&provider, profile, wait, &policy::KEEP_ALIVE_ARGS) {
+        match signin::read_with(
+            &provider,
+            profile,
+            b.org.as_deref(),
+            wait,
+            &policy::KEEP_ALIVE_ARGS,
+        ) {
             signin::Read::Read {
                 state, expires_at, ..
             } => {
@@ -591,7 +715,7 @@ fn keep_alive(
             // slow site, tried again on the next pass.
             signin::Read::TimedOut => {
                 row.outcome = "timeout".into();
-                match signin::read(&provider, profile, wait) {
+                match signin::read(&provider, profile, b.org.as_deref(), wait) {
                     signin::Read::TimedOut => {
                         e.sign_in.state = "unknown".into();
                         row.command = Some(command.clone());
@@ -631,6 +755,7 @@ fn keep_alive(
                 changed = true;
                 Some(message)
             }
+            signin::Read::UnknownProfile(_) => Some(unknown_login(&b.cli, id).to_string()),
             signin::Read::Failed(msg) => Some(msg),
         }
     };
@@ -716,7 +841,7 @@ fn error_info(e: &CliError) -> ErrorInfo {
 /// Every count of what an import did; what its stream held is not.
 fn counts(r: &import::Report) -> BTreeMap<String, u64> {
     let v = serde_json::to_value(r).expect("an import report is plain data and serializes");
-    let sizes = ["resources", "skipped", "stream_bytes"];
+    let sizes = ["resources", "stream_bytes"];
     let all = v.as_object().into_iter().flatten();
     all.filter(|(k, _)| !sizes.contains(&k.as_str()))
         .filter_map(|(k, n)| Some((k.clone(), n.as_u64()?)))
@@ -1319,8 +1444,12 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
                 .and_then(|a| time::parse(&a.started_at))
                 .map(|x| x + backoff(e.failures, min as u64) as i64);
             let next_allowed = last.as_ref().map(|(_, x)| x + min).max(after_failure);
-            // The schedule's next import, counting one run by hand.
-            let due_at = last.as_ref().map(|(_, x)| x + every_src).max(next_allowed);
+            // The schedule's next import, counting one run by hand; sooner
+            // for a gap the site may answer now, never before the minimum.
+            let due_at = match gap_retry_at(&e) {
+                Some(retry) => next_allowed.max(Some(retry)),
+                None => last.as_ref().map(|(_, x)| x + every_src).max(next_allowed),
+            };
             // A person's request waits only its own guard, from the latest
             // import, run of the provider or failed attempt, whatever asked.
             let guard = policy::REQUEST_GUARD as i64;
@@ -1462,7 +1591,8 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
         a.finished_at = Some(time::fmt(time::now()));
         a.outcome = outcome.clone();
         match outcome.as_str() {
-            "ok" => {
+            // The site answered: a gap is no failure.
+            "ok" | "partial" => {
                 e.failures = 0;
                 e.sign_in.needs_person = None;
             }
@@ -1470,8 +1600,8 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
             _ => {}
         }
         let next = match outcome.as_str() {
-            "ok" | "failed" if t.asked => Some(t.now + guard),
-            "ok" => Some(time::now() + min),
+            "ok" | "partial" | "failed" if t.asked => Some(t.now + guard),
+            "ok" | "partial" => Some(time::now() + min),
             "failed" => Some(time::now() + backoff(e.failures, min as u64) as i64),
             _ => None,
         };
@@ -1807,6 +1937,11 @@ impl AttemptRow {
             records_not_served: count("records_not_served"),
             documents_added: count("documents_added"),
             command: e.sign_in.needs_person.as_ref().map(|n| n.command.clone()),
+            gap: e
+                .gap
+                .as_ref()
+                .filter(|_| a.outcome == "partial")
+                .map(gap_words),
         }
     }
 }
@@ -1823,6 +1958,7 @@ fn summarize(sources: &[HandledSource]) -> String {
     let plural = |k: usize| if k == 1 { "source" } else { "sources" };
     let parts: Vec<String> = [
         ("ok", "imported"),
+        ("partial", "imported with a gap the site did not answer for"),
         ("failed", "failed"),
         ("needs_person", "need a person"),
         ("skipped_interval", "skipped by their interval"),
@@ -1885,13 +2021,24 @@ fn prepare(
         });
         return Err("failed".into());
     }
+    // A binding made before it was refused without the practice: said, with
+    // the command that mends it, before anything is read.
+    if needs_practice(provider) && b.org.as_deref().is_none_or(str::is_empty) {
+        a.error = Some(error_info(&no_practice(&provider.cli, &src.id)));
+        return Err("failed".into());
+    }
     if provider.login_profiles {
         let wait = match mode {
             Mode::Scheduled => signin::scheduled_wait(),
             Mode::Manual => signin::PERSON_WAIT,
         };
         e.sign_in.checked_at = Some(time::fmt(time::now()));
-        match signin::read(provider, b.provider_profile.as_deref(), wait) {
+        match signin::read(
+            provider,
+            b.provider_profile.as_deref(),
+            b.org.as_deref(),
+            wait,
+        ) {
             signin::Read::Read {
                 state,
                 expires_at,
@@ -1943,6 +2090,11 @@ fn prepare(
                     ..ErrorInfo::default()
                 });
                 return Err("needs_person".into());
+            }
+            signin::Read::UnknownProfile(_) => {
+                e.sign_in.state = "unknown".into();
+                a.error = Some(error_info(&unknown_login(&provider.cli, &src.id)));
+                return Err("failed".into());
             }
             signin::Read::Failed(msg) => {
                 e.sign_in.state = "unknown".into();
@@ -2087,6 +2239,12 @@ fn file(
             a.import = Some(r.import.clone());
             let c = counts(&r);
             a.counts = Some(c.clone());
+            // Filed with reads the site did not answer: `partial`, and the
+            // latest `ok` stays the last success.
+            e.gap = gap_after(e.gap.as_ref(), &r.upstream, &a.started_at);
+            if e.gap.is_some() {
+                return "partial".into();
+            }
             e.last_success = Some(Success {
                 attempt: a.attempt.clone(),
                 finished_at: time::fmt(time::now()),
@@ -2328,6 +2486,9 @@ pub fn add(
         }
         (false, None) => {}
     }
+    if needs_practice(&provider) && wanted.org.as_deref().is_none_or(str::is_empty) {
+        return Err(no_practice(&cli, source));
+    }
     let min = policy::min_interval(&cli);
     if let Some(e) = wanted.every_secs {
         if e < min {
@@ -2410,6 +2571,71 @@ pub fn list(cfg: &Config) -> Result<Vec<serde_json::Value>, CliError> {
             })
         })
         .collect())
+}
+
+/// One source whose latest import left something out because the site did
+/// not answer (`refresh gaps`).
+#[derive(Debug, Serialize)]
+pub struct SourceGap {
+    pub source: String,
+    pub cli: String,
+    pub import: String,
+    pub imported_at: String,
+    /// How many reads it left out.
+    pub skipped: u64,
+    /// The resource types or searches, each once: never an id.
+    pub what: Vec<String>,
+}
+
+/// `refresh gaps`: each source of the folder whose latest import has skips
+/// of the code `upstream`, read from the people's indexes. Read-only: a
+/// normal refresh of the source fills it, since each import asks for
+/// everything.
+pub fn gaps(cfg: &Config) -> Result<Vec<SourceGap>, CliError> {
+    let location = cfg.folder_location()?;
+    let folder = Folder::open_at(&location, Access::Read, cfg.store_budget())?;
+    let h = folder.household()?;
+    let mut out = Vec::new();
+    for person in &h.people {
+        let idx = folder.whole_index(person)?;
+        for src in h.sources.iter().filter(|s| s.person == person.id) {
+            let latest = idx
+                .imports
+                .iter()
+                .filter(|r| {
+                    Some(r.cli.as_str()) == src.cli.as_deref()
+                        && Some(r.organization.as_str()) == src.organization.as_deref()
+                        && Some(r.patient_id.as_str()) == src.patient_id.as_deref()
+                })
+                .filter_map(|r| time::parse(&r.imported_at).map(|t| (t, r)))
+                .max_by_key(|(t, _)| *t)
+                .map(|(_, r)| r);
+            let Some(run) = latest else { continue };
+            let upstream: Vec<&pk_med_records::Skip> = run
+                .skipped
+                .iter()
+                .filter(|k| k.code == pk_med_records::stream::skip::UPSTREAM)
+                .collect();
+            if upstream.is_empty() {
+                continue;
+            }
+            let what: BTreeSet<String> = upstream
+                .iter()
+                .filter_map(|k| k.search.clone().or_else(|| k.resource_type.clone()))
+                .map(|w| clip(&w, SHOWN_MAX))
+                .filter(|w| !w.is_empty())
+                .collect();
+            out.push(SourceGap {
+                source: src.id.clone(),
+                cli: run.cli.clone(),
+                import: run.id.clone(),
+                imported_at: run.imported_at.clone(),
+                skipped: upstream.len() as u64,
+                what: what.into_iter().collect(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Which profile binds `source`, for `refresh sign-in` (the coordinator's
@@ -2517,12 +2743,18 @@ pub fn sign_in(cfg: &Config, source: &str) -> Result<SignedIn, CliError> {
         .is_some_and(|n| n.reason == "sign_in");
     let mut logged_in = false;
     let state = if provider.login_profiles {
-        let mut read = signin::read(&provider, pp, signin::PERSON_WAIT);
+        let mut read = signin::read(&provider, pp, b.org.as_deref(), signin::PERSON_WAIT);
+        if matches!(read, signin::Read::UnknownProfile(_)) {
+            return Err(unknown_login(&cli, source));
+        }
         let ok = matches!(&read, signin::Read::Read { state, .. } if signin::usable(state));
         if !ok || refused {
             let fill = signin::Fill {
                 profile: pp,
                 org: b.org.as_deref().or(src.organization.as_deref()),
+                // The provider's own name for the practice, from its config:
+                // the binding's, never the source's organization id.
+                practice: b.org.as_deref(),
                 label: src.patient_label.as_deref(),
             };
             let mut args = signin::login_args(&cli, provider.login_hint.as_deref(), fill)
@@ -2537,7 +2769,7 @@ pub fn sign_in(cfg: &Config, source: &str) -> Result<SignedIn, CliError> {
             }
             let code = signin::login(&provider, &args)?;
             logged_in = code == 0;
-            read = signin::read(&provider, pp, signin::PERSON_WAIT);
+            read = signin::read(&provider, pp, b.org.as_deref(), signin::PERSON_WAIT);
         }
         read
     } else {
@@ -2574,7 +2806,7 @@ pub fn sign_in(cfg: &Config, source: &str) -> Result<SignedIn, CliError> {
             wait_on_person(e, "keychain", command);
             "unknown".into()
         }
-        signin::Read::TimedOut | signin::Read::Failed(_) => {
+        signin::Read::TimedOut | signin::Read::Failed(_) | signin::Read::UnknownProfile(_) => {
             e.sign_in.state = "unknown".into();
             "unknown".into()
         }
@@ -2621,6 +2853,54 @@ pub fn request_name(at: i64, id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A gap: other skips than before are asked about as soon as the
+    /// provider's minimum interval allows, at most three times in a row; the
+    /// same again wait the interval; `next_run_at` says which.
+    #[test]
+    fn a_gap_is_asked_about_sooner_only_while_it_changes() {
+        let skip = |id: &str| pk_med_records::Skip {
+            resource_type: Some("Observation".into()),
+            id: Some(id.into()),
+            search: None,
+            reason: "503".into(),
+            code: "upstream".into(),
+        };
+        assert!(gap_after(None, &[], "2026-01-01T00:00:00Z").is_none());
+        let first = gap_after(None, &[skip("a")], "2026-01-01T00:00:00Z").unwrap();
+        assert_eq!(
+            (first.attempts, first.short_waits, first.skipped),
+            (1, 1, 1)
+        );
+        assert_eq!(first.what, ["Observation"]);
+        let same = gap_after(Some(&first), &[skip("a")], "2026-01-02T00:00:00Z").unwrap();
+        assert_eq!((same.attempts, same.short_waits), (2, 0));
+        assert_eq!(same.since, "2026-01-01T00:00:00Z");
+        let mut g = same;
+        for (id, short) in [("b", 1), ("c", 2), ("d", 3), ("e", 0), ("f", 1)] {
+            g = gap_after(Some(&g), &[skip(id)], "2026-01-03T00:00:00Z").unwrap();
+            assert_eq!(g.short_waits, short, "{id}");
+        }
+
+        // `next_run_at`: a developer app's floor (6 h) for a short wait, its
+        // interval (a day) otherwise.
+        let b: Binding = serde_json::from_value(serde_json::json!({ "cli": "mychart" })).unwrap();
+        let mut e: SourceStatus = serde_json::from_value(serde_json::json!({
+            "source": "s_test", "person": "p_test", "cli": "mychart", "organization": null,
+            "auto": true, "paused": null, "min_interval_secs": 21600, "failures": 0,
+            "next_run_at": null,
+            "sign_in": {"state": "ok", "expires_at": null, "checked_at": null, "needs_person": null},
+            "last_attempt": {"attempt": "t_x", "started_at": "2026-01-01T00:00:00Z",
+                "finished_at": "2026-01-01T00:01:00Z", "trigger": "schedule", "requests": [],
+                "outcome": "partial", "exit_code": 0, "error": null, "import": "i_x"},
+            "last_success": null
+        }))
+        .unwrap();
+        e.gap = Some(first);
+        assert_eq!(next_run(&e, &b).as_deref(), Some("2026-01-01T06:00:00Z"));
+        e.gap = gap_after(e.gap.as_ref(), &[skip("a")], "2026-01-01T00:00:00Z");
+        assert_eq!(next_run(&e, &b).as_deref(), Some("2026-01-02T00:01:00Z"));
+    }
 
     /// When a scheduled pass keeps a session: by the idle limit, the retry
     /// after a failure, and an import since.
