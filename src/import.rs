@@ -1888,9 +1888,22 @@ pub fn error_document(v: &Value) -> Option<ProviderSaid> {
             .map(|s| crate::printable(s).trim().to_string())
             .filter(|s| !s.is_empty())
     };
+    let remedy = text("remedy");
+    // cli-common writes a detailed error's message as `<message> — <remedy>`,
+    // and the remedy beside it: the message is kept without it, so the remedy
+    // is said once.
+    let message = text("message").unwrap_or_default();
+    let message = match &remedy {
+        Some(r) => message
+            .strip_suffix(r.as_str())
+            .and_then(|m| m.strip_suffix(" \u{2014} "))
+            .map(|m| m.trim_end().to_string())
+            .unwrap_or(message),
+        None => message,
+    };
     Some(ProviderSaid {
-        message: text("message").unwrap_or_default(),
-        remedy: text("remedy"),
+        message,
+        remedy,
         reason: text("reason"),
     })
 }
@@ -5466,6 +5479,24 @@ mod tests {
         );
         // A last line that is JSON but no error document is read as text.
         assert_eq!(provider_said("{\"x\": 1}\n").message, "{\"x\": 1}");
+        // cli-common's message carries ` — <remedy>`: the remedy is said once.
+        let line = "error: no sign-in is stored \u{2014} run `kp auth login --profile adult1`\n";
+        let doc = r#"{"error":{"code":"auth","message":"no sign-in is stored \u2014 run `kp auth login --profile adult1`","reason":"no_credential","remedy":"run `kp auth login --profile adult1`"}}"#;
+        let said = provider_said(&format!("{line}{doc}\n"));
+        assert_eq!(said.message, "no sign-in is stored");
+        assert_eq!(
+            said.remedy.as_deref(),
+            Some("run `kp auth login --profile adult1`")
+        );
+        let e = provider_exit("kp", Some(3), &format!("{line}{doc}\n"), None);
+        assert_eq!(e.to_string().matches("kp auth login").count(), 1, "{e}");
+        // A message that only mentions its remedy elsewhere keeps all of it.
+        let v = serde_json::json!({"error": {"message": "run `kp auth key` failed",
+            "remedy": "run `kp auth key`"}});
+        assert_eq!(
+            error_document(&v).unwrap().message,
+            "run `kp auth key` failed"
+        );
     }
 
     #[test]
