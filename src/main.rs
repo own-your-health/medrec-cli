@@ -2313,14 +2313,17 @@ fn bills_cards(
         let refunds: Vec<String> = refunds_of.get(&p.id).cloned().unwrap_or_default();
         // Each plan's due days this read covered whole: one with no charge
         // is missed.
+        let (idx, texts) = (f.index(p)?, f.text(p)?);
         let mut plans = marks.plans.clone();
         if chosen {
             let covered =
                 |d: &str| since.as_str() <= d && d <= today.as_str() && !keep_days.contains(d);
-            plans.iter_mut().for_each(|x| x.check(covered));
+            for x in &mut plans {
+                let org = medrec::plans::organization(&idx, x).to_string();
+                x.check(&org, &kept, covered);
+            }
         }
         let differs = marks.cards != kept || !refunds.is_empty() || marks.plans != plans;
-        let (idx, texts) = (f.index(p)?, f.text(p)?);
         let build = |cs: &[cards::Charge], plans: &[medrec::plans::Plan]| {
             let events = &events_of[&p.id];
             medrec::bills::build_with(p, &idx, &texts, events, &marks.payments, cs, plans)
@@ -2785,13 +2788,20 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             agreement,
             write,
         } => {
-            for (id, of) in [(Some(bill), ["d", "r"]), (agreement.as_ref(), ["d", "d"])] {
-                if let Some(id) = id.filter(|id| !of.iter().any(|x| medrec::ids::is_valid(x, id))) {
-                    return Err(CliError::Usage(format!(
-                        "`{}` is not a document id (d_…)",
-                        medrec::printable(id)
-                    )));
-                }
+            if !medrec::ids::is_valid("d", bill) && !medrec::ids::is_valid("r", bill) {
+                return Err(CliError::Usage(format!(
+                    "the bill `{}` is not a document or source's bill id (d_… or r_…)",
+                    medrec::printable(bill)
+                )));
+            }
+            if let Some(a) = agreement
+                .as_ref()
+                .filter(|a| !medrec::ids::is_valid("d", a))
+            {
+                return Err(CliError::Usage(format!(
+                    "--agreement `{}` is not a document id (d_…)",
+                    medrec::printable(a)
+                )));
             }
             let terms = medrec::plans::Terms {
                 amount: amount.clone(),
@@ -2864,9 +2874,14 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 println!("{} {id}: {says}", v["status"].as_str().unwrap_or(""));
                 for r in v["plan"]["schedule"].as_array().into_iter().flatten() {
                     println!(
-                        "  {}  {}",
+                        "  {}  {}{}",
                         r["due"].as_str().unwrap_or(""),
-                        r["amount"].as_str().unwrap_or("")
+                        r["amount"].as_str().unwrap_or(""),
+                        if r["derived"] == true {
+                            "  (about then)"
+                        } else {
+                            ""
+                        }
                     );
                 }
                 notes.iter().for_each(|n| note(cli, n));
@@ -2888,6 +2903,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                     let mut v = serde_json::json!({
                         "id": plan.id, "person": p.id, "person_name": p.name,
                         "document": plan.document, "at": plan.at,
+                        "applied": on.is_some(), "bill": null, "plan": null,
                     });
                     match on {
                         Some((id, b)) => {
@@ -2898,7 +2914,6 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                         }
                         // Its bill is entered in error or gone, or has another.
                         None => {
-                            v["applied"] = false.into();
                             v["says"] = "not applied: its bill is not listed".into();
                         }
                     }
@@ -2926,7 +2941,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 if marks.plans.iter().any(|x| x.id == *id) {
                     let plan = medrec::plans::undo(&f, p, id)?;
                     output::emit(json, "bill-plan-undone", to_value(&plan), |_| {
-                        println!("undone {}", plan.id)
+                        println!("undone plan {}", plan.id)
                     });
                     return Ok(());
                 }
@@ -2938,7 +2953,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             let p = found.ok_or_else(|| CliError::NotFound(format!("no payment or plan {id}")))?;
             let pm = medrec::bills::undo(&f, p, id)?;
             output::emit(json, "bill-payment-undone", to_value(&pm), |_| {
-                println!("undone {}", pm.id)
+                println!("undone payment {}", pm.id)
             });
         }
     }

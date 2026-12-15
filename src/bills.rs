@@ -4274,11 +4274,11 @@ mod tests {
         // In words, on a day: what is due before it and not seen is said.
         assert_eq!(
             crate::plans::said(plan, "2024-03-20"),
-            "on a payment plan: 2 of 4 paid, 40.00 USD left, next 30.00 on 2024-04-15"
+            "on a payment plan: 2 of 4 paid, 40.00 USD left, next 30.00 about 2024-04-15"
         );
         assert_eq!(
             crate::plans::said(plan, "2024-04-20"),
-            "on a payment plan: 2 of 4 paid, 40.00 USD left, next 10.00 on 2024-05-15, no payment seen yet for 2024-04-15"
+            "on a payment plan: 2 of 4 paid, 40.00 USD left, next 10.00 on 2024-05-15, no payment seen yet for about 2024-04-15"
         );
     }
 
@@ -4329,6 +4329,83 @@ mod tests {
             (&b["plan"]["complete"], &b["left"], &b["settled"]),
             (&json!(true), &json!("0.00"), &json!(true))
         );
+    }
+
+    /// A source's bill on a plan: its payments and the card's pay the months,
+    /// a month read past with none is missed, and the last one settles it
+    /// whatever the source still says is owed.
+    #[test]
+    fn a_plan_on_a_sources_bill_is_paid_by_its_payments() {
+        let f: Value = serde_json::from_str(FROM_SOURCES).unwrap();
+        let mut idx = index_of(Vec::new());
+        let records: Vec<crate::model::Record> =
+            serde_json::from_value(f["records"].clone()).unwrap();
+        let id = "r_eyebillaaaaaaaaaaaaa";
+        let bill = records.iter().find(|r| r.id == id).unwrap();
+        let mut pay = records
+            .iter()
+            .find(|r| r.id == "r_deskpayaaaaaaaaaaaaa")
+            .unwrap()
+            .clone();
+        pay.date = Some("2024-07-20".into());
+        pay.fields
+            .insert("provider".into(), json!("Example Eye Office"));
+        pay.fields.insert(
+            "amount".into(),
+            json!({"amount": "5.00", "currency": "USD"}),
+        );
+        idx.records = vec![bill.clone(), pay.clone()];
+        let p: Value = serde_json::from_str(PLANS).unwrap();
+        let mut plan: Plan = serde_json::from_value(p["plan"].clone()).unwrap();
+        plan.document = id.into();
+        plan.amount.amount = "5.00".into();
+        plan.last_amount = None;
+        plan.payments = 2;
+        plan.first = "2024-07-20".into();
+        plan.last = "2024-08-20".into();
+        plan.checked = vec!["2024-08-20".into()];
+        let build = |cards: &[crate::cards::Charge]| {
+            let texts = PersonText::new("p_test");
+            let events = json!({"events": []});
+            build_with(
+                &person(),
+                &idx,
+                &texts,
+                &events,
+                &[],
+                cards,
+                &[plan.clone()],
+            )
+        };
+        let v = build(&[]);
+        let applied = &row(&v, "payments", "record", &pay.id)["applied"][0];
+        assert_eq!(
+            (&applied["bill"], &applied["plan"]),
+            (&json!(id), &json!(plan.id)),
+            "{v}"
+        );
+        let b = &v["bills"][id];
+        assert_eq!(
+            (&b["plan"]["paid_count"], &b["settled"]),
+            (&json!(1), &json!(false)),
+            "{b}"
+        );
+        let call = row(&v, "worth_a_call", "reason", "plan_missed");
+        assert_eq!(
+            (&call["bill"], &call["missed"]),
+            (&json!(id), &json!(["2024-08-20"]))
+        );
+        let charge = json!({"transaction": "tx-eye", "merchant": "Example Eye Office",
+            "date": "2024-08-21", "amount": {"amount": "5.00", "currency": "USD"}, "card_last4": "0000"});
+        let v = build(&[serde_json::from_value(charge).unwrap()]);
+        let b = &v["bills"][id];
+        assert_eq!(
+            (&b["plan"]["complete"], &b["left"], &b["settled"]),
+            (&json!(true), &json!("0.00"), &json!(true)),
+            "{b}"
+        );
+        assert_eq!(v["cards"][0]["applied"][0]["equals"], "plan");
+        assert!(reasons(&v).iter().all(|(_, r)| *r != "plan_missed"), "{v}");
     }
 
     /// A later statement of the same account is the plan's; another visit's

@@ -6490,12 +6490,13 @@ fn a_payment_plan_is_recorded_paid_by_its_charges_missed_and_undone() {
     assert_eq!(v["people"][0]["plan"], 2, "{v}");
     assert_eq!(
         marks()["plans"][0]["checked"],
-        json!(["2024-08-15", "2024-09-15", "2024-10-15"])
+        json!(["2024-09-15"]),
+        "read whole, with no charge"
     );
     assert_eq!(e.ok(&cards)["people"][0]["written"], false);
 
     let v = e.ok(&["bills", "list", "--person", "Alex"]);
-    let says = "on a payment plan: 2 of 3 paid, 10.00 USD left, missed: 2024-09-15";
+    let says = "on a payment plan: 2 of 3 paid, 10.00 USD left, missed: about 2024-09-15";
     assert_eq!(row(&v)["plan"]["says"], says);
     let calls = v["worth_a_call"].as_array().unwrap();
     let of_bill: Vec<&Value> = calls.iter().filter(|c| c["bill"] == EYE_BILL).collect();
@@ -6521,6 +6522,7 @@ fn a_payment_plan_is_recorded_paid_by_its_charges_missed_and_undone() {
     ]);
     let v = e.ok(&["bills", "plans", "--person", "Alex"]);
     assert_eq!(v["items"][0]["says"], "payment plan paid in full", "{v}");
+    assert_eq!(v["items"][0]["applied"], true);
     assert_eq!(
         row(&e.ok(&["bills", "list", "--person", "Alex"]))["settled"],
         true

@@ -686,7 +686,9 @@ today, and never writes there. It keeps the charges of the shops of each
 person's visits and counts what the bills would make of them: a charge pays
 the one visit of its shop whose share it equals, from the visit's day to 30
 days after, else the one claim it equals. A charge that fits more than one
-visit or claim, or the visits of two people, is a conflict and pays none of them. A charge known only from a card alert is pending and
+visit or claim, or the visits of two people, is a conflict and pays none of them.
+A charge that pays a month of a payment plan (0.12.0 and later) is kept however
+long after the visit it comes. A charge known only from a card alert is pending and
 pays nothing until a statement confirms it, and a refund cancels the charge
 it refunds. A source's own payment of the same amount comes first. It is a
 dry run of counts unless `--write`, which keeps each person's charges in
@@ -714,7 +716,8 @@ agreement, and `--merchant` the name the card shows when it is not the
 bill's organization. It is a dry run that shows the dates and what the plan
 comes to beside what the bill asks, unless `--write`. The bill is then on a
 payment plan and not unpaid: `bills list` says what is paid, what is left and
-the next payment. `bills cards --write` finds each month's card charge, and a
+the next payment. Only the first day and a `--last` you give are said as
+days; the months between are said as "about" theirs. `bills cards --write` finds each month's card charge, and a
 filed receipt, a source's payment or `bills paid` pays a month too. A month
 is called missed, and worth a call, only once the card named by
 `--card-last4` was read to 10 days past it and shows no charge. Until then it
@@ -1215,7 +1218,7 @@ supported.
 
 | Tool | What it answers |
 |---|---|
-| `medrec_summary` | The household's people. With `person`: their current medicines (and those on hold or ended by their date), conditions and allergies, immunizations, the latest result of each test with the lab's range and flag, recent visits, and bills with an amount due, and (0.9.19 and later), when there were data updates in the last 30 days, one line counting them (section `changes`) |
+| `medrec_summary` | The household's people. With `person`: their current medicines (and those on hold or ended by their date), conditions and allergies, immunizations, the latest result of each test with the lab's range and flag, recent visits, bills with an amount due, and (0.12.0 and later) bills on a payment plan not paid in full, with what is paid, left and next (section `payment_plans`), and (0.9.19 and later), when there were data updates in the last 30 days, one line counting them (section `changes`) |
 | `medrec_search` | Documents, records, imaging studies and notes holding every word of a query; a query naming lab tests (`blood tests`, `labs`) also finds every lab result, report and lab claim |
 | `medrec_records` | One kind, newest first: `medications`, `conditions`, `allergies`, `immunizations`, `visits`, `procedures`, `messages` (0.9.14 and later: a portal's messages, each with the visit it names), `results` (with `name`, one test over time), `tests` (the latest result of each), `reports`, `claims`, `coverage`, `bills` (statements, and from 0.9.15 a source's own bills, kind `bill` with `fields.papers` its statements' ids, and from 0.9.20 each card charge `bills cards --write` kept, kind `payment` with its `c_` id, titled `Card charge <amount> <currency>`, `source` the shop and `detail` what it paid; never the card's digits, and in an answer about the whole household not a private one), `documents`, `notes`, `timeline`, `events` (what happened: one per visit, ER trip, stay, test or fill, with `you_owe`; `id` gives one with its money and members) or `schedule` (with `person`, and not `active`, `since` or `until`, 0.9.12 and later: of each vaccine group, in the order of their first doses rather than newest first, the doses CDC's schedule recommends by age on the dates they fall on, beside the doses on file, each with the table's version and date; never what is due) or `changes` (0.9.19 and later: each data update, newest first, with what it added, changed and removed and what that moved; about the whole household, its `open` counts alone, and no update of nothing open) or `wearables` (with `person`, and not `active`, 0.9.23 and later: a watch's or band's data from googlehealth, one item per daily value, reading or session, `fields.type` googlehealth's data type, `detail` the value and unit; unless `since` or `until`, the 31 days ending on the newest day with wearable data, which its `window` warning gives; `name` narrows by title words or type; no other kind, tool or household answer has it); `medications` (0.9.18 and later) carry `fields.derived`, worked out by medrec (runs out, next refill, paid by year, gaps), and in a detailed answer `fields.fills` and `fields.changes`; an answer about the whole household works them out without private fills, lists none, and says nothing of a medicine that is private whole; `active` keeps current ones (not for `events`, whose `status` says which are still waiting, nor for `messages`, which are neither current nor ended, nor for `changes`), and conditions, allergies and medicines say what each source says of them ("What is current") |
 | `medrec_document` | A filed document's extracted text, in parts of up to 16,000 characters, with page breaks marked, and its `labeled` lines, a line each and at most 20: a bill's amount due, and (0.9.12 and later) the follow-ups and drugs its labeled lines give, a drug "from a paper" |

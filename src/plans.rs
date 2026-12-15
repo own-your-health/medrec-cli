@@ -39,6 +39,10 @@ pub struct Plan {
     pub first: String,
     /// The last payment's day.
     pub last: String,
+    /// `last` is worked out from the first one and how many there are, not
+    /// said by the household.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_derived: bool,
     /// The last four digits of the card it is charged to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_last4: Option<String>,
@@ -50,7 +54,8 @@ pub struct Plan {
     pub agreement: Option<String>,
     pub at: String,
     /// The due days whose card charges a read of Spending covered whole,
-    /// [`NEAR_DAYS`] on both sides: one of them with no payment is missed.
+    /// [`NEAR_DAYS`] on both sides, and that had no charge that may be the
+    /// payment: one of them with no payment is missed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checked: Vec<String>,
     /// What a later medrec writes here, kept as it is.
@@ -76,6 +81,8 @@ pub struct Terms {
 pub struct Due {
     pub on: i64,
     pub amount: i128,
+    /// Its day is worked out, a month after the one before, and not said.
+    pub derived: bool,
 }
 
 /// The day `n` months after `first`, or that month's last day when it has no
@@ -83,6 +90,10 @@ pub struct Due {
 fn months_after(first: &str, n: u32) -> Option<String> {
     let mut parts = first.split('-').map(|x| x.parse::<u32>().ok());
     let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    // A plan is read from a file anyone can edit.
+    if y > 9999 || !(1..=12).contains(&m) || !(1..=31).contains(&d) || n > MOST {
+        return None;
+    }
     let month = y * 12 + (m - 1) + n;
     (1..=d)
         .rev()
@@ -101,14 +112,15 @@ impl Plan {
         (0..n)
             .map_while(|i| {
                 let end = i + 1 == n;
-                let on = match end {
-                    true => self.last.clone(),
-                    false => months_after(&self.first, i)?,
+                let (on, derived) = match end {
+                    true => (self.last.clone(), self.last_derived),
+                    false => (months_after(&self.first, i)?, i > 0),
                 };
                 let amount = if end { last } else { each };
                 Some(Due {
                     on: day(&on)?,
                     amount,
+                    derived,
                 })
             })
             .collect()
@@ -138,17 +150,32 @@ impl Plan {
                 .is_some_and(|(u, on)| self.fits(&(u, c.amount.currency.clone()), on))
     }
 
-    /// Note the due days a read of the cards covered whole: `read` says
-    /// whether a day was. Only a plan on a card is told by one.
-    pub fn check(&mut self, read: impl Fn(&str) -> bool) {
+    /// Note the due days a read of the cards covered whole and found no charge
+    /// for: `read` says whether a day was read, and `kept` are the charges
+    /// kept, one that fits two people's plans or is pending too. Only a plan
+    /// on a card is told by one. A day with a charge is not noted, so that a
+    /// charge lost later (an older medrec drops a plan's) is no missed payment.
+    pub fn check(&mut self, org: &str, kept: &[crate::cards::Charge], read: impl Fn(&str) -> bool) {
         if self.card_last4.is_none() {
             return;
         }
         let covered = |on: i64| (on - NEAR_DAYS..=on + NEAR_DAYS).all(|d| read(&iso(d)));
         let dues = self.dues();
-        let now = dues.iter().filter(|d| covered(d.on)).map(|d| iso(d.on));
-        let all: BTreeSet<String> = self.checked.drain(..).chain(now).collect();
-        self.checked = all.into_iter().collect();
+        let charges: Vec<(i128, i64)> = kept
+            .iter()
+            .filter(|c| self.charged(org, c))
+            .filter_map(|c| units(&c.amount.amount).zip(day(&c.date)))
+            .collect();
+        let found = |d: &Due| {
+            let is = |(u, on): &(i128, i64)| *u == d.amount && (on - d.on).abs() <= NEAR_DAYS;
+            charges.iter().any(is)
+        };
+        self.checked = dues
+            .iter()
+            .filter(|d| covered(d.on) || self.checked.contains(&iso(d.on)))
+            .filter(|d| !found(d))
+            .map(|d| iso(d.on))
+            .collect();
     }
 }
 
@@ -299,6 +326,9 @@ impl Matched<'_> {
                 if let Some(e) = of.first() {
                     row[if e.pending { "pending" } else { "paid" }] = e.row.clone();
                 }
+                if d.derived {
+                    row["derived"] = json!(true);
+                }
                 if missed.contains(&d.on) {
                     row["missed"] = json!(true);
                 }
@@ -332,7 +362,7 @@ impl Matched<'_> {
 
 /// What a bill's `plan` comes to on the day `today`, in words, with no card
 /// number: `on a payment plan: 2 of 12 paid, 750.00 USD left, next 75.00 on
-/// 2027-02-20`.
+/// 2027-02-20`. A day medrec worked out is `about` that day.
 pub fn said(plan: &Value, today: &str) -> String {
     let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
     if plan["complete"] == true {
@@ -346,6 +376,10 @@ pub fn said(plan: &Value, today: &str) -> String {
         text(plan, "currency")
     );
     let rows: Vec<&Value> = plan["schedule"].as_array().into_iter().flatten().collect();
+    let due = |r: &Value| match r["derived"] == true {
+        true => format!("about {}", text(r, "due")),
+        false => text(r, "due"),
+    };
     let open = |r: &&&Value| r.get("paid").is_none() && r.get("pending").is_none();
     let next = rows
         .iter()
@@ -353,13 +387,14 @@ pub fn said(plan: &Value, today: &str) -> String {
         .find(|r| text(r, "due").as_str() >= today);
     if let Some(r) = next {
         out.push_str(&format!(
-            ", next {} on {}",
+            ", next {} {}{}",
             text(r, "amount"),
-            text(r, "due")
+            if r["derived"] == true { "" } else { "on " },
+            due(r)
         ));
     }
     let on = |rows: Vec<&&Value>| -> Option<String> {
-        let days: Vec<String> = rows.iter().map(|r| text(r, "due")).collect();
+        let days: Vec<String> = rows.iter().map(|r| due(r)).collect();
         (!days.is_empty()).then(|| days.join(", "))
     };
     if let Some(d) = on(rows.iter().filter(|r| r["missed"] == true).collect()) {
@@ -451,6 +486,7 @@ pub fn of_terms(document: &str, t: &Terms) -> Result<Plan, Failed> {
         payments: t.payments,
         first,
         last,
+        last_derived: t.last.is_none() && t.payments > 1,
         card_last4: t.card_last4.clone(),
         merchant,
         agreement: t.agreement.clone(),
@@ -600,16 +636,80 @@ mod tests {
     #[test]
     fn a_due_day_is_checked_by_a_read_of_every_day_around_it() {
         let mut p = plan(3, "2024-01-15", None).unwrap();
-        p.check(|d| ("2024-01-01"..="2024-02-24").contains(&d));
+        let check = |p: &mut Plan, kept: &[crate::cards::Charge], from: &str, to: &str| {
+            p.check("Example Harbor Hospital", kept, |d| {
+                from <= d && d <= to && d != "2024-03-10"
+            })
+        };
+        check(&mut p, &[], "2024-01-01", "2024-02-24");
         assert_eq!(p.checked, ["2024-01-15"]);
-        p.check(|d| ("2024-02-01"..="2024-03-26").contains(&d) && d != "2024-03-10");
+        check(&mut p, &[], "2024-02-01", "2024-03-26");
         assert_eq!(p.checked, ["2024-01-15", "2024-02-15"]);
+        // A day with a charge is not noted, whoever else it may be of.
+        let charge: crate::cards::Charge = serde_json::from_value(json!({
+            "transaction": "tx-feb", "merchant": "Example Harbor Hospital", "date": "2024-02-16",
+            "amount": {"amount": "30.00", "currency": "USD"}, "card_last4": "0000",
+            "other_person": true,
+        }))
+        .unwrap();
+        check(&mut p, &[charge], "2024-02-01", "2024-02-29");
+        assert_eq!(p.checked, ["2024-01-15"]);
         let mut unknown = Plan {
             card_last4: None,
             ..p.clone()
         };
         unknown.checked.clear();
-        unknown.check(|_| true);
+        unknown.check("", &[], |_| true);
         assert!(unknown.checked.is_empty(), "no card, so no read tells");
+    }
+
+    /// A plan edited by hand or written by a later medrec can say anything.
+    #[test]
+    fn a_first_day_that_is_no_date_gives_no_payments() {
+        let good = plan(3, "2024-01-15", None).unwrap();
+        let (day, year) = (
+            format!("2024-01-{}", u32::MAX),
+            format!("{}-01-01", u32::MAX),
+        );
+        for first in ["2024-00-15", "2024-13-15", &day, &year, "x"] {
+            let p = Plan {
+                first: first.into(),
+                ..good.clone()
+            };
+            assert!(p.dues().is_empty(), "{first}");
+        }
+    }
+
+    /// Only the days the household said are days; the others are about then.
+    #[test]
+    fn a_day_worked_out_is_marked_and_said_as_about_then() {
+        let derived = |p: &Plan| p.dues().iter().map(|d| d.derived).collect::<Vec<_>>();
+        let p = plan(3, "2024-01-15", None).unwrap();
+        assert_eq!(derived(&p), [false, true, true]);
+        assert_eq!(derived(&plan(1, "2024-01-15", None).unwrap()), [false]);
+        let mut p = plan(3, "2024-01-15", Some("2024-03-15")).unwrap();
+        assert_eq!(derived(&p), [false, true, false]);
+        let v = |p: &Plan| matched(p, Vec::new()).json();
+        assert_eq!(v(&p)["schedule"][1]["derived"], true);
+        assert!(v(&p)["schedule"][2].get("derived").is_none());
+        let on = "on a payment plan: 0 of 3 paid, 90.00 USD left";
+        for (today, rest) in [
+            ("2024-01-15", ", next 30.00 on 2024-01-15"),
+            (
+                "2024-01-16",
+                ", next 30.00 about 2024-02-15, no payment seen yet for 2024-01-15",
+            ),
+            (
+                "2024-02-16",
+                ", next 30.00 on 2024-03-15, no payment seen yet for 2024-01-15, about 2024-02-15",
+            ),
+        ] {
+            assert_eq!(said(&v(&p), today), format!("{on}{rest}"));
+        }
+        p.checked = vec!["2024-02-15".into()];
+        assert_eq!(
+            said(&v(&p), "2024-03-01"),
+            format!("{on}, next 30.00 on 2024-03-15, missed: about 2024-02-15, no payment seen yet for 2024-01-15")
+        );
     }
 }

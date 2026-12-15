@@ -1312,9 +1312,10 @@ fields it knows, never drops a mark. It is absent until the first mark.
   first one's day of each month (that month's last day when it has none).
   `card_last4` is the card it is charged to, `merchant` the name the card
   shows when it is not the bill's organization, and `agreement` the filed
-  document that says the terms. `checked` is the due days whose card charges a
-  `medrec bills cards --write` read whole, 10 days on both sides, for a plan
-  with a `card_last4`. Each but `id`, `document`, `amount`, `payments`,
+  document that says the terms. `last_derived: true` says that `last` was
+  worked out from `first` and `payments`. `checked` is the due days whose card
+  charges a `medrec bills cards --write` read whole, 10 days on both sides, and
+  found none that may be the payment, for a plan with a `card_last4`. Each but `id`, `document`, `amount`, `payments`,
   `first`, `last` and `at` is absent when there is none. A bill has one plan:
   the same one again changes nothing, and another is refused until `medrec
   bills undo` drops the first.
@@ -2929,8 +2930,8 @@ when they have no bills. It is made from the person's documents, their
    "complete": false, "missed": 1,
    "schedule": [
      {"due": "2024-02-15", "amount": "30.00", "paid": {"from": "card", "card": "c_…", "on": "2024-02-15", "amount": "30.00", "currency": "USD"}},
-     {"due": "2024-03-15", "amount": "30.00", "missed": true},
-     {"due": "2024-04-15", "amount": "30.00", "pending": {"from": "card", "card": "c_…", "on": "2024-04-16", "amount": "30.00", "currency": "USD"}},
+     {"due": "2024-03-15", "amount": "30.00", "derived": true, "missed": true},
+     {"due": "2024-04-15", "amount": "30.00", "derived": true, "pending": {"from": "card", "card": "c_…", "on": "2024-04-16", "amount": "30.00", "currency": "USD"}},
      {"due": "2024-05-15", "amount": "10.00"}]}
   ```
 
@@ -2949,8 +2950,17 @@ when they have no bills. It is made from the person's documents, their
     An `applied` entry of a plan's charge or payment has `bill` and `plan`, by
     `card` or `plan`, `pending: true` while a charge is, and `counted: false`
     when another tells of the same payment.
+  - **`derived`** is `true` on a due day medrec worked out, a month after the
+    one before: every one but the first and a last one the household gave. A
+    reader shows it as approximate ("about Jan 17"), in `missed` of a
+    `plan_missed` call too, which has its day as the `schedule` does.
   - **`missed`** is `true` on a due day nothing paid, with none `pending`, that
-    the cards were read past (`marks.json` `checked`); the plan's is how many. A
+    the cards were read whole from 10 days before to 10 days after with no
+    charge that may be it (`marks.json` `checked`), so never on the day alone;
+    the plan's is how many. A charge that fits the plans of two people pays
+    neither, and neither's month is missed for it. Nor is one whose charge was
+    seen and then lost, as when a medrec before 0.12.0 writes `bills cards` and
+    drops the charges of a plan. A
     past due day with no `paid`, `pending` or `missed` is not known yet: a
     reader says that no payment is seen yet, never that it is missed.
   - **`complete`** is `true` once every one is paid. The bill is then `settled`
