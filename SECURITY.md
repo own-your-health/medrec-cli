@@ -84,7 +84,7 @@ client's secret as not confidential, and PKCE protects each sign-in.
   Drive sign-in a scheduled pass raises none: it reads the key first with
   macOS's dialogs turned off, sending nothing to Google, and a key that a
   person would have to allow (a new build or an update, a locked keychain)
-  ends the pass, naming `medrec auth key` to run at the screen. One process reads the
+  ends the pass, naming `medrec auth key` to run once. One process reads the
   key once: every later sign-in in that run uses it, so a person's "Allow"
   covers the whole run, and "Always Allow" covers that binary from then
   on.
