@@ -6453,6 +6453,10 @@ fn a_payment_plan_is_recorded_paid_by_its_charges_missed_and_undone() {
     );
     assert_eq!(dry["plan"]["total"], "30.00", "{dry}");
     assert!(marks().get("plans").is_none());
+    for (also, code) in [(EYE_BILL, 2), ("d_nosuchbillaaaaaaaaaa", 4), ("x", 2)] {
+        let out = e.run(&[&plan[..], &["--also", also]].concat());
+        assert_eq!(out.status.code(), Some(code), "--also {also}");
+    }
     plan.push("--write");
     let id = e.ok(&plan)["id"].as_str().unwrap().to_string();
     assert_eq!(e.ok(&plan)["status"], "unchanged");

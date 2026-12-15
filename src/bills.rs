@@ -576,6 +576,8 @@ fn table(
     // One on a bill that is gone is on none.
     let mut on_plan: BTreeMap<String, crate::plans::Matched> = BTreeMap::new();
     let mut planned: BTreeMap<String, Planned> = BTreeMap::new();
+    // The other bills a plan says it pays, by id, with the bill it is on.
+    let mut also_on: BTreeMap<String, String> = BTreeMap::new();
     if !plans.is_empty() {
         let standing: Vec<&Bill> = bills.iter().collect();
         let paid_by: Vec<(&Document, (i128, String), Option<&str>)> = docs
@@ -600,15 +602,15 @@ fn table(
             if on_plan.contains_key(key) {
                 continue;
             }
-            let mut found = evidence(
-                plan,
-                key,
-                paper,
-                &now.records,
-                &paid_by,
-                &cards,
-                &marked(of),
-            );
+            let others = plan.also.iter().map(|d| statement_of.get(d.as_str()));
+            let mut paid_here = marked(of);
+            for other in others.filter(|o| o.is_some() && *o != of) {
+                paid_here.extend(marked(other));
+                if let Some(id) = other.and_then(|i| bill_of.get(i)) {
+                    also_on.insert(id.to_string(), key.to_string());
+                }
+            }
+            let mut found = evidence(plan, key, paper, &now.records, &paid_by, &cards, &paid_here);
             // What one plan took is no other's.
             found.retain(|e| !planned.contains_key(&e.id));
             let m = crate::plans::matched(plan, found);
@@ -932,6 +934,10 @@ fn table(
         // A later statement of a bill on a plan, of the same account by its
         // number, asks for what the plan pays: no more than the plan is.
         let account = |d: &Document| d.statement.as_ref().and_then(|s| s.account.clone());
+        let named = also_on
+            .get_key_value(id)
+            .filter(|_| !on_plan.contains_key(id))
+            .and_then(|(_, of)| Some((of, on_plan.get(of)?)));
         let on = placed.iter().find_map(|o| {
             let plan = on_plan
                 .get(&o.doc.id)
@@ -941,14 +947,14 @@ fn table(
             let within = *due <= plan.total() && *currency == plan.plan.amount.currency;
             (same && within && o.date < b.date).then_some((&o.doc.id, plan))
         });
+        let on = named.or(on);
         if let Some((of, plan)) = on {
             row.insert("plan_on".into(), json!(of));
             // Asked before the plan was paid in full: paid by it.
             let asked = b.date.as_deref().and_then(day);
             if plan
                 .completed()
-                .zip(asked)
-                .is_some_and(|(end, on)| on <= end)
+                .is_some_and(|end| named.is_some() || asked.is_some_and(|on| on <= end))
             {
                 row.insert("left".into(), json!(money(0)));
                 row.insert("settled".into(), json!(true));
@@ -2058,13 +2064,14 @@ pub fn in_error_line(n: usize, paid: usize) -> String {
 }
 
 /// The pairs of documents a `bills.json` ties to one balance: a bill and its
-/// copy, a bill and the one that supersedes it, a bill and its plan's
-/// agreement, a receipt and the bill it pays.
+/// copy, a bill and the one that supersedes it, a bill and the one whose plan
+/// pays it, a bill and its plan's agreement, a receipt and the bill it pays.
 pub fn ties(bills: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut pair = |a: &str, b: Option<&str>| out.extend(b.map(|b| (a.to_string(), b.to_string())));
     for (id, b) in bills["bills"].as_object().into_iter().flatten() {
         pair(id, b["superseded_by"].as_str());
+        pair(id, b["plan_on"].as_str());
         // Its agreement names the bill: it follows a paper bill both ways,
         // and a source's bill by `record_ties`.
         if b.get("record").is_none() {
@@ -4328,6 +4335,31 @@ mod tests {
         assert_eq!(
             (&b["plan"]["complete"], &b["left"], &b["settled"]),
             (&json!(true), &json!("0.00"), &json!(true))
+        );
+    }
+
+    /// A plan says which other bill it pays: that one is on it whatever it
+    /// asks and whatever account it prints, once, and is settled with it.
+    #[test]
+    fn a_plan_pays_every_bill_it_names() {
+        let er = "d_erbillaaaaaaaaaaaaaa";
+        let v = on_plan(|plans, _| plans[0].also = vec![er.into()]);
+        assert_eq!(bill(&v, er)["plan_on"], PLANNED);
+        assert_eq!(bill(&v, er)["settled"], false);
+        assert_eq!(bill(&v, PLANNED)["plan"]["total"], "100.00", "counted once");
+        assert_eq!(bill(&v, PLANNED)["plan"]["also"], json!([er]));
+        assert!(agreed(&v).contains(er));
+        assert!(reasons(&v).iter().all(|(b, _)| *b != er), "{v}");
+        assert!(ties(&v).contains(&(er.to_string(), PLANNED.to_string())));
+        let v = on_plan(|plans, _| {
+            plans[0].also = vec![er.into()];
+            plans[0].payments = 2;
+            plans[0].last = "2024-03-15".into();
+            plans[0].last_amount = None;
+        });
+        assert_eq!(
+            (&bill(&v, er)["left"], &bill(&v, er)["settled"]),
+            (&json!("0.00"), &json!(true))
         );
     }
 

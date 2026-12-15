@@ -965,6 +965,10 @@ enum BillsCmd {
         /// organization.
         #[arg(long)]
         merchant: Option<String>,
+        /// Another bill (d_…) the plan pays too, such as a second statement of
+        /// the same account; may be given again for more.
+        #[arg(long)]
+        also: Vec<String>,
         /// The agreement, a filed document (d_…).
         #[arg(long)]
         agreement: Option<String>,
@@ -2785,6 +2789,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             last_amount,
             card_last4,
             merchant,
+            also,
             agreement,
             write,
         } => {
@@ -2792,6 +2797,12 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 return Err(CliError::Usage(format!(
                     "the bill `{}` is not a document or source's bill id (d_… or r_…)",
                     medrec::printable(bill)
+                )));
+            }
+            if let Some(a) = also.iter().find(|a| !medrec::ids::is_valid("d", a)) {
+                return Err(CliError::Usage(format!(
+                    "--also `{}` is not a document id (d_…)",
+                    medrec::printable(a)
                 )));
             }
             if let Some(a) = agreement
@@ -2804,6 +2815,7 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 )));
             }
             let terms = medrec::plans::Terms {
+                also: also.clone(),
                 amount: amount.clone(),
                 last_amount: last_amount.clone(),
                 payments: *payments,

@@ -29,6 +29,10 @@ pub struct Plan {
     pub id: String,
     /// The bill: a `bill` document (`d_…`), or a source's bill (`r_…`).
     pub document: String,
+    /// Other bills the plan pays too, such as a second statement of the same
+    /// account: `bill` documents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
     /// Each payment.
     pub amount: Amount,
     /// The last payment, when it is another amount.
@@ -66,6 +70,7 @@ pub struct Plan {
 /// What the household says of a plan, to record.
 #[derive(Debug, Clone, Default)]
 pub struct Terms {
+    pub also: Vec<String>,
     pub amount: String,
     pub last_amount: Option<String>,
     pub payments: u32,
@@ -351,6 +356,9 @@ impl Matched<'_> {
             "missed": missed.len(),
             "schedule": schedule,
         });
+        if !p.also.is_empty() {
+            v["also"] = json!(p.also);
+        }
         for (k, x) in [("card_last4", &p.card_last4), ("agreement", &p.agreement)] {
             if let Some(x) = x {
                 v[k] = json!(x);
@@ -478,6 +486,7 @@ pub fn of_terms(document: &str, t: &Terms) -> Result<Plan, Failed> {
     Ok(Plan {
         id: crate::ids::new("o"),
         document: document.into(),
+        also: t.also.clone(),
         amount: Amount {
             amount,
             currency: "USD".into(),
@@ -541,13 +550,29 @@ pub fn add(
             return Err(none(a));
         }
     }
+    // Each bill once: not the plan's own, nor another copy of one.
+    let mut of: BTreeSet<&str> = [statement(&idx, &plan.document)].into();
+    for a in &plan.also {
+        match idx.documents.iter().find(|d| d.id == *a) {
+            None => return Err(none(a)),
+            Some(d) if d.doc_type.as_deref() != Some("bill") => {
+                return Err(refused(format!("{a} is not a bill")))
+            }
+            Some(_) if !of.insert(statement(&idx, a)) => {
+                return Err(refused(format!(
+                    "--also {a} is a bill the plan is on already"
+                )))
+            }
+            Some(_) => {}
+        }
+    }
     let mut marks = folder.marks(p).map_err(failed(READ))?;
-    let of = statement(&idx, &plan.document);
-    if let Some(had) = marks
-        .plans
-        .iter()
-        .find(|x| statement(&idx, &x.document) == of)
-    {
+    let covers = |x: &Plan| {
+        std::iter::once(&x.document)
+            .chain(&x.also)
+            .any(|d| of.contains(statement(&idx, d)))
+    };
+    if let Some(had) = marks.plans.iter().find(|x| covers(x)) {
         let same = Plan {
             id: had.id.clone(),
             document: had.document.clone(),
@@ -558,7 +583,7 @@ pub fn add(
         };
         if same != *had {
             return Err(refused(format!(
-                "the bill has another plan, {}: `medrec bills undo {}` drops it first",
+                "a bill of it has another plan, {}: `medrec bills undo {}` drops it first",
                 had.id, had.id
             )));
         }

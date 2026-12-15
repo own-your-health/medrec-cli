@@ -713,7 +713,8 @@ what it paid.
 biller: the same amount each month from `--first`, `--payments` times, the
 last one `--last-amount` when it is smaller. `--agreement` names the filed
 agreement, and `--merchant` the name the card shows when it is not the
-bill's organization. It is a dry run that shows the dates and what the plan
+bill's organization. `--also` names another bill the same plan pays, such as
+a second statement of the account, so that the two are not both owed. It is a dry run that shows the dates and what the plan
 comes to beside what the bill asks, unless `--write`. The bill is then on a
 payment plan and not unpaid: `bills list` says what is paid, what is left and
 the next payment. Only the first day and a `--last` you give are said as

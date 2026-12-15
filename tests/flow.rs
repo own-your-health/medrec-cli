@@ -2645,6 +2645,13 @@ fn a_sources_payment_plan_is_kept_raw_and_is_no_record() {
     lines.insert(1, contract.to_string());
     let mut end: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
     end["counts"]["Contract"] = serde_json::json!(1);
+    // Another account's plan the source did not show.
+    let skip = serde_json::json!({"resource_type": "Contract", "search": "Contract",
+        "reason": "the page shows no plan", "code": "not_shown"});
+    match end["skipped"].as_array_mut() {
+        Some(skipped) => skipped.push(skip),
+        None => end["skipped"] = serde_json::json!([skip]),
+    }
     *lines.last_mut().unwrap() = end.to_string();
     let e = provider_env(&base, &(lines.join("\n") + "\n"));
     e.ok(&args);

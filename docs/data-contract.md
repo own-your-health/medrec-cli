@@ -1304,9 +1304,10 @@ fields it knows, never drops a mark. It is absent until the first mark.
   that is served again records no payment; a new request does.
 - `plans` (0.12.0 and later, absent when empty) is the payment plans the
   household recorded on bills (`medrec bills plan --write`), each `{id,
-  document, amount: {amount, currency}, last_amount, payments, first, last,
+  document, also, amount: {amount, currency}, last_amount, payments, first, last,
   card_last4, merchant, agreement, at, checked}`. `document` is the bill, a
-  `bill` document or a source's `bill` record. `amount` is each payment and
+  `bill` document or a source's `bill` record, and `also` the other `bill`
+  documents the plan pays, such as a second statement of the account. `amount` is each payment and
   `last_amount` the last one's, when it is smaller. `payments` is how many,
   `first` and `last` the first and last one's day, and the others fall on the
   first one's day of each month (that month's last day when it has none).
@@ -2736,8 +2737,10 @@ when they have no bills. It is made from the person's documents, their
   hospital's bill of one visit could hide its bill of another.
 - **`plan`** (0.12.0 and later): the payment plan the household recorded on the
   bill (`marks.json` `plans`), absent when there is none. See "Payment plans",
-  below. **`plan_on`** is on a later bill of the same account number that asks
-  for no more than the plan's `total`: the id of the bill whose plan pays it.
+  below. **`plan_on`** is on another bill the plan pays: one the plan's `also`
+  names, or a later one of the same account number that asks for no more than
+  the plan's `total`. It is the id of the bill whose plan pays it, so a reader
+  does not add the two up.
 - **`receipts`**, newest first: every receipt with an `amount_paid`. `bill`
   is the bill it pays. One that pays no bill, paid on a day of an event
   whose place or a claim's provider is its organization (the only such
@@ -2964,8 +2967,9 @@ when they have no bills. It is made from the person's documents, their
     past due day with no `paid`, `pending` or `missed` is not known yet: a
     reader says that no payment is seen yet, never that it is missed.
   - **`complete`** is `true` once every one is paid. The bill is then `settled`
-    with nothing `left`, whatever it asked, and so is a `plan_on` bill dated up
-    to the last payment.
+    with nothing `left`, whatever it asked, and so is a `plan_on` bill that
+    `also` (in the plan, absent when it names none) names or that is dated up to
+    the last payment.
   - **As a reader shows it.** "On a payment plan", what is paid and left, and the
     next payment: the first `schedule` row from the day it answers on with no
     `paid` and no `pending`. A bill with a `plan` with none `missed`, or `plan_on`
