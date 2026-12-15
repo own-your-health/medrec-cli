@@ -1995,7 +1995,7 @@ pub fn provider_exit(cli: &str, code: Option<i32>, stderr: &str, org: Option<&st
                 paren(&said.message)
             )))
             .with_remedy(format!(
-                "run `{command}` at the screen and choose Always Allow, then import again"
+                "run `{command}`, answer its Keychain dialog with Always Allow, then import again"
             ))
         }
         Some(3)
@@ -5412,7 +5412,7 @@ mod tests {
         assert_eq!(e.reason(), Some(Reason::KeyNotRead));
         assert_eq!(
             e.remedy(),
-            Some("run `kp auth key` at the screen and choose Always Allow, then import again")
+            Some("run `kp auth key`, answer its Keychain dialog with Always Allow, then import again")
         );
         let e = provider_exit(
             "uhc",

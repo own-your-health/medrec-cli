@@ -52,7 +52,7 @@ pub enum Read {
     /// The call outlived its wait.
     TimedOut,
     /// It answered that its keychain did not give its key (`error.reason`
-    /// `key_not_read`): a person must allow it, at the screen, with the
+    /// `key_not_read`): its Keychain dialog must be answered, through the
     /// command named.
     KeyNotRead { message: String, command: String },
     /// It has no login profile of the name the binding gives (exit 2, its

@@ -289,7 +289,7 @@ struct RefreshArgs {
     /// Only this person's sources (name or id).
     #[arg(long)]
     person: Option<String>,
-    /// Run as the LaunchAgent does, with nobody at the terminal: only what
+    /// Run as the LaunchAgent does, non-interactively: only what
     /// is due or requested, and a sign-in that waits on a person is not
     /// waited for.
     #[arg(long, conflicts_with_all = ["source", "person"])]
