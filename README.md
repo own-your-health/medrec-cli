@@ -47,7 +47,7 @@ signing workflow (`self-update` installs that build where there is one), reads
 the key through cli-common's `pk-keyread` helper, which macOS approves once for
 every release (SECURITY.md). A build that is not release-signed, such as one
 from source, needs macOS to approve its own first read, once. Make that read
-right after an install or an update, at the screen, and choose "Always Allow":
+right after an install or an update, and choose "Always Allow":
 
 ```sh
 medrec auth key               # reads the key once and says whether macOS asked (auth-key/v1); no profile
@@ -497,7 +497,7 @@ give its key (`error.reason` `key_not_read`, from its `auth status --json`, a
 keepalive's read or its export) is different (0.10.0 and later): the source
 needs a person with the reason `keychain`, and the command is the provider's
 own, `<cli> profiles leftovers` (it reads the key and changes nothing) or the
-command of that CLI its remedy names, run at the screen with "Always Allow";
+command of that CLI its remedy names, run once with "Always Allow";
 never `medrec refresh sign-in`.
 
 What an export's failure is called follows the provider's reason, where it
@@ -579,7 +579,7 @@ raises no Keychain dialog for it. It reads the key first, with macOS's
 dialogs turned off and nothing sent to Google. A key that macOS would ask a
 person about (a new build or an update not yet allowed to read it, a locked
 keychain) ends the pass with exit 3, and its line in the log says why: run
-`medrec auth key` at the screen and choose "Always Allow". A vault whose key is
+`medrec auth key` once and choose "Always Allow". A vault whose key is
 gone is exit 1.
 The next pass looks again, without a dialog, so it goes on once the key is
 allowed. A pass that cannot read the key cannot reach the folder, so it writes
