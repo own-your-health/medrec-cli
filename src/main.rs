@@ -365,9 +365,9 @@ enum RefreshCmd {
     },
     /// Let a paused source be imported again.
     Resume { source: String },
-    /// Sign in a source's provider login, with a person at the terminal,
-    /// and clear "needs a person". Takes a source id: the profile is the
-    /// one that set the source up (see README, Profiles).
+    /// Sign in a source's provider login interactively, and clear "needs a
+    /// person". Takes a source id: the profile is the one that set the
+    /// source up (see README, Profiles).
     SignIn { source: String },
 }
 

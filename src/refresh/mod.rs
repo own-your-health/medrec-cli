@@ -1425,7 +1425,7 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
                 entries.insert(id.clone(), e);
                 continue;
             }
-            // Only a person at the terminal, naming the source, tries it again.
+            // Only an interactive run naming the source tries it again.
             if e.sign_in.needs_person.is_some() && !w.manual {
                 let a = t.attempt(&e, "needs_person");
                 t.record(

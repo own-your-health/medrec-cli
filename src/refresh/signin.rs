@@ -27,7 +27,7 @@ pub fn wait_or(default: Duration) -> Duration {
         .unwrap_or(default)
 }
 
-/// How long a person at the terminal has to approve one.
+/// How long an interactive run waits for one to be approved.
 pub const PERSON_WAIT: Duration = Duration::from_secs(600);
 
 /// What a provider's `auth status` says of its sign-in's life, beyond
