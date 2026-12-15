@@ -935,7 +935,53 @@ enum BillsCmd {
         #[arg(long)]
         person: Option<String>,
     },
-    /// Drop a marked payment.
+    /// Record a payment plan on a bill (0.12.0 and later): the same amount
+    /// each month from the first day. The bill is then on a plan, not unpaid,
+    /// and each card charge, receipt or payment is matched to its month. A
+    /// dry run unless `--write`; `bills undo` drops it.
+    Plan {
+        /// The bill's id (d_…, or a source's bill, r_…).
+        bill: String,
+        /// Each monthly payment, in dollars (`75.00`).
+        #[arg(long)]
+        amount: String,
+        /// How many payments, the last one with them.
+        #[arg(long)]
+        payments: u32,
+        /// The first payment's day (YYYY-MM-DD).
+        #[arg(long)]
+        first: String,
+        /// The last payment's day, when it is not the first's day of its month.
+        #[arg(long)]
+        last: Option<String>,
+        /// The last payment, when it is smaller.
+        #[arg(long)]
+        last_amount: Option<String>,
+        /// The last four digits of the card it is charged to: without them no
+        /// payment is called missed.
+        #[arg(long)]
+        card_last4: Option<String>,
+        /// The name the card shows for it, when it is not the bill's
+        /// organization.
+        #[arg(long)]
+        merchant: Option<String>,
+        /// Another bill (d_…) the plan pays too, such as a second statement of
+        /// the same account; may be given again for more.
+        #[arg(long)]
+        also: Vec<String>,
+        /// The agreement, a filed document (d_…).
+        #[arg(long)]
+        agreement: Option<String>,
+        /// Keep it in the person's marks.json.
+        #[arg(long)]
+        write: bool,
+    },
+    /// The payment plans recorded, with what is paid, left and next.
+    Plans {
+        #[arg(long)]
+        person: Option<String>,
+    },
+    /// Drop a marked payment, or a payment plan.
     Undo { id: String },
     /// Card charges as evidence of what was paid at a visit (0.9.20 and
     /// later): read from Huishouden Spending through `hh data spending
@@ -2117,7 +2163,16 @@ fn bills_cards(
     for p in &h.people {
         let marks = &all_marks[&p.id];
         let kept = if selected.iter().any(|q| q.id == p.id) {
-            let read_now = cards::of_person(&charges, &events_of[&p.id]);
+            // Of their visits' shops, and what pays a plan of theirs, which
+            // runs long after the visit.
+            let mut read_now = cards::of_person(&charges, &events_of[&p.id]);
+            let idx = f.index(p)?;
+            for c in &charges {
+                let kept = read_now.iter().any(|x| x.transaction == c.transaction);
+                if !kept && medrec::plans::pays_one(&idx, &marks.plans, c) {
+                    read_now.push(c.clone());
+                }
+            }
             // What was kept of days this read did not cover, or of a day
             // Spending cut short, stays.
             cards::merged(&marks.cards, read_now, &since, &today, &keep_days)
@@ -2217,6 +2272,32 @@ fn bills_cards(
                 .insert(p.id.clone());
         }
     }
+    // One that pays a plan of one person's is theirs, whoever else has a
+    // visit of its shop: the plan says its amount and its day.
+    let mut plan_of: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for p in &h.people {
+        let plans = &all_marks[&p.id].plans;
+        if plans.is_empty() {
+            continue;
+        }
+        let idx = f.index(p)?;
+        for c in seen
+            .iter()
+            .filter(|c| medrec::plans::pays_one(&idx, plans, c))
+        {
+            let of = plan_of.entry(c.transaction.clone()).or_default();
+            of.push(p.id.clone());
+        }
+    }
+    for (tx, of) in &plan_of {
+        if let [one] = of.as_slice() {
+            holders.insert(tx.clone(), [one.clone()].into());
+            for (pid, cs) in kept_of.iter_mut().filter(|(pid, _)| *pid != one) {
+                debug_assert_ne!(pid, one);
+                cs.retain(|c| c.transaction != *tx);
+            }
+        }
+    }
     // Shared by two people: whose visit it paid is not known, so it pays
     // neither. Judged for everyone's kept charges on each write.
     let flag = |cs: &[cards::Charge]| -> Vec<cards::Charge> {
@@ -2234,16 +2315,29 @@ fn bills_cards(
         let chosen = selected.iter().any(|q| q.id == p.id);
         let kept = flag(&kept_of[&p.id]);
         let refunds: Vec<String> = refunds_of.get(&p.id).cloned().unwrap_or_default();
-        let differs = marks.cards != kept || !refunds.is_empty();
+        // Each plan's due days this read covered whole: one with no charge
+        // is missed.
         let (idx, texts) = (f.index(p)?, f.text(p)?);
-        let build = |cs: &[cards::Charge]| {
-            medrec::bills::build_with_cards(p, &idx, &texts, &events_of[&p.id], &marks.payments, cs)
+        let mut plans = marks.plans.clone();
+        if chosen {
+            let covered =
+                |d: &str| since.as_str() <= d && d <= today.as_str() && !keep_days.contains(d);
+            for x in &mut plans {
+                let org = medrec::plans::organization(&idx, x).to_string();
+                x.check(&org, &kept, covered);
+            }
+        }
+        let differs = marks.cards != kept || !refunds.is_empty() || marks.plans != plans;
+        let build = |cs: &[cards::Charge], plans: &[medrec::plans::Plan]| {
+            let events = &events_of[&p.id];
+            medrec::bills::build_with(p, &idx, &texts, events, &marks.payments, cs, plans)
         };
-        let (before, after) = (build(&marks.cards), build(&kept));
+        let (before, after) = (build(&marks.cards, &marks.plans), build(&kept, &plans));
         let change = cards::changed(&before, &after);
         if write && differs {
             let mut m = marks.clone();
             m.cards = kept.clone();
+            m.plans = plans;
             for r in refunds {
                 if !m.cards_refunds.contains(&r) {
                     m.cards_refunds.push(r);
@@ -2310,9 +2404,9 @@ fn bills_cards(
         }
         for p in v["people"].as_array().into_iter().flatten() {
             println!(
-                "{}: {} kept, {} paid a visit, {} paid one claim, {} pending, {} conflicts, {} the same as a source's payment, {} paid none; {} claims met; {} gained, {} lost, {} moved{}{}",
+                "{}: {} kept, {} paid a visit, {} paid one claim, {} on a payment plan, {} pending, {} conflicts, {} the same as a source's payment, {} paid none; {} claims met; {} gained, {} lost, {} moved{}{}",
                 medrec::printable(p["person_name"].as_str().unwrap_or("")),
-                p["kept"], p["matched"], p["partial"], p["pending"], p["conflict"],
+                p["kept"], p["matched"], p["partial"], p["plan"], p["pending"], p["conflict"],
                 p["same_as_payment"], p["unmatched"], p["claims_met"],
                 p["changed"]["gained"], p["changed"]["lost"], p["changed"]["moved"],
                 match p["refunded_kept"].as_u64().unwrap_or(0) {
@@ -2405,6 +2499,10 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                         )));
                     }
                     let mut row = b.clone();
+                    if let Some(plan) = b.get("plan") {
+                        row["plan"]["says"] =
+                            medrec::plans::said(plan, &medrec::model::today()).into();
+                    }
                     // A source's own bill is its record; a paper bill is its
                     // document.
                     if row.get("record").is_none() {
@@ -2463,6 +2561,17 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                         "id",
                     ],
                 );
+                let on_plan: Vec<serde_json::Value> = v["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|b| b.get("plan").is_some())
+                    .map(|b| serde_json::json!({"bill": b["id"], "plan": b["plan"]["says"]}))
+                    .collect();
+                if !on_plan.is_empty() {
+                    println!();
+                    table(&serde_json::json!({ "items": on_plan }), &["bill", "plan"]);
+                }
                 if !calls.is_empty() {
                     println!();
                     // A source's bill's call is by what it asks in all.
@@ -2506,6 +2615,12 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                                 "also fits another person's visits: none".to_string()
                             } else if c["conflict"] == true {
                                 "more than one visit or claim: none".to_string()
+                            } else if let Some(a) = first.filter(|a| a.get("plan").is_some()) {
+                                let bill = a["bill"].as_str().unwrap_or("");
+                                match a["pending"] == true {
+                                    true => format!("pending on the plan of {bill}"),
+                                    false => format!("the plan of {bill}"),
+                                }
                             } else if let Some(a) = first {
                                 let ev = a["event"].as_str().unwrap_or("");
                                 match (a["pending"] == true, a["equals"].as_str()) {
@@ -2665,10 +2780,167 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
                 },
             );
         }
+        BillsCmd::Plan {
+            bill,
+            amount,
+            payments,
+            first,
+            last,
+            last_amount,
+            card_last4,
+            merchant,
+            also,
+            agreement,
+            write,
+        } => {
+            if !medrec::ids::is_valid("d", bill) && !medrec::ids::is_valid("r", bill) {
+                return Err(CliError::Usage(format!(
+                    "the bill `{}` is not a document or source's bill id (d_… or r_…)",
+                    medrec::printable(bill)
+                )));
+            }
+            if let Some(a) = also.iter().find(|a| !medrec::ids::is_valid("d", a)) {
+                return Err(CliError::Usage(format!(
+                    "--also `{}` is not a document id (d_…)",
+                    medrec::printable(a)
+                )));
+            }
+            if let Some(a) = agreement
+                .as_ref()
+                .filter(|a| !medrec::ids::is_valid("d", a))
+            {
+                return Err(CliError::Usage(format!(
+                    "--agreement `{}` is not a document id (d_…)",
+                    medrec::printable(a)
+                )));
+            }
+            let terms = medrec::plans::Terms {
+                also: also.clone(),
+                amount: amount.clone(),
+                last_amount: last_amount.clone(),
+                payments: *payments,
+                first: first.clone(),
+                last: last.clone(),
+                card_last4: card_last4.clone(),
+                merchant: merchant.clone(),
+                agreement: agreement.clone(),
+            };
+            let plan = medrec::plans::of_terms(bill, &terms)?;
+            let cfg = load(store, cli)?;
+            let access = if *write { Access::Write } else { Access::Read };
+            let f = Folder::open(&cfg, access)?;
+            let h = f.household()?;
+            let p = owner_of(&f, &h, bill)?;
+            let (marks, plan, new) = medrec::plans::add(&f, p, plan)?;
+            let before = medrec::bills::of_person(&f, &h, p)?;
+            let events = medrec::events::of_person(&f, &h, p)?;
+            let after = medrec::bills::build_with(
+                p,
+                &f.index(p)?,
+                &f.text(p)?,
+                &events,
+                &marks.payments,
+                &marks.cards,
+                &marks.plans,
+            );
+            // A bill entered in error has no row, so a plan on it none.
+            let on = after["bills"].as_object().into_iter().flatten();
+            let on = on
+                .into_iter()
+                .find(|(_, b)| b["plan"]["id"] == plan.id.as_str());
+            let Some((id, row)) = on else {
+                return Err(CliError::Usage(format!(
+                    "{bill} is entered in error, so it takes no plan"
+                )));
+            };
+            if *write && new {
+                f.save_marks(p, &marks)?;
+            }
+            let mut v = to_value(&plan);
+            if let Some(o) = v.as_object_mut() {
+                o.remove("checked");
+            }
+            v["bill"] = id.clone().into();
+            v["person"] = p.id.clone().into();
+            v["plan"] = row["plan"].clone();
+            let says = medrec::plans::said(&row["plan"], &medrec::model::today());
+            v["plan"]["says"] = says.clone().into();
+            // What the bill still asked before it, beside what the plan is.
+            let asked = &before["bills"][id.as_str()]["left"];
+            v["asked"] = asked.clone();
+            v["status"] = match (new, *write) {
+                (false, _) => "unchanged",
+                (true, true) => "recorded",
+                (true, false) => "would record",
+            }
+            .into();
+            v["written"] = (*write && new).into();
+            let total = row["plan"]["total"].as_str().unwrap_or("").to_string();
+            let notes: Vec<String> = match asked.as_str() {
+                Some(a) if new && a != total => vec![format!(
+                    "the plan's payments come to {total}, and the bill asks {a}"
+                )],
+                _ => Vec::new(),
+            };
+            output::emit(json, "bill-plan", noted(v, &notes), |v| {
+                println!("{} {id}: {says}", v["status"].as_str().unwrap_or(""));
+                for r in v["plan"]["schedule"].as_array().into_iter().flatten() {
+                    println!(
+                        "  {}  {}{}",
+                        r["due"].as_str().unwrap_or(""),
+                        r["amount"].as_str().unwrap_or(""),
+                        if r["derived"] == true {
+                            "  (about then)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+                notes.iter().for_each(|n| note(cli, n));
+                if v["status"] == "would record" {
+                    println!("A dry run: nothing written. --write keeps it.");
+                }
+            });
+        }
+        BillsCmd::Plans { person } => {
+            let (f, h) = read(store, cli)?;
+            let mut items = Vec::new();
+            for p in medrec::people::selected(&h, person.as_deref())? {
+                let bills = medrec::bills::of_person(&f, &h, p)?;
+                for plan in f.marks(p)?.plans {
+                    let rows = bills["bills"].as_object().into_iter().flatten();
+                    let on = rows
+                        .into_iter()
+                        .find(|(_, b)| b["plan"]["id"] == plan.id.as_str());
+                    let mut v = serde_json::json!({
+                        "id": plan.id, "person": p.id, "person_name": p.name,
+                        "document": plan.document, "at": plan.at,
+                        "applied": on.is_some(), "bill": null, "plan": null,
+                    });
+                    match on {
+                        Some((id, b)) => {
+                            v["bill"] = id.clone().into();
+                            v["plan"] = b["plan"].clone();
+                            v["says"] =
+                                medrec::plans::said(&b["plan"], &medrec::model::today()).into();
+                        }
+                        // Its bill is entered in error or gone, or has another.
+                        None => {
+                            v["says"] = "not applied: its bill is not listed".into();
+                        }
+                    }
+                    items.push(v);
+                }
+            }
+            let v = serde_json::json!({ "items": items });
+            output::emit(json, "bill-plans", v, |v| {
+                table(v, &["id", "person_name", "document", "says"])
+            });
+        }
         BillsCmd::Undo { id } => {
             if !medrec::ids::is_valid("o", id) {
                 return Err(CliError::Usage(format!(
-                    "`{}` is not a payment id (o_…)",
+                    "`{}` is not a payment or plan id (o_…)",
                     medrec::printable(id)
                 )));
             }
@@ -2677,15 +2949,23 @@ fn bills_cmd(cli: &Cli, cmd: &BillsCmd, store: &ConfigStore) -> Result<(), CliEr
             let h = f.household()?;
             let mut found = None;
             for p in &h.people {
-                if f.marks(p)?.payments.iter().any(|pm| pm.id == *id) {
+                let marks = f.marks(p)?;
+                if marks.plans.iter().any(|x| x.id == *id) {
+                    let plan = medrec::plans::undo(&f, p, id)?;
+                    output::emit(json, "bill-plan-undone", to_value(&plan), |_| {
+                        println!("undone plan {}", plan.id)
+                    });
+                    return Ok(());
+                }
+                if marks.payments.iter().any(|pm| pm.id == *id) {
                     found = Some(p);
                     break;
                 }
             }
-            let p = found.ok_or_else(|| CliError::NotFound(format!("no payment {id}")))?;
+            let p = found.ok_or_else(|| CliError::NotFound(format!("no payment or plan {id}")))?;
             let pm = medrec::bills::undo(&f, p, id)?;
             output::emit(json, "bill-payment-undone", to_value(&pm), |_| {
-                println!("undone {}", pm.id)
+                println!("undone payment {}", pm.id)
             });
         }
     }

@@ -64,8 +64,10 @@ const BUILD: &str = env!("BUILD_COMMIT");
 /// screen skips such a month; 0.9.21 `viewers`, which says what each person
 /// who reads sees of the others' private items; 0.9.23 `wearable` records
 /// in `index.json`, which a reader that falls back to it leaves out of every
-/// answer but `wearables.json`'s.
-pub const READER: &str = "0.9.23";
+/// answer but `wearables.json`'s; 0.12.0 `plan` and `plan_on` of a bill, which
+/// a reader says is on a payment plan and not unpaid, and a card charge whose
+/// `applied` names a bill and no event.
+pub const READER: &str = "0.12.0";
 
 /// The views every person has. A person whose `views.json` entry lacks
 /// one was written by an earlier build of the same version, before that
@@ -716,13 +718,14 @@ fn make(
             .and_then(|m| m.as_ref().ok())
             .unwrap_or(&none);
         let payments = read.payments.as_slice();
-        let mut bills = crate::bills::build_with_cards(
+        let mut bills = crate::bills::build_with(
             p,
             &me.idx,
             &me.texts,
             &events.events,
             payments,
             &read.cards,
+            &read.plans,
         );
         let private_marks = read.private.as_slice();
         let last = old

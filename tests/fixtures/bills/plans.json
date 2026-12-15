@@ -1,0 +1,25 @@
+{
+ "events": {"events": [
+  {"id": "e_stayaaaaaaaaaaaaaaaa", "kind": "inpatient", "start": "2024-01-08", "end": "2024-01-08", "place": "Example Harbor Hospital", "confidence": "sure", "status": "complete", "money": {"currency": "USD"},
+   "members": [
+    {"record": "r_stayclaimaaaaaaaaaaa", "kind": "claim", "role": "facility", "rule": "C1", "confidence": "sure", "provider": "Example Harbor Hospital", "you_owe": "90.00"},
+    {"document": "d_planbillaaaaaaaaaaaa", "kind": "bill", "role": "paper", "rule": "D2", "confidence": "sure"}]},
+  {"id": "e_eraaaaaaaaaaaaaaaaaa", "kind": "emergency", "start": "2024-02-06", "end": "2024-02-06", "place": "Example Harbor Hospital", "confidence": "sure", "status": "complete", "money": {"currency": "USD"},
+   "members": [
+    {"record": "r_erclaimaaaaaaaaaaaaa", "kind": "claim", "role": "facility", "rule": "C1", "confidence": "sure", "provider": "Example Harbor Hospital", "you_owe": "40.00"},
+    {"document": "d_erbillaaaaaaaaaaaaaa", "kind": "bill", "role": "paper", "rule": "D2", "confidence": "sure"}]}
+ ]},
+ "papers": [
+  {"id": "d_planbillaaaaaaaaaaaa", "type": "bill", "org": "Example Harbor Hospital", "date": "2024-01-20", "statement": {"statement_date": "2024-01-20", "amount_due": {"amount": "100.00", "currency": "USD"}, "due_date": "2024-02-10", "account": "EX-000123"}},
+  {"id": "d_erbillaaaaaaaaaaaaaa", "type": "bill", "org": "Example Harbor Hospital", "date": "2024-02-20", "statement": {"statement_date": "2024-02-20", "amount_due": {"amount": "45.00", "currency": "USD"}}},
+  {"id": "d_nextstatementaaaaaaa", "type": "bill", "org": "Example Harbor Hospital", "date": "2024-03-20", "statement": {"statement_date": "2024-03-20", "amount_due": {"amount": "70.00", "currency": "USD"}, "account": "EX-000123"}},
+  {"id": "d_planreceiptaaaaaaaaa", "type": "receipt", "org": "Example Harbor Hospital", "date": "2024-02-16", "statement": {"amount_paid": {"amount": "30.00", "currency": "USD"}, "paid_on": "2024-02-16"}}
+ ],
+ "plan": {"id": "o_planaaaaaaaaaaaaaaaaa", "document": "d_planbillaaaaaaaaaaaa", "amount": {"amount": "30.00", "currency": "USD"}, "last_amount": "10.00", "payments": 4, "first": "2024-02-15", "last": "2024-05-15", "card_last4": "0000", "agreement": "d_agreementaaaaaaaaaaa", "at": "2024-02-01T12:00:00Z"},
+ "charges": [
+  {"transaction": "tx-feb", "merchant": "Example Harbor Hospital", "date": "2024-02-15", "amount": {"amount": "30.00", "currency": "USD"}, "card_last4": "0000"},
+  {"transaction": "tx-mar", "merchant": "Example Harbor Hospital", "date": "2024-03-17", "amount": {"amount": "30.00", "currency": "USD"}, "card_last4": "0000"},
+  {"transaction": "tx-other-card", "merchant": "Example Harbor Hospital", "date": "2024-04-15", "amount": {"amount": "30.00", "currency": "USD"}, "card_last4": "0001"},
+  {"transaction": "tx-other-shop", "merchant": "Example Tea House", "date": "2024-04-15", "amount": {"amount": "30.00", "currency": "USD"}, "card_last4": "0000"}
+ ]
+}

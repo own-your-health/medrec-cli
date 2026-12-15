@@ -230,7 +230,10 @@ same amount due. The one filed later keeps its own file and sets
 `same_statement_as` to the first one's id. A bill filed before 0.2.9, or
 saved since by an older medrec (which drops fields it does not know), gets
 its statement and link again from its stored text the next time a bill is
-filed for that person.
+filed for that person. From 0.12.0, where a label of the amount due has words
+after it and no amount, the one amount with a dollar sign further along its
+line is it (two, or a credit, and none is), and a column header's amount may
+stand under one more line of words; `Please pay this amount` is a label too.
 
 **What a statement adds in 0.9.1.** A bill's and a receipt's `statement`
 also give `phone`, the number the paper gives to call (`Questions? Call`,
@@ -1299,6 +1302,24 @@ fields it knows, never drops a mark. It is absent until the first mark.
 - `payments_undone` (`[{request, at}]`, 0.9.7 and later, absent when empty) is
   the requests whose payments were taken back, for 90 days. A request in it
   that is served again records no payment; a new request does.
+- `plans` (0.12.0 and later, absent when empty) is the payment plans the
+  household recorded on bills (`medrec bills plan --write`), each `{id,
+  document, also, amount: {amount, currency}, last_amount, payments, first, last,
+  card_last4, merchant, agreement, at, checked}`. `document` is the bill, a
+  `bill` document or a source's `bill` record, and `also` the other `bill`
+  documents the plan pays, such as a second statement of the account. `amount` is each payment and
+  `last_amount` the last one's, when it is smaller. `payments` is how many,
+  `first` and `last` the first and last one's day, and the others fall on the
+  first one's day of each month (that month's last day when it has none).
+  `card_last4` is the card it is charged to, `merchant` the name the card
+  shows when it is not the bill's organization, and `agreement` the filed
+  document that says the terms. `last_derived: true` says that `last` was
+  worked out from `first` and `payments`. `checked` is the due days whose card
+  charges a `medrec bills cards --write` read whole, 10 days on both sides, and
+  found none that may be the payment, for a plan with a `card_last4`. Each but `id`, `document`, `amount`, `payments`,
+  `first`, `last` and `at` is absent when there is none. A bill has one plan:
+  the same one again changes nothing, and another is refused until `medrec
+  bills undo` drops the first.
 - `cards` (0.9.20 and later, absent when empty) is the card charges
   `medrec bills cards --write` last read from Huishouden Spending, each
   `{transaction, merchant, date, amount: {amount, currency}, card_last4,
@@ -1310,7 +1331,9 @@ fields it knows, never drops a mark. It is absent until the first mark.
   the charge is known only from a card alert (absent otherwise). Only the
   charges of a shop of the person's events (an event's `place` or a claim's
   `provider`, by the name rule), from an event's first day to 30 days after
-  its last, are kept. A write replaces those dated in the days it read (from
+  its last, are kept, and (0.12.0 and later) those that pay one of the
+  person's plans, whenever the visit was. One that pays a plan of one person's
+  is theirs alone, and no `other_person` charge. A write replaces those dated in the days it read (from
   `--since` to today), so a charge refunded since the last read goes, and
   keeps those of other days, and of a day Spending said it cut short
   (`day_cut`) that the read does not give again. `cards_read` is `{at, from,
@@ -1369,7 +1392,8 @@ fields it knows, never drops a mark. It is absent until the first mark.
   mark follows its members to the event that holds any of them.
 - `by` and `request` are as in `overrides.json`: who asked and the request
   it came from, `null` from a terminal, neither trusted.
-- medrec writes it (`medrec bills paid|undo`, `medrec bills cards --write`
+- medrec writes it (`medrec bills paid|undo`, `medrec bills plan --write`
+  (0.12.0 and later), `medrec bills cards --write`
   (0.9.20 and later), `medrec private
   mark|unmark|reset` (with `--clinician` too), `medrec labels set|same|different|wrong|undo`, and paid,
   unpaid, private and provider requests in `_requests/`, below). Readers read it only
@@ -2230,8 +2254,10 @@ anything open, absent when none has: a shared screen skips a month whose
 `reader` (0.9.11 and later) is the oldest medrec version whose contract a
 reader must follow to read the views: medrec raises it, in the release that
 adds such a field, to that release's version, and its notes say so. It is
-`0.9.23` now, because a reader that falls back to `index.json` must leave
-`wearable` records out (`0.9.21` in 0.9.21's and 0.9.22's views, for
+`0.12.0` now, because a reader must say that a bill is on a payment plan
+(`plan`, `plan_on` in `bills.json`) where it would call it unpaid (`0.9.23` in
+0.9.23's to 0.11.1's, since a reader that falls back to `index.json` must leave
+`wearable` records out; `0.9.21` in 0.9.21's and 0.9.22's views, for
 `viewers`; `0.9.20` in 0.9.20's; `0.9.19` in 0.9.19's views, `0.9.18` in 0.9.18's views, `0.9.15` in 0.9.15's, 0.9.16's and 0.9.17's views, `0.9.14` in 0.9.14's, `0.9.13` in 0.9.13's, `0.9.11` in 0.9.11's and
 0.9.12's, `0.9.10` in 0.9.10's). It is `MAJOR.MINOR.PATCH`, three decimal integers, compared as
 numbers part by part and never as text: `0.9.9` is older than `0.9.10`. Where
@@ -2352,7 +2378,9 @@ order. Notes are not in it; a reader adds them from `notes.md`.
 items; `standing` is uncut. It is computed as of no day, so no
 bill is `past_due`; a reader works `past_due` out for the day it answers.
 It is made without the household's payments: a reader leaves out the
-bills `bills.json` has `settled` as it answers (0.9.1 and later). A bill
+bills `bills.json` has `settled` as it answers (0.9.1 and later), and those on
+a payment plan with none missed (0.12.0 and later), which `medrec_summary` lists
+apart as `payment_plans`. A bill
 whose amount due is an invoice's only amount carries `amount_due_from`, as
 its statement does (0.9.13 and later): a reader says it is inferred. A
 source's bill (0.9.15 and later) is listed by what it says is still owed,
@@ -2624,7 +2652,8 @@ shares the claims say are owed that nothing has asked for or paid yet.
 Every person has a `bills.json`, with an empty `bills` and empty lists
 when they have no bills. It is made from the person's documents, their
 `bill` and `payment` records (0.9.15 and later), their `events.json` and the
-`payments` and (0.9.20 and later) `cards` in their `marks.json`.
+`payments`, (0.9.20 and later) `cards` and (0.12.0 and later) `plans` in their
+`marks.json`.
 
 ```json
 {"schema": "medrec-bills/v1", "person": "p_…",
@@ -2699,9 +2728,19 @@ when they have no bills. It is made from the person's documents, their
   `storage` is a fee to store samples or tissue; `stated` is a
   bill that says it is self-pay. Absent otherwise. A reader asks for no
   claim, and treats a value it does not know as `stated`.
-- **`superseded_by`**: the newest later bill from the same biller (the same
-  account number where both give one, else the same organization). Its
-  balance includes this one's, so a reader asks for that one, not both.
+- **`superseded_by`**: the newest later bill that asks for this one's balance
+  again, so a reader asks for that one, not both. It is one of the same account
+  number, where both give one. Else (0.12.0 and later) it is of the same
+  organization and of the same claim, where both have one; else of the same
+  event, or of the same `amount_due`, unless each is in an event of its own by
+  more than its date. Before 0.12.0 the same organization was enough, so a
+  hospital's bill of one visit could hide its bill of another.
+- **`plan`** (0.12.0 and later): the payment plan the household recorded on the
+  bill (`marks.json` `plans`), absent when there is none. See "Payment plans",
+  below. **`plan_on`** is on another bill the plan pays: one the plan's `also`
+  names, or a later one of the same account number that asks for no more than
+  the plan's `total`. It is the id of the bill whose plan pays it, so a reader
+  does not add the two up.
 - **`receipts`**, newest first: every receipt with an `amount_paid`. `bill`
   is the bill it pays. One that pays no bill, paid on a day of an event
   whose place or a claim's provider is its organization (the only such
@@ -2709,7 +2748,10 @@ when they have no bills. It is made from the person's documents, their
 - **`worth_a_call`**: the paper bills' calls in their order, then (0.9.15
   and later) the source's payments' and bills', then desk receipts'. A `settled` bill
   is never in it, for any reason (0.9.6 and later):
-  - `asks_more`: the bill asks more than its claim's share.
+  - `asks_more`: the bill asks more than its claim's share, or (0.12.0 and
+    later) has no one `claim` and asks more than its event's claims from its
+    organization say is owed in all, or than nothing, when no claim of the event
+    is from its organization and all of them say nothing is owed.
   - `asks_less`: it asks less, above zero.
   - `no_claim`: it asks above zero and its event has no claim, or it is in
     no event and follows no earlier bill from the same biller. Insurance
@@ -2728,6 +2770,13 @@ when they have no bills. It is made from the person's documents, their
     empty `events`: whose visit it paid is not known, and the other
     person's are not named. On a `card_conflict` call `asked` is the
     charge's amount, with `currency`, and there is no `owed`.
+
+  - `plan_missed` (0.12.0 and later): a payment plan's payment was missed, with
+    `bill`, `plan` (its id), `missed` (the due days) and `asked`, what they come
+    to. There is no `owed`.
+
+  A bill on a plan (`plan` or `plan_on`) is in the list for `plan_missed` and no
+  other reason (0.12.0 and later).
 
   `asked` is the bill's `amount_due` or the amount paid at the desk, and
   `owed` the claims' share. A source's bill's call (0.9.16 and later) also has
@@ -2844,6 +2893,10 @@ when they have no bills. It is made from the person's documents, their
     `card_conflict` call is worth making;
   - with none, has no `applied`.
 
+  Before any visit (0.12.0 and later), a charge that is a plan's payment pays
+  that plan's bill: its `applied` is `[{bill, plan, amount, by: "card", equals:
+  "plan"}]`, with no `event`.
+
   A charge the events of another person in the household fit too (0.9.20
   and later; marks.json keeps it `other_person: true`) pays none either: its
   row has `conflict` and `other_person` `true`. `medrec bills cards` counts
@@ -2871,6 +2924,63 @@ when they have no bills. It is made from the person's documents, their
   "receipt", document}`, `{from: "payment", record}` or (0.9.20 and later)
   `{from: "card", card}`. A row with nothing
   left is not listed.
+- **Payment plans** (0.12.0 and later). A bill's `plan` is
+
+  ```json
+  {"id": "o_…", "amount": "30.00", "currency": "USD", "payments": 4,
+   "first": "2024-02-15", "last": "2024-05-15", "card_last4": "0000", "agreement": "d_…",
+   "total": "100.00", "paid_count": 1, "paid_total": "30.00", "left": "70.00",
+   "complete": false, "missed": 1,
+   "schedule": [
+     {"due": "2024-02-15", "amount": "30.00", "paid": {"from": "card", "card": "c_…", "on": "2024-02-15", "amount": "30.00", "currency": "USD"}},
+     {"due": "2024-03-15", "amount": "30.00", "derived": true, "missed": true},
+     {"due": "2024-04-15", "amount": "30.00", "derived": true, "pending": {"from": "card", "card": "c_…", "on": "2024-04-16", "amount": "30.00", "currency": "USD"}},
+     {"due": "2024-05-15", "amount": "10.00"}]}
+  ```
+
+  - **What pays it.** A payment in its currency, of exactly a due day's amount,
+    within 10 days of that day, nearest first: a source's payment of the bill's
+    organization that names no other bill or visit, a receipt of its biller that
+    is not another bill's `amount_due`, a card charge, or a payment the household
+    marked on the bill. A charge is of the bill's organization or the plan's
+    `merchant`, and on its card where both give one. What is left over pays the
+    earliest due day before it that nothing paid, up to 45 days late.
+  - Two that tell of one payment (a receipt and the card's charge) count once:
+    both are in the bill's `paid`, the second with `counted: false`.
+  - A plan's card charges and source's payments are in a paper bill's `paid`
+    (`from: "card"`, by `card`, or `from: "payment"`, by `record`), so its
+    `paid_total` and `left` count them. A source's bill keeps its own figures.
+    An `applied` entry of a plan's charge or payment has `bill` and `plan`, by
+    `card` or `plan`, `pending: true` while a charge is, and `counted: false`
+    when another tells of the same payment.
+  - **`derived`** is `true` on a due day medrec worked out, a month after the
+    one before: every one but the first and a last one the household gave. A
+    reader shows it as approximate ("about Jan 17"), in `missed` of a
+    `plan_missed` call too, which has its day as the `schedule` does.
+  - **`missed`** is `true` on a due day nothing paid, with none `pending`, that
+    the cards were read whole from 10 days before to 10 days after with no
+    charge that may be it (`marks.json` `checked`), so never on the day alone;
+    the plan's is how many. A charge that fits the plans of two people pays
+    neither, and neither's month is missed for it. Nor is one whose charge was
+    seen and then lost, as when a medrec before 0.12.0 writes `bills cards` and
+    drops the charges of a plan. A
+    past due day with no `paid`, `pending` or `missed` is not known yet: a
+    reader says that no payment is seen yet, never that it is missed.
+  - **`complete`** is `true` once every one is paid. The bill is then `settled`
+    with nothing `left`, whatever it asked, and so is a `plan_on` bill that
+    `also` (in the plan, absent when it names none) names or that is dated up to
+    the last payment.
+  - **As a reader shows it.** "On a payment plan", what is paid and left, and the
+    next payment: the first `schedule` row from the day it answers on with no
+    `paid` and no `pending`. A bill with a `plan` with none `missed`, or `plan_on`
+    such a bill, is in no list of what is unpaid or past due, and out of the
+    `bills` of `summary.json`. `card_last4` is never said in an answer.
+  - In 0.12.0 every plan is one the household recorded. A later release may take
+    a plan from a source's own data. Then a bill still has one `plan`, with the
+    source's and the household's merged and never both counted, so a reader takes
+    `id` as opaque and ignores a field it does not know.
+  - A plan whose bill is entered in error or gone is on none. The bill and the
+    `agreement` are as private as each other.
 - **What is private** (0.9.15 and later). A source's bill and a payment are
   items of `private.json` by their record id, and (0.9.20 and later) a
   card charge by its `card` id: private with any event its row names in
@@ -2881,10 +2991,11 @@ when they have no bills. It is made from the person's documents, their
   private payment (with its amount, which then counts as unpaid), a
   `marked_on_source` row whose `bill` or `document` is private, and a
   `worth_a_call` row naming either, as it does a paper bill's; and of a
-  private card charge (0.9.20 and later), its `cards` row, a `paid_from`
+  private card charge (0.9.20 and later), its `cards` row, a `paid` entry, a
+  plan's `schedule` entry or a `paid_from`
   entry naming it (its amount then counts as unpaid) and a `card_conflict`
   call naming it. A charge in `private.json` `unjudged_cards`, near no
-  event or fitting another person's visits too, is left out of an answer
+  event, plan or source's payment or fitting another person's visits too, is left out of an answer
   about the whole household in the same way.
 - **`marks_unreadable`**: `true` when the person's `marks.json` does not
   read (above), so no household payment is counted. Absent otherwise.
@@ -3543,7 +3654,7 @@ nothing is private.
   | `words` | is a bill or receipt whose first page that has any text says an area, by a service, a medicine or a test, or any document whose title does (0.9.6 and later), or whose title is a questionnaire's, or with an `original_name` that says either (0.9.9 and later; `_`, `.` and `-` read as spaces); or (0.9.10 and later) a condition with no ICD-10 code whose name, or its code's, is of a condition of an area, or a visit whose name or `reason` is, or says one as a paper's title does |
   | `record` | is a document that a private record links (`documents` in `records`), whatever else links it (0.9.5 and later); or (0.9.14 and later) a message whose `visit` is private, unless the household marked the message not private; or (0.9.15 and later) a source's `bill` a statement of which, the claim it bills or whose event is private, and a payment a `detail` of which names a private `bill` or `visit`, or that `bills.json` applies to a private bill or event, unless the household marked it not |
   | `report` | is an imaging study whose `report`, a document or record, is private (0.9.5 and later) |
-  | `paper` | is a document tied to a private one, either way: its copy (`same_statement_as`, `near_duplicates`), the bill that supersedes it or one it supersedes (`superseded_by` in `bills.json`), or the receipt that pays it or the bill it pays (0.9.6 and later) |
+  | `paper` | is a document tied to a private one, either way: its copy (`same_statement_as`, `near_duplicates`), the bill that supersedes it or one it supersedes (`superseded_by` in `bills.json`), a later or an earlier bill of its biller, which may ask for the same balance though neither is known to (0.12.0 and later; by `superseded_by` before), a bill's payment plan's agreement (0.12.0 and later), or the receipt that pays it or the bill it pays (0.9.6 and later) |
   | `household` | was marked private by the household; its `area` is the one the rules give it, else `household` |
 
 - **`given`** (0.9.9 and later): `true` where the item is private only by what a

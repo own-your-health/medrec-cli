@@ -220,6 +220,10 @@ pub struct Summary {
     pub recent_visits: Listed<Line>,
     /// The newest statement of each billing account with an amount due.
     pub bills: Listed<Bill>,
+    /// The bills on a payment plan (0.12.0 and later), with what is paid,
+    /// left and next. One with a payment missed is in `bills` too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<Line>,
     /// The data updates of the last 30 days, as the history keeps them
     /// (0.9.19 and later): absent when there were none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -256,8 +260,11 @@ pub fn person(
     let idx = folder.index(p)?;
     let notes = folder.notes(p)?.len();
     let bills = crate::bills::of_person(folder, h, p)?;
-    let settled = crate::bills::settled(&bills);
+    // One on a plan is agreed on, not unpaid.
+    let mut settled = crate::bills::settled(&bills);
+    settled.extend(crate::bills::agreed(&bills));
     let mut out = of_index(h, p, &idx, notes, today, limits, &settled, codes, held);
+    out.plans = on_plans(&bills, today);
     let gone = crate::bills::in_error(&bills, &|_| true);
     out.notes.extend(gone.map(|n| ("bills", n)));
     let since = crate::events::day(today).map(|d| crate::events::iso(d - 30));
@@ -296,6 +303,25 @@ pub fn person(
         }
     }
     Ok(out)
+}
+
+/// A line for each bill of a `bills.json` on a plan not paid in full.
+fn on_plans(bills: &Value, today: &str) -> Vec<Line> {
+    let rows = bills["bills"].as_object().into_iter().flatten();
+    let text = |b: &Value, k: &str| b[k].as_str().map(str::to_string);
+    rows.filter(|(_, b)| b.get("plan").is_some() && b["settled"] != true)
+        .map(|(id, b)| Line {
+            name: clip(b["title"].as_str().unwrap_or("Bill"), CLIP),
+            date: text(b, "date"),
+            detail: Some(crate::plans::said(&b["plan"], today)),
+            source: text(b, "organization"),
+            id: Some(id.clone()),
+            status: None,
+            name_key: None,
+            standing: None,
+            says: Vec::new(),
+        })
+        .collect()
 }
 
 /// [`person`] from the person's index already read, with `notes` notes and
@@ -407,6 +433,7 @@ pub(crate) fn of_index(
             n,
         ),
         bills: Listed::cut(bills(&standing::index(idx), today, settled), n),
+        plans: Vec::new(),
         changes: None,
     }
 }

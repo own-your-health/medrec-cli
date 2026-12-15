@@ -310,8 +310,9 @@ fn moved(then: &BTreeMap<String, Vec<Value>>, now: &BTreeMap<String, Vec<Value>>
 
 /// The fields of a bill a rule sets, beside those that count as changed:
 /// the claim and event a payment or a bill is matched to (0.9.13, events
-/// together), an amount due inferred (0.9.13) and a conflict (0.9.13).
-const BILL_RULES: [&str; 10] = [
+/// together), an amount due inferred (0.9.13), a conflict (0.9.13) and the later bill that replaces it
+/// (0.12.0).
+const BILL_RULES: [&str; 11] = [
     "amount_due",
     "claim_you_owe",
     "currency",
@@ -322,6 +323,7 @@ const BILL_RULES: [&str; 10] = [
     "event",
     "amount_due_from",
     "conflict",
+    "superseded_by",
 ];
 
 /// The money fields of a row, of those `fields`.

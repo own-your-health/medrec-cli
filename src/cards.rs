@@ -588,6 +588,8 @@ pub struct Matched {
     pub conflict: usize,
     /// Of those, the ones another person's events fit too.
     pub other_person: usize,
+    /// Each one of a payment plan's (0.12.0 and later), pending or not.
+    pub plan: usize,
     /// The same payment as one the source gives.
     pub same_as_payment: usize,
     /// Kept, and paid no visit.
@@ -613,6 +615,8 @@ pub fn matched(bills: &Value) -> Matched {
             if r["other_person"] == true {
                 m.other_person += 1;
             }
+        } else if applied.is_some_and(|a| a.get("plan").is_some()) {
+            m.plan += 1;
         } else if let Some(a) = applied {
             if a["pending"] == true {
                 m.pending += 1;

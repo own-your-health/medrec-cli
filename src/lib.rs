@@ -45,6 +45,7 @@ pub mod pdfgen;
 pub mod people;
 pub mod phrases;
 pub mod plain;
+pub mod plans;
 pub mod private;
 pub mod proc;
 pub mod prompt;

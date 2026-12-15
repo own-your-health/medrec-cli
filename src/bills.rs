@@ -14,6 +14,7 @@ use crate::claims::{decimal, units};
 use crate::events::same_org;
 use crate::marks::{failed, Failed, READ, RECORDS, WRITE};
 use crate::model::{Amount, Document, Person, PersonIndex, PersonText, Record};
+use crate::plans::Plan;
 use crate::standing;
 
 pub const SCHEMA: &str = "medrec-bills/v1";
@@ -174,6 +175,58 @@ fn same_biller(a: &Document, b: &Document) -> bool {
     }
 }
 
+/// Whether a later bill asks for an earlier one's balance again, and so
+/// stands for it: one account where both give one; else, of one
+/// organization, one claim where both have one; else the same amount, or the
+/// same visit, unless each is of a visit of its own by more than its date.
+/// The organization alone is not enough: a hospital bills each visit apart,
+/// and a bill so replaced would hide what it still asks.
+fn replaces(later: &Placed, earlier: &Placed) -> bool {
+    let account = |p: &Placed| p.doc.statement.as_ref().and_then(|s| s.account.clone());
+    if let (Some(x), Some(y)) = (account(later), account(earlier)) {
+        return crate::bill::same_account(&x, &y);
+    }
+    if !same_biller(later.doc, earlier.doc) {
+        return false;
+    }
+    if let (Some(x), Some(y)) = (&later.claim, &earlier.claim) {
+        return x == y;
+    }
+    let same_event = later.event.is_some() && later.event == earlier.event;
+    let apart = !same_event
+        && later.event.is_some()
+        && earlier.event.is_some()
+        && !later.by_date
+        && !earlier.by_date;
+    let same_due = later.due.is_some() && later.due == earlier.due;
+    same_event || same_due && !apart
+}
+
+/// Where a bill was put: what [`replaces`] tells two apart by.
+struct Placed<'a> {
+    doc: &'a Document,
+    date: Option<String>,
+    due: Option<(i128, String)>,
+    event: Option<usize>,
+    /// By its date alone.
+    by_date: bool,
+    claim: Option<String>,
+}
+
+/// The pairs of a person's bills that may ask for one balance, by their
+/// biller alone: a later bill and an earlier one. Privacy follows them, as
+/// one may say again what the other does, whether or not it replaces it.
+pub fn may_repeat(idx: &PersonIndex) -> Vec<(String, String)> {
+    let mut bills = bills_of(&idx.documents);
+    bills.sort_by(|a, b| b.date.cmp(&a.date).then(a.doc.id.cmp(&b.doc.id)));
+    let later = |b: &Bill| {
+        let mut of = bills.iter();
+        of.find(|o| o.doc.id != b.doc.id && o.date > b.date && same_biller(o.doc, b.doc))
+            .map(|o| (b.doc.id.clone(), o.doc.id.clone()))
+    };
+    bills.iter().filter_map(later).collect()
+}
+
 fn money(u: i128) -> String {
     decimal(u)
 }
@@ -250,28 +303,187 @@ pub fn build(
     events: &Value,
     payments: &[Payment],
 ) -> Value {
-    table(p, &standing::index(idx), idx, texts, events, payments, &[])
+    build_with(p, idx, texts, events, payments, &[], &[])
 }
 
 /// [`build`], with the card charges the household read (`marks.json`
-/// `cards`, 0.9.20 and later), which pay the visits they equal.
-pub fn build_with_cards(
+/// `cards`, 0.9.20 and later), which pay the visits they equal, and the
+/// payment plans they recorded (`plans`, 0.12.0 and later).
+pub fn build_with(
     p: &Person,
     idx: &PersonIndex,
     texts: &PersonText,
     events: &Value,
     payments: &[Payment],
     cards: &[crate::cards::Charge],
+    plans: &[Plan],
 ) -> Value {
-    table(
-        p,
-        &standing::index(idx),
-        idx,
-        texts,
-        events,
+    let household = Household {
         payments,
         cards,
+        plans,
+    };
+    table(p, &standing::index(idx), idx, texts, events, household)
+}
+
+/// What the household said of a person's bills.
+#[derive(Clone, Copy, Default)]
+struct Household<'a> {
+    payments: &'a [Payment],
+    cards: &'a [crate::cards::Charge],
+    plans: &'a [Plan],
+}
+
+/// What a payment a plan found paid: the plan, its bill, and whether it is
+/// the one counted.
+struct Planned {
+    plan: String,
+    bill: String,
+    counted: bool,
+    pending: bool,
+}
+
+/// A source's payments that are not gone, with their amounts, and those that
+/// are refunded or refund one of them (`refund_of`, the charge's
+/// `identifier`), which pay nothing.
+#[allow(clippy::type_complexity)]
+fn source_payments(records: &[Record]) -> (Vec<(&Record, (i128, String))>, BTreeSet<&str>) {
+    let payments: Vec<(&Record, (i128, String))> = records
+        .iter()
+        .filter(|r| r.kind == "payment" && !record_gone(r))
+        .filter_map(|r| Some((r, amount_field(r.fields.get("amount"))?)))
+        .collect();
+    let text = |r: &Record, k: &str| r.fields.get(k).and_then(Value::as_str).map(str::to_string);
+    let mut refunded: BTreeSet<&str> = BTreeSet::new();
+    for (r, _) in &payments {
+        let Some(of) = text(r, "refund_of") else {
+            continue;
+        };
+        if let Some((q, _)) = payments
+            .iter()
+            .find(|(q, _)| text(q, "identifier").as_deref() == Some(of.as_str()))
+        {
+            refunded.insert(r.id.as_str());
+            refunded.insert(q.id.as_str());
+        }
+    }
+    (payments, refunded)
+}
+
+/// A source's record it took back.
+fn record_gone(r: &Record) -> bool {
+    matches!(
+        r.status.as_deref(),
+        Some("cancelled") | Some("entered-in-error")
     )
+}
+
+fn of_card(id: &str, c: &crate::cards::Charge, u: i128) -> Value {
+    json!({"from": "card", "card": id, "on": c.date,
+           "amount": money(u), "currency": c.amount.currency})
+}
+
+fn of_payment(r: &Record, u: i128, currency: &str) -> Value {
+    json!({"from": "payment", "record": r.id, "on": r.date,
+           "amount": money(u), "currency": currency})
+}
+
+/// The payments that may be one of a plan's, whose bill's row is `key`
+/// (`paper`, unless it is a source's): the source's payments of its
+/// organization that name no other bill or visit, its receipts but those
+/// another bill's amount claims, the card charges, then what the household
+/// marked on it.
+fn evidence(
+    plan: &Plan,
+    key: &str,
+    paper: Option<&Document>,
+    records: &[Record],
+    receipts: &[(&Document, (i128, String), Option<&str>)],
+    cards: &[(String, &crate::cards::Charge)],
+    marked: &[(&Payment, i128, String)],
+) -> Vec<crate::plans::Evidence> {
+    let of_record = || {
+        let r = records.iter().find(|r| r.id == key)?;
+        r.fields.get("provider")?.as_str()
+    };
+    let org = match paper {
+        Some(d) => d.organization.as_deref(),
+        None => of_record(),
+    }
+    .unwrap_or("");
+    let mut out = Vec::new();
+    let mut add = |id: &str, on: Option<&str>, paid: (i128, String), row: Value, pending: bool| {
+        if let Some(on) = on.and_then(day) {
+            out.push(crate::plans::Evidence {
+                id: id.into(),
+                on,
+                paid,
+                row,
+                pending,
+            });
+        }
+    };
+    let (payments, refunded) = source_payments(records);
+    for (r, paid) in payments {
+        let provider = r.fields.get("provider").and_then(Value::as_str);
+        let details = r.fields.get("detail").and_then(Value::as_array);
+        let elsewhere = details
+            .into_iter()
+            .flatten()
+            .any(|d| s(d, "visit").is_some() || s(d, "bill").is_some_and(|b| b != key));
+        let of_org = !org.is_empty() && provider.is_some_and(|pr| same_org(org, pr));
+        if of_org && !elsewhere && paid.0 > 0 && !refunded.contains(r.id.as_str()) {
+            let row = of_payment(r, paid.0, &paid.1);
+            add(&r.id, r.date.as_deref(), paid, row, false);
+        }
+    }
+    for (d, paid, exact) in receipts {
+        let biller = match paper {
+            Some(b) => same_biller(b, d),
+            None => !org.is_empty() && d.organization.as_deref().is_some_and(|o| same_org(org, o)),
+        };
+        if biller && exact.is_none_or(|b| b == key) {
+            let on = paid_on(d);
+            let row = json!({"from": "receipt", "document": d.id, "on": on,
+                             "amount": money(paid.0), "currency": paid.1});
+            add(&d.id, on.as_deref(), paid.clone(), row, false);
+        }
+    }
+    for (id, c) in cards {
+        if let Some(u) = units(&c.amount.amount).filter(|_| !c.other_person && plan.charged(org, c))
+        {
+            let paid = (u, c.amount.currency.clone());
+            add(id, Some(&c.date), paid, of_card(id, c, u), c.pending);
+        }
+    }
+    for (pm, u, c) in marked {
+        add(
+            &pm.id,
+            Some(&pm.on),
+            (*u, c.clone()),
+            of_household(pm, *u, c),
+            false,
+        );
+    }
+    out
+}
+
+/// The day a receipt says it was paid, else its own.
+fn paid_on(d: &Document) -> Option<String> {
+    d.statement
+        .as_ref()
+        .and_then(|s| s.paid_on.clone())
+        .or_else(|| d.date.clone())
+}
+
+/// What a receipt says was paid.
+fn receipt_paid(d: &Document) -> Option<(i128, String)> {
+    let of = d.doc_type.as_deref() == Some("receipt");
+    d.statement
+        .as_ref()
+        .filter(|_| of)
+        .and_then(|s| s.amount_paid.as_ref())
+        .and_then(amount_units)
 }
 
 /// The pairs of [`ties`] with what is entered in error as well, of the events
@@ -282,7 +494,7 @@ pub fn whole_ties(
     texts: &PersonText,
     events: &Value,
 ) -> Vec<(String, String)> {
-    ties(&table(p, idx, idx, texts, events, &[], &[]))
+    ties(&table(p, idx, idx, texts, events, Household::default()))
 }
 
 /// The bills of the papers in `now`, of those the person has (`all`).
@@ -292,9 +504,13 @@ fn table(
     all: &PersonIndex,
     texts: &PersonText,
     events: &Value,
-    payments: &[Payment],
-    cards: &[crate::cards::Charge],
+    household: Household,
 ) -> Value {
+    let Household {
+        payments,
+        cards,
+        plans,
+    } = household;
     let docs = &now.documents;
     let evs: Vec<&Value> = events
         .get("events")
@@ -345,36 +561,98 @@ fn table(
         .chain(now.records.iter().map(|r| r.id.as_str()))
         .collect();
 
+    // The payments the household marked on a statement.
+    let marked = |of: Option<&usize>| -> Vec<(&Payment, i128, String)> {
+        payments
+            .iter()
+            .filter(|pm| of.is_some() && statement_of.get(pm.document.as_str()) == of)
+            .filter_map(|pm| amount_units(&pm.amount).map(|(u, c)| (pm, u, c)))
+            .collect()
+    };
+    let cards: Vec<(String, &crate::cards::Charge)> =
+        cards.iter().map(|c| (c.id(&p.id), c)).collect();
+
+    // The plans, by the bill each is on, and what each payment of one paid.
+    // One on a bill that is gone is on none.
+    let mut on_plan: BTreeMap<String, crate::plans::Matched> = BTreeMap::new();
+    let mut planned: BTreeMap<String, Planned> = BTreeMap::new();
+    // The other bills a plan says it pays, by id, with the bill it is on.
+    let mut also_on: BTreeMap<String, String> = BTreeMap::new();
+    if !plans.is_empty() {
+        let standing: Vec<&Bill> = bills.iter().collect();
+        let paid_by: Vec<(&Document, (i128, String), Option<&str>)> = docs
+            .iter()
+            .filter_map(|d| {
+                let paid = receipt_paid(d)?;
+                let on = paid_on(d).as_deref().and_then(day);
+                let exact = pays(&standing, d, &paid, on).filter(|(_, exact)| *exact);
+                Some((d, paid, exact.map(|(id, _)| id)))
+            })
+            .collect();
+        for plan in plans {
+            let of = statement_of.get(plan.document.as_str());
+            let source = paper_of.get(plan.document.as_str()).copied();
+            let source = source.unwrap_or(plan.document.as_str());
+            let is_source = |r: &&Record| r.kind == "bill" && r.id == source && !record_gone(r);
+            let (key, paper) = match of.and_then(|i| bill_of.get(i)) {
+                Some(id) => (*id, docs.iter().find(|d| d.id == **id)),
+                None if now.records.iter().any(|r| is_source(&r)) => (source, None),
+                None => continue,
+            };
+            if on_plan.contains_key(key) {
+                continue;
+            }
+            let others = plan.also.iter().map(|d| statement_of.get(d.as_str()));
+            let mut paid_here = marked(of);
+            for other in others.filter(|o| o.is_some() && *o != of) {
+                paid_here.extend(marked(other));
+                if let Some(id) = other.and_then(|i| bill_of.get(i)) {
+                    also_on.insert(id.to_string(), key.to_string());
+                }
+            }
+            let mut found = evidence(plan, key, paper, &now.records, &paid_by, &cards, &paid_here);
+            // What one plan took is no other's.
+            found.retain(|e| !planned.contains_key(&e.id));
+            let m = crate::plans::matched(plan, found);
+            for (e, counted) in m.found() {
+                let of = Planned {
+                    plan: plan.id.clone(),
+                    bill: key.to_string(),
+                    counted,
+                    pending: e.pending,
+                };
+                planned.insert(e.id.clone(), of);
+            }
+            on_plan.insert(key.to_string(), m);
+        }
+    }
+
     // Receipts: to the bill they pay, else to the visit they were paid at.
     let mut receipts: Vec<Receipt> = Vec::new();
-    for d in docs
-        .iter()
-        .filter(|d| d.doc_type.as_deref() == Some("receipt"))
-    {
-        let Some(paid) = d
-            .statement
-            .as_ref()
-            .and_then(|s| s.amount_paid.as_ref())
-            .and_then(amount_units)
-        else {
+    for d in docs {
+        let Some(paid) = receipt_paid(d) else {
             continue;
         };
-        let on = d
-            .statement
-            .as_ref()
-            .and_then(|s| s.paid_on.clone())
-            .or_else(|| d.date.clone());
+        let on = paid_on(d);
         let on_day = on.as_deref().and_then(day);
         // One entered in error takes from no bill that stands what is its to
         // the cent, and what may be its pays no other.
         let standing: Vec<&Bill> = bills.iter().collect();
         let exact = pays(&standing, d, &paid, on_day).filter(|(_, exact)| *exact);
         let of = exact.or_else(|| pays(&[&standing[..], &lost[..]].concat(), d, &paid, on_day));
+        let on_a_plan = planned.get(d.id.as_str()).map(|x| x.bill.as_str());
+        let here = |b: &&Bill| Some(b.doc.id.as_str()) == on_a_plan;
+        let on_a_plan = on_a_plan.map(|key| (key, bills.iter().find(here)));
         let (bill, lost) = match of {
+            // One of a plan's payments pays the plan's bill.
+            _ if on_a_plan.is_some() => {
+                let paper = on_a_plan.and_then(|(_, b)| b);
+                (paper.map(|b| b.doc.id.as_str()), None)
+            }
             Some((id, _)) if lost.iter().any(|b| b.doc.id == id) => (None, Some(id)),
             of => (of.map(|(id, _)| id), None),
         };
-        let event = if bill.is_some() || lost.is_some() {
+        let event = if bill.is_some() || lost.is_some() || on_a_plan.is_some() {
             None
         } else {
             let org = d.organization.as_deref().unwrap_or("");
@@ -414,16 +692,11 @@ fn table(
         });
     }
 
-    // The payments the household marked on a statement.
-    let marked = |of: Option<&usize>| -> Vec<(&Payment, i128, String)> {
-        payments
-            .iter()
-            .filter(|pm| of.is_some() && statement_of.get(pm.document.as_str()) == of)
-            .filter_map(|pm| amount_units(&pm.amount).map(|(u, c)| (pm, u, c)))
-            .collect()
-    };
-
     let mut out_bills = Map::new();
+    // Each bill as it was put, and its row with its claim's share and whether
+    // no insurer is billed for it: told apart from one another once all are.
+    let mut placed: Vec<Placed> = Vec::new();
+    let mut rows: Vec<(Map<String, Value>, Option<i128>, bool)> = Vec::new();
     let mut calls = Vec::new();
     // The claims a bill or a payment has met: no longer "not billed yet".
     let mut met: BTreeSet<String> = BTreeSet::new();
@@ -439,9 +712,13 @@ fn table(
             .unwrap_or_else(|| "USD".into());
         let mut paid: Vec<Value> = Vec::new();
         let mut paid_u: i128 = 0;
-        // A payment in another currency is listed, not counted.
+        // A payment in another currency is listed, not counted, and so is one
+        // a plan has already by another that tells of it.
         let mut count = |u: i128, c: &str, mut row: Value| {
-            if c == currency {
+            let id = ["document", "id", "record", "card"];
+            let id = id.iter().find_map(|k| s(&row, k)).unwrap_or("");
+            let told = planned.get(id).is_some_and(|x| !x.counted);
+            if c == currency && !told {
                 paid_u = paid_u.saturating_add(u);
             } else {
                 row["counted"] = json!(false);
@@ -454,6 +731,14 @@ fn table(
         let of = statement_of.get(d.id.as_str());
         for (pm, u, c) in marked(of) {
             count(u, &c, of_household(pm, u, &c));
+        }
+        // A plan's card charges and source's payments, which pay a paper bill
+        // by the plan alone.
+        let plan = on_plan.get(&d.id);
+        for (e, _) in plan.into_iter().flat_map(|m| m.found()) {
+            if !e.pending && matches!(s(&e.row, "from"), Some("card" | "payment")) {
+                count(e.paid.0, &e.paid.1, e.row.clone());
+            }
         }
         in_order(&mut paid);
         let held = evs
@@ -557,11 +842,6 @@ fn table(
                 }
             }
         }
-        let superseded_by = bills
-            .iter()
-            .filter(|o| o.doc.id != d.id && o.date > b.date && same_biller(o.doc, d))
-            .map(|o| o.doc.id.clone())
-            .next();
         let mut row = Map::new();
         if !b.copies.is_empty() {
             row.insert("copies".into(), json!(b.copies));
@@ -600,14 +880,17 @@ fn table(
         }
         row.insert("paid".into(), json!(paid));
         row.insert("paid_total".into(), json!(money(paid_u)));
+        // A plan paid in full settles its bill, whatever the bill asked.
+        let done = plan.is_some_and(|m| m.completed().is_some());
         let left = b.due.as_ref().map(|(due, _)| due.saturating_sub(paid_u));
+        let left = if done { Some(0) } else { left };
         let settled = left.is_some_and(|l| l <= 0);
         if let Some(left) = left {
             row.insert("left".into(), json!(money(left.max(0))));
         }
         row.insert("settled".into(), json!(settled));
-        if let Some(o) = &superseded_by {
-            row.insert("superseded_by".into(), json!(o));
+        if let Some(m) = plan {
+            row.insert("plan".into(), m.json());
         }
         let gone: Vec<&str> = of
             .into_iter()
@@ -629,28 +912,101 @@ fn table(
         if let Some(kind) = self_pay {
             row.insert("self_pay".into(), json!(kind));
         }
-        out_bills.insert(d.id.clone(), Value::Object(row));
+        placed.push(Placed {
+            doc: d,
+            date: b.date.clone(),
+            due: b.due.clone(),
+            event,
+            by_date: date_only,
+            claim: claim.and_then(|c| s(c, "record")).map(str::to_string),
+        });
+        rows.push((row, claim.and_then(owed), self_pay.is_some()));
+    }
 
-        // Worth a call: what the bill asks against what the claim says.
-        let due = b
-            .due
-            .as_ref()
-            .filter(|(_, c)| *c == currency)
-            .map(|(u, _)| *u);
-        let ev_id = event.and_then(|i| s(evs[i], "id"));
-        let claim_owed = claim.and_then(owed);
+    for (i, (mut row, claim_owed, self_pay)) in rows.into_iter().enumerate() {
+        let b = &placed[i];
+        let id = b.doc.id.as_str();
+        // Newest first, so the first later one is the newest.
+        let later = |o: &&Placed| o.doc.id != id && o.date > b.date && replaces(o, b);
+        if let Some(o) = placed.iter().find(later) {
+            row.insert("superseded_by".into(), json!(o.doc.id));
+        }
+        // A later statement of a bill on a plan, of the same account by its
+        // number, asks for what the plan pays: no more than the plan is.
+        let account = |d: &Document| d.statement.as_ref().and_then(|s| s.account.clone());
+        let named = also_on
+            .get_key_value(id)
+            .filter(|_| !on_plan.contains_key(id))
+            .and_then(|(_, of)| Some((of, on_plan.get(of)?)));
+        let on = placed.iter().find_map(|o| {
+            let plan = on_plan
+                .get(&o.doc.id)
+                .filter(|_| !on_plan.contains_key(id))?;
+            let same = crate::bill::same_account(&account(o.doc)?, &account(b.doc)?);
+            let (due, currency) = b.due.as_ref()?;
+            let within = *due <= plan.total() && *currency == plan.plan.amount.currency;
+            (same && within && o.date < b.date).then_some((&o.doc.id, plan))
+        });
+        let on = named.or(on);
+        if let Some((of, plan)) = on {
+            row.insert("plan_on".into(), json!(of));
+            // Asked before the plan was paid in full: paid by it.
+            let asked = b.date.as_deref().and_then(day);
+            if plan
+                .completed()
+                .is_some_and(|end| named.is_some() || asked.is_some_and(|on| on <= end))
+            {
+                row.insert("left".into(), json!(money(0)));
+                row.insert("settled".into(), json!(true));
+            }
+        }
+        let settled = row.get("settled") == Some(&json!(true));
+        let currency = row.get("currency").cloned().unwrap_or(Value::Null);
+
+        // Worth a call: what the bill asks against what the claim says, or
+        // a payment its plan missed. One on a plan is agreed on, so it is
+        // not for what it asks.
+        let due = b.due.as_ref().map(|(u, _)| *u);
+        let ev_id = b.event.and_then(|i| s(evs[i], "id"));
         // A later statement from a biller repeats an earlier one's balance:
         // its claim is that bill's, not missing.
-        let follows = bills
-            .iter()
-            .any(|o| o.doc.id != d.id && o.date < b.date && same_biller(o.doc, d));
-        let reason = match (due, claim_owed, event) {
+        let earlier = |o: &Placed| o.doc.id != id && o.date < b.date && replaces(b, o);
+        let follows = placed.iter().any(earlier);
+        // What the several claims of its visit say is owed: those from its
+        // organization, else all when none of them has a share.
+        let org = b.doc.organization.as_deref().unwrap_or("");
+        let in_all = |i: usize| -> Option<i128> {
+            let claims: Vec<&Value> = claims_of(evs[i]).collect();
+            let of_org = |c: &&Value| {
+                s(c, "provider").is_some_and(|pr| !org.is_empty() && same_org(org, pr))
+            };
+            let from_org: Vec<&Value> = claims.iter().copied().filter(of_org).collect();
+            let these = if from_org.is_empty() {
+                &claims
+            } else {
+                &from_org
+            };
+            let sum = these
+                .iter()
+                .try_fold(0i128, |t, c| t.checked_add(owed(c)?))?;
+            let told = !these.is_empty() && (!from_org.is_empty() || sum == 0);
+            let same = currency == currency_of(evs[i]);
+            (told && same && !self_pay).then_some(sum)
+        };
+        let owed_in_all = match claim_owed {
+            None if b.claim.is_none() => b.event.and_then(in_all),
+            _ => None,
+        };
+        let reason = match (due, claim_owed, b.event) {
+            _ if on.is_some() || on_plan.contains_key(id) => None,
             (Some(due), Some(o), _) if due > o => Some("asks_more"),
             (Some(due), Some(o), _) if 0 < due && due < o => Some("asks_less"),
+            // Of several claims none is told as its own: above them all.
+            (Some(due), None, _) if owed_in_all.is_some_and(|o| due > o) => Some("asks_more"),
             (Some(due), None, ev)
                 if due > 0
                     && !follows
-                    && self_pay.is_none()
+                    && !self_pay
                     && ev.is_none_or(|i| claims_of(evs[i]).next().is_none()) =>
             {
                 Some("no_claim")
@@ -661,23 +1017,26 @@ fn table(
         if let Some(reason) = reason.filter(|_| !settled) {
             calls.push(json!({
                 "reason": reason,
-                "bill": d.id,
-                "claim": claim.and_then(|c| s(c, "record")),
+                "bill": id,
+                "claim": b.claim,
                 "event": ev_id,
                 "asked": due.map(money),
-                "owed": claim_owed.map(money),
+                "owed": claim_owed.or(owed_in_all).map(money),
                 "currency": currency,
             }));
         }
+        if let Some(plan) = on_plan.get(id).filter(|_| !settled) {
+            calls.extend(missed_call(plan, id, b.claim.as_deref(), ev_id));
+        }
+        out_bills.insert(id.to_string(), Value::Object(row));
     }
 
     // A source's own bills and payments (`bill` and `payment` records).
-    let cards: Vec<(String, &crate::cards::Charge)> =
-        cards.iter().map(|c| (c.id(&p.id), c)).collect();
     let from_records = from_records(
         &now.records,
         &evs,
         &cards,
+        (&on_plan, &planned),
         &mut met,
         &mut partial,
         &mut calls,
@@ -1018,6 +1377,10 @@ fn from_records(
     records: &[Record],
     evs: &[&Value],
     cards: &[(String, &crate::cards::Charge)],
+    (on_plan, planned): (
+        &BTreeMap<String, crate::plans::Matched>,
+        &BTreeMap<String, Planned>,
+    ),
     met: &mut BTreeSet<String>,
     partial: &mut Vec<Partial>,
     calls: &mut Vec<Value>,
@@ -1036,12 +1399,6 @@ fn from_records(
             of_visit.entry(v).or_default().push(r.id.as_str());
         }
     }
-    let gone = |r: &Record| {
-        matches!(
-            r.status.as_deref(),
-            Some("cancelled") | Some("entered-in-error")
-        )
-    };
     let source_bills: Vec<SourceBill> = records
         .iter()
         .filter(|r| r.kind == "bill")
@@ -1063,7 +1420,7 @@ fn from_records(
                 patient_paid: amount_field(r.fields.get("patient_paid")),
                 patient_responsibility: amount_field(r.fields.get("patient_responsibility")),
                 start,
-                cancelled: gone(r),
+                cancelled: record_gone(r),
                 settled: r.status.as_deref() == Some("balanced")
                     || owed.as_ref().is_some_and(|(u, _)| *u <= 0),
                 owed,
@@ -1071,26 +1428,7 @@ fn from_records(
         })
         .collect();
 
-    let payments: Vec<(&Record, (i128, String))> = records
-        .iter()
-        .filter(|r| r.kind == "payment" && !gone(r))
-        .filter_map(|r| Some((r, amount_field(r.fields.get("amount"))?)))
-        .collect();
-    // A refund and the charge it names (`refund_of`, the charge's
-    // `identifier`) pay nothing.
-    let mut refunded: BTreeSet<&str> = BTreeSet::new();
-    for (r, _) in &payments {
-        let Some(of) = field(r, "refund_of") else {
-            continue;
-        };
-        if let Some((q, _)) = payments
-            .iter()
-            .find(|(q, _)| field(q, "identifier").as_deref() == Some(of.as_str()))
-        {
-            refunded.insert(r.id.as_str());
-            refunded.insert(q.id.as_str());
-        }
-    }
+    let (payments, refunded) = source_payments(records);
 
     let mut on_bill: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     // Of those, what was put on a bill because it equals what the bill owes
@@ -1116,10 +1454,7 @@ fn from_records(
             "amount": money(paid.0),
             "currency": paid.1,
         });
-        let paid_row = |u: i128| {
-            json!({"from": "payment", "record": id, "on": r.date,
-                   "amount": money(u), "currency": paid.1})
-        };
+        let paid_row = |u: i128| of_payment(r, u, &paid.1);
         let from = json!({"from": "payment", "record": id});
         if refunded.contains(id) {
             row["refunded"] = json!(true);
@@ -1139,6 +1474,19 @@ fn from_records(
             .into_iter()
             .flatten()
             .collect();
+        // One of a plan's payments pays the plan's bill, and no other. One
+        // whose detail names that bill pays it by the detail, below.
+        let named = details.iter().any(|d| s(d, "bill").is_some());
+        if let Some(of) = planned.get(id).filter(|_| !named) {
+            // A source's bill: its own payments pay it here.
+            if let Some(b) = source_bills.iter().find(|b| b.rec.id == of.bill) {
+                let on = on_bill.entry(b.rec.id.as_str()).or_default();
+                on.push(paid_row(paid.0));
+            }
+            row["applied"] = json!([of_plan(of, paid.0, "plan")]);
+            out_payments.push(row);
+            continue;
+        }
         let of_detail = |d: &Value| amount_field(d.get("amount"));
         let period = r.fields.get("period");
         let mut applied: Vec<Value> = Vec::new();
@@ -1339,6 +1687,14 @@ fn from_records(
         if let Some((r, _)) = same_as {
             same_taken.insert(r.id.as_str());
             row["same_as"] = json!(r.id);
+            out_cards.push(row);
+            continue;
+        }
+        // One of a plan's charges pays the plan's bill, and no visit.
+        if let Some(of) = planned.get(cid.as_str()) {
+            let mut a = of_plan(of, paid.0, "card");
+            a["equals"] = json!("plan");
+            row["applied"] = json!([a]);
             out_cards.push(row);
             continue;
         }
@@ -1553,12 +1909,17 @@ fn from_records(
         row.insert("paid_total".into(), json!(money(paid_u)));
         // What is still owed is the source's own figure, net of the payments
         // it knows: the household marks none on it (`mark_paid`).
-        let left = if b.settled || b.cancelled {
+        let plan = on_plan.get(&r.id);
+        let done = plan.is_some_and(|m| m.completed().is_some());
+        let settled = b.settled || b.cancelled || done;
+        let left = if settled {
             0
         } else {
             b.owed.as_ref().map_or(0, |(u, _)| *u).max(0)
         };
-        let settled = b.settled || b.cancelled;
+        if let Some(m) = plan {
+            row.insert("plan".into(), m.json());
+        }
         row.insert("left".into(), json!(money(left)));
         row.insert("settled".into(), json!(settled));
         let due = b
@@ -1580,6 +1941,7 @@ fn from_records(
             due.map(|d| d.saturating_add(in_currency(&b.patient_paid).unwrap_or(named_u)))
         });
         let reason = match (asked_in_all, claim_owed) {
+            _ if plan.is_some() => None,
             (Some(d), Some(o)) if d > o => Some("asks_more"),
             (Some(d), Some(o)) if 0 < d && d < o => Some("asks_less"),
             _ => None,
@@ -1596,6 +1958,15 @@ fn from_records(
                 "currency": currency,
             }));
         }
+        if let Some(plan) = plan.filter(|_| !settled) {
+            let claim = claim.and_then(|c| s(c, "record"));
+            calls.extend(missed_call(
+                plan,
+                &r.id,
+                claim,
+                event.and_then(|i| s(evs[i], "id")),
+            ));
+        }
         out_bills.push((r.id.clone(), Value::Object(row)));
     }
     FromRecords {
@@ -1604,6 +1975,41 @@ fn from_records(
         self_paid,
         cards: out_cards,
     }
+}
+
+/// The entry of `applied` of what a plan's payment paid.
+fn of_plan(of: &Planned, u: i128, by: &str) -> Value {
+    let mut a = json!({"bill": of.bill, "plan": of.plan, "amount": money(u), "by": by});
+    if of.pending {
+        a["pending"] = json!(true);
+    } else if !of.counted {
+        // Another payment the plan has tells of the same one.
+        a["counted"] = json!(false);
+    }
+    a
+}
+
+/// The call a plan's missed payments are worth, if it missed any.
+fn missed_call(
+    plan: &crate::plans::Matched,
+    bill: &str,
+    claim: Option<&str>,
+    event: Option<&str>,
+) -> Option<Value> {
+    let missed = plan.missed();
+    let days: Vec<String> = missed.iter().map(|d| crate::events::iso(d.on)).collect();
+    (!days.is_empty()).then(|| {
+        json!({
+            "reason": "plan_missed",
+            "bill": bill,
+            "plan": plan.plan.id,
+            "claim": claim,
+            "event": event,
+            "missed": days,
+            "asked": money(missed.iter().map(|d| d.amount).sum()),
+            "currency": plan.plan.amount.currency,
+        })
+    })
 }
 
 /// The bills a `bills.json` says are entered in error, by document id, and
@@ -1658,13 +2064,19 @@ pub fn in_error_line(n: usize, paid: usize) -> String {
 }
 
 /// The pairs of documents a `bills.json` ties to one balance: a bill and its
-/// copy, a bill and the one that supersedes it, a receipt and the bill it
-/// pays.
+/// copy, a bill and the one that supersedes it, a bill and the one whose plan
+/// pays it, a bill and its plan's agreement, a receipt and the bill it pays.
 pub fn ties(bills: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut pair = |a: &str, b: Option<&str>| out.extend(b.map(|b| (a.to_string(), b.to_string())));
     for (id, b) in bills["bills"].as_object().into_iter().flatten() {
         pair(id, b["superseded_by"].as_str());
+        pair(id, b["plan_on"].as_str());
+        // Its agreement names the bill: it follows a paper bill both ways,
+        // and a source's bill by `record_ties`.
+        if b.get("record").is_none() {
+            pair(id, b["plan"]["agreement"].as_str());
+        }
         for c in b["copies"].as_array().into_iter().flatten() {
             pair(id, c.as_str());
         }
@@ -1719,6 +2131,9 @@ pub fn record_ties(bills: &Value) -> Vec<(String, String)> {
                 out.push((of.to_string(), id.clone()));
             }
         }
+        if let Some(agreement) = b["plan"]["agreement"].as_str() {
+            out.push((id.clone(), agreement.to_string()));
+        }
     }
     out
 }
@@ -1734,6 +2149,23 @@ pub fn settled(bills: &Value) -> BTreeSet<String> {
         .collect()
 }
 
+/// The bills a `bills.json` says a plan pays with no payment missed, by id:
+/// on the plan themselves, or a later statement of one that is.
+pub fn agreed(bills: &Value) -> BTreeSet<String> {
+    let of = bills["bills"].as_object();
+    let well = |b: &Value| b.get("plan").is_some_and(|p| p["missed"] == 0);
+    of.into_iter()
+        .flatten()
+        .filter(|(_, b)| {
+            well(b)
+                || b["plan_on"]
+                    .as_str()
+                    .is_some_and(|o| well(&bills["bills"][o]))
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 /// The person's `bills.json` as `medrec views write` would write it now.
 pub fn of_person(
     folder: &crate::folder::Folder,
@@ -1744,21 +2176,11 @@ pub fn of_person(
     let idx = folder.index(p)?;
     // A marks file that does not read is left out, and the bills say so.
     let marks = folder.marks_if_readable(p)?;
-    let mut v = build_with_cards(
-        p,
-        &idx,
-        &folder.text(p)?,
-        &events,
-        marks
-            .as_ref()
-            .map(|m| m.payments.as_slice())
-            .unwrap_or_default(),
-        marks
-            .as_ref()
-            .map(|m| m.cards.as_slice())
-            .unwrap_or_default(),
-    );
-    if marks.is_none() {
+    let unread = marks.is_none();
+    let m = marks.unwrap_or_else(|| crate::marks::Marks::new(&p.id));
+    let texts = folder.text(p)?;
+    let mut v = build_with(p, &idx, &texts, &events, &m.payments, &m.cards, &m.plans);
+    if unread {
         v["marks_unreadable"] = Value::Bool(true);
     }
     Ok(v)
@@ -2152,7 +2574,7 @@ pub fn into_events(
 /// [`build`] of every item the person has, entered in error too: the bills
 /// that place a source's in the events with all of them (`events::Built::whole`).
 pub fn build_whole(p: &Person, idx: &PersonIndex, texts: &PersonText, events: &Value) -> Value {
-    table(p, idx, idx, texts, events, &[], &[])
+    table(p, idx, idx, texts, events, Household::default())
 }
 
 /// An event's expected bill, confidence and status once its members
@@ -2233,13 +2655,14 @@ mod tests {
             pending: false,
             other_person: true,
         };
-        let v = build_with_cards(
+        let v = build_with(
             &person(),
             &PersonIndex::new("p_test"),
             &PersonText::new("p_test"),
             &events,
             &[],
             std::slice::from_ref(&card),
+            &[],
         );
         let row = &v["cards"][0];
         assert_eq!(
@@ -2309,13 +2732,14 @@ mod tests {
             charge("tx-none", clinic, "2024-05-26", "99.00", false),
             charge("tx-late", dental, "2024-08-01", "40.00", false),
         ];
-        let v = build_with_cards(
+        let v = build_with(
             &person(),
             &PersonIndex::new("p_test"),
             &PersonText::new("p_test"),
             &events,
             &[],
             &cards,
+            &[],
         );
         let row = |tx: &str| {
             v["cards"]
@@ -2381,6 +2805,7 @@ mod tests {
                 pending: 1,
                 conflict: 1,
                 other_person: 0,
+                plan: 0,
                 same_as_payment: 0,
                 unmatched: 3,
                 claims_met: 2,
@@ -2917,7 +3342,7 @@ mod tests {
             pending: false,
             other_person: false,
         };
-        let w = build_with_cards(
+        let w = build_with(
             &person(),
             &idx,
             &PersonText::new("p_test"),
@@ -2931,6 +3356,7 @@ mod tests {
                 // The amount of a payment the source refunded: not it.
                 card("tx-after-refund", "2024-07-02", "15.00"),
             ],
+            &[],
         );
         let row = |tx: &str| {
             w["cards"]
@@ -3768,5 +4194,289 @@ mod tests {
         assert!(nb.iter().all(|n| n["you_owe"] != "31.00"), "{nb:?}");
         assert_eq!(v["in_error"], json!({claim: {"as": "claim"}}));
         assert_eq!(in_error(&v, &all), None);
+    }
+
+    const PLANS: &str = include_str!("../tests/fixtures/bills/plans.json");
+
+    /// The bills of the plan scenario, with the plan and charges `change`
+    /// makes of it.
+    fn on_plan(change: impl FnOnce(&mut Vec<Plan>, &mut Vec<crate::cards::Charge>)) -> Value {
+        let f: Value = serde_json::from_str(PLANS).unwrap();
+        let idx = index_of(serde_json::from_value(f["papers"].clone()).unwrap());
+        let mut plans: Vec<Plan> = vec![serde_json::from_value(f["plan"].clone()).unwrap()];
+        let mut cards = serde_json::from_value(f["charges"].clone()).unwrap();
+        change(&mut plans, &mut cards);
+        let texts = PersonText::new("p_test");
+        build_with(&person(), &idx, &texts, &f["events"], &[], &cards, &plans)
+    }
+
+    const PLANNED: &str = "d_planbillaaaaaaaaaaaa";
+
+    /// A bill on a plan has each month's charge on its day, a receipt and the
+    /// card's charge of one month counted once, and is worth no call.
+    #[test]
+    fn a_plan_is_paid_by_its_months_charges_and_is_no_call() {
+        let v = on_plan(|_, _| {});
+        let b = bill(&v, PLANNED);
+        let plan = &b["plan"];
+        assert_eq!(
+            (
+                &plan["total"],
+                &plan["paid_count"],
+                &plan["left"],
+                &plan["missed"]
+            ),
+            (&json!("100.00"), &json!(2), &json!("40.00"), &json!(0)),
+            "{plan}"
+        );
+        let days: Vec<&str> = plan["schedule"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["due"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            days,
+            ["2024-02-15", "2024-03-15", "2024-04-15", "2024-05-15"]
+        );
+        assert_eq!(plan["schedule"][3]["amount"], "10.00");
+        assert_eq!(
+            (&b["paid_total"], &b["left"], &b["settled"]),
+            (&json!("60.00"), &json!("40.00"), &json!(false)),
+            "{b}"
+        );
+        let uncounted = |p: &&Value| p["counted"] == false;
+        assert_eq!(
+            b["paid"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(uncounted)
+                .count(),
+            1
+        );
+        // What another card or another shop charged is none of it.
+        let card = |tx: &str| {
+            let of = |r: &&Value| r["evidence"]["transaction"] == tx;
+            v["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(of)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(card("tx-mar")["applied"][0]["bill"], PLANNED);
+        for tx in ["tx-other-card", "tx-other-shop"] {
+            assert!(card(tx).get("applied").is_none(), "{tx}");
+        }
+        assert!(!reasons(&v).iter().any(|(b, _)| *b == PLANNED), "{v}");
+        assert!(agreed(&v).contains(PLANNED));
+        // Its agreement and its charges are as private as it is.
+        let agreement = (PLANNED.to_string(), "d_agreementaaaaaaaaaaa".to_string());
+        assert!(ties(&v).contains(&agreement));
+        assert!(record_ties(&v)
+            .iter()
+            .any(|(of, id)| of == PLANNED && card("tx-mar")["card"] == id.as_str()));
+        // In words, on a day: what is due before it and not seen is said.
+        assert_eq!(
+            crate::plans::said(plan, "2024-03-20"),
+            "on a payment plan: 2 of 4 paid, 40.00 USD left, next 30.00 about 2024-04-15"
+        );
+        assert_eq!(
+            crate::plans::said(plan, "2024-04-20"),
+            "on a payment plan: 2 of 4 paid, 40.00 USD left, next 10.00 on 2024-05-15, no payment seen yet for about 2024-04-15"
+        );
+    }
+
+    /// A due day the cards were read past with no charge is missed, and worth
+    /// a call; a charge that comes late pays it.
+    #[test]
+    fn a_missed_payment_is_a_call_until_a_late_charge_pays_it() {
+        let checked = |plans: &mut Vec<Plan>| plans[0].checked = vec!["2024-04-15".into()];
+        let v = on_plan(|plans, _| checked(plans));
+        let call = row(&v, "worth_a_call", "reason", "plan_missed");
+        assert_eq!(
+            (&call["bill"], &call["missed"], &call["asked"]),
+            (&json!(PLANNED), &json!(["2024-04-15"]), &json!("30.00"))
+        );
+        assert!(!agreed(&v).contains(PLANNED));
+        let v = on_plan(|plans, cards| {
+            checked(plans);
+            cards[2].card_last4 = Some("0000".into());
+            cards[2].date = "2024-05-02".into();
+        });
+        assert_eq!(bill(&v, PLANNED)["plan"]["paid_count"], 3);
+        assert!(reasons(&v).iter().all(|(_, r)| *r != "plan_missed"), "{v}");
+        // One known only from the card's alert is neither paid nor missed.
+        let v = on_plan(|plans, cards| {
+            checked(plans);
+            cards[2].card_last4 = None;
+            cards[2].pending = true;
+        });
+        let plan = &bill(&v, PLANNED)["plan"];
+        assert_eq!(
+            (&plan["paid_count"], &plan["missed"]),
+            (&json!(2), &json!(0))
+        );
+        assert!(plan["schedule"][2].get("pending").is_some());
+    }
+
+    /// A plan paid in full settles its bill and the statement sent meanwhile,
+    /// though the bill asked for more than the plan came to.
+    #[test]
+    fn a_plan_paid_in_full_settles_its_bill() {
+        let v = on_plan(|plans, _| {
+            plans[0].payments = 2;
+            plans[0].last = "2024-03-15".into();
+            plans[0].last_amount = None;
+        });
+        let b = bill(&v, PLANNED);
+        assert_eq!(
+            (&b["plan"]["complete"], &b["left"], &b["settled"]),
+            (&json!(true), &json!("0.00"), &json!(true))
+        );
+    }
+
+    /// A plan says which other bill it pays: that one is on it whatever it
+    /// asks and whatever account it prints, once, and is settled with it.
+    #[test]
+    fn a_plan_pays_every_bill_it_names() {
+        let er = "d_erbillaaaaaaaaaaaaaa";
+        let v = on_plan(|plans, _| plans[0].also = vec![er.into()]);
+        assert_eq!(bill(&v, er)["plan_on"], PLANNED);
+        assert_eq!(bill(&v, er)["settled"], false);
+        assert_eq!(bill(&v, PLANNED)["plan"]["total"], "100.00", "counted once");
+        assert_eq!(bill(&v, PLANNED)["plan"]["also"], json!([er]));
+        assert!(agreed(&v).contains(er));
+        assert!(reasons(&v).iter().all(|(b, _)| *b != er), "{v}");
+        assert!(ties(&v).contains(&(er.to_string(), PLANNED.to_string())));
+        let v = on_plan(|plans, _| {
+            plans[0].also = vec![er.into()];
+            plans[0].payments = 2;
+            plans[0].last = "2024-03-15".into();
+            plans[0].last_amount = None;
+        });
+        assert_eq!(
+            (&bill(&v, er)["left"], &bill(&v, er)["settled"]),
+            (&json!("0.00"), &json!(true))
+        );
+    }
+
+    /// A source's bill on a plan: its payments and the card's pay the months,
+    /// a month read past with none is missed, and the last one settles it
+    /// whatever the source still says is owed.
+    #[test]
+    fn a_plan_on_a_sources_bill_is_paid_by_its_payments() {
+        let f: Value = serde_json::from_str(FROM_SOURCES).unwrap();
+        let mut idx = index_of(Vec::new());
+        let records: Vec<crate::model::Record> =
+            serde_json::from_value(f["records"].clone()).unwrap();
+        let id = "r_eyebillaaaaaaaaaaaaa";
+        let bill = records.iter().find(|r| r.id == id).unwrap();
+        let mut pay = records
+            .iter()
+            .find(|r| r.id == "r_deskpayaaaaaaaaaaaaa")
+            .unwrap()
+            .clone();
+        pay.date = Some("2024-07-20".into());
+        pay.fields
+            .insert("provider".into(), json!("Example Eye Office"));
+        pay.fields.insert(
+            "amount".into(),
+            json!({"amount": "5.00", "currency": "USD"}),
+        );
+        idx.records = vec![bill.clone(), pay.clone()];
+        let p: Value = serde_json::from_str(PLANS).unwrap();
+        let mut plan: Plan = serde_json::from_value(p["plan"].clone()).unwrap();
+        plan.document = id.into();
+        plan.amount.amount = "5.00".into();
+        plan.last_amount = None;
+        plan.payments = 2;
+        plan.first = "2024-07-20".into();
+        plan.last = "2024-08-20".into();
+        plan.checked = vec!["2024-08-20".into()];
+        let build = |cards: &[crate::cards::Charge]| {
+            let texts = PersonText::new("p_test");
+            let events = json!({"events": []});
+            build_with(
+                &person(),
+                &idx,
+                &texts,
+                &events,
+                &[],
+                cards,
+                &[plan.clone()],
+            )
+        };
+        let v = build(&[]);
+        let applied = &row(&v, "payments", "record", &pay.id)["applied"][0];
+        assert_eq!(
+            (&applied["bill"], &applied["plan"]),
+            (&json!(id), &json!(plan.id)),
+            "{v}"
+        );
+        let b = &v["bills"][id];
+        assert_eq!(
+            (&b["plan"]["paid_count"], &b["settled"]),
+            (&json!(1), &json!(false)),
+            "{b}"
+        );
+        let call = row(&v, "worth_a_call", "reason", "plan_missed");
+        assert_eq!(
+            (&call["bill"], &call["missed"]),
+            (&json!(id), &json!(["2024-08-20"]))
+        );
+        let charge = json!({"transaction": "tx-eye", "merchant": "Example Eye Office",
+            "date": "2024-08-21", "amount": {"amount": "5.00", "currency": "USD"}, "card_last4": "0000"});
+        let v = build(&[serde_json::from_value(charge).unwrap()]);
+        let b = &v["bills"][id];
+        assert_eq!(
+            (&b["plan"]["complete"], &b["left"], &b["settled"]),
+            (&json!(true), &json!("0.00"), &json!(true)),
+            "{b}"
+        );
+        assert_eq!(v["cards"][0]["applied"][0]["equals"], "plan");
+        assert!(reasons(&v).iter().all(|(_, r)| *r != "plan_missed"), "{v}");
+    }
+
+    /// A later statement of the same account is the plan's; another visit's
+    /// bill from the same hospital is neither the plan's nor a replacement.
+    #[test]
+    fn only_the_same_account_or_visit_replaces_a_bill() {
+        let v = on_plan(|_, _| {});
+        let next = bill(&v, "d_nextstatementaaaaaaa");
+        assert_eq!(next["plan_on"], PLANNED);
+        assert!(agreed(&v).contains("d_nextstatementaaaaaaa"));
+        assert_eq!(bill(&v, PLANNED)["superseded_by"], "d_nextstatementaaaaaaa");
+        let er = bill(&v, "d_erbillaaaaaaaaaaaaaa");
+        assert!(
+            er.get("superseded_by").is_none() && er.get("plan_on").is_none(),
+            "{er}"
+        );
+        // Privacy still follows every bill of one biller.
+        let f: Value = serde_json::from_str(PLANS).unwrap();
+        let idx = index_of(serde_json::from_value(f["papers"].clone()).unwrap());
+        let er = |(a, _): &(String, String)| a == "d_erbillaaaaaaaaaaaaaa";
+        assert!(may_repeat(&idx).iter().any(er));
+    }
+
+    /// A bill of a visit with several claims, all owed nothing, asks for more.
+    #[test]
+    fn a_bill_of_claims_owed_nothing_is_worth_a_call() {
+        let v = paid_share_with(&[], |v| {
+            for c in v["events"]["events"][0]["members"].as_array_mut().unwrap() {
+                if c["kind"] == "claim" {
+                    c["you_owe"] = json!("0.00");
+                }
+            }
+        });
+        let id = "d_twoclaimbillaaaaaaaa";
+        let call = row(&v, "worth_a_call", "bill", id);
+        assert_eq!(
+            (&call["reason"], &call["owed"]),
+            (&json!("asks_more"), &json!("0.00")),
+            "{v}"
+        );
     }
 }

@@ -2599,6 +2599,66 @@ fn a_text_or_json_binary_is_kept_as_itself_and_json_gives_only_words() {
     let _ = std::fs::remove_dir_all(&e.root);
 }
 
+/// A source's payment plan (an R4 Contract) imports without a fault and, until
+/// medrec reads it, is no record: no bill, payment or balance.
+#[test]
+fn a_sources_payment_plan_is_kept_raw_and_is_no_record() {
+    let base = Env::new("contract");
+    setup(&base);
+    let contract = serde_json::json!({
+        "resourceType": "Contract", "id": "plan-0001", "status": "executed",
+        "subject": [{"reference": "Patient/pat-0001"}],
+        "term": [{"offer": {"text": "payment plan"}, "asset": [{"valuedItem": [
+            {"net": {"value": 10.00, "currency": "USD"}, "paymentDate": "2024-02-15"}]}]}],
+    });
+    let args = [
+        "import",
+        "--from",
+        "fakeprov",
+        "--from-profile",
+        "adult1",
+        "--patient",
+        "pat-0001",
+        "--person",
+        "Robin",
+    ];
+    let stream = medrec::testdata::stream_with_payments();
+    let e = provider_env(&base, &stream);
+    e.ok(&args);
+    let kinds = |e: &Env| {
+        let people = std::fs::read_dir(e.records()).unwrap();
+        let read = |p: std::path::PathBuf| std::fs::read_to_string(p.join("index.json")).ok();
+        let all: Vec<Value> = people
+            .filter_map(|p| read(p.unwrap().path()))
+            .flat_map(|t| {
+                serde_json::from_str::<Value>(&t).unwrap()["records"]
+                    .as_array()
+                    .unwrap()
+                    .clone()
+            })
+            .map(|r| r["kind"].clone())
+            .collect();
+        all
+    };
+    let before = kinds(&e);
+    let mut lines: Vec<String> = stream.lines().map(str::to_string).collect();
+    lines.insert(1, contract.to_string());
+    let mut end: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+    end["counts"]["Contract"] = serde_json::json!(1);
+    // Another account's plan the source did not show.
+    let skip = serde_json::json!({"resource_type": "Contract", "search": "Contract",
+        "reason": "the page shows no plan", "code": "not_shown"});
+    match end["skipped"].as_array_mut() {
+        Some(skipped) => skipped.push(skip),
+        None => end["skipped"] = serde_json::json!([skip]),
+    }
+    *lines.last_mut().unwrap() = end.to_string();
+    let e = provider_env(&base, &(lines.join("\n") + "\n"));
+    e.ok(&args);
+    assert!(!before.is_empty());
+    assert_eq!(kinds(&e), before);
+}
+
 #[test]
 fn a_sources_bill_and_payments_are_records_its_statement_is_the_bills_paper() {
     let base = Env::new("payments");
