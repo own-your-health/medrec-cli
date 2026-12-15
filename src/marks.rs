@@ -1,6 +1,6 @@
 //! A person's `marks.json` (`medrec-marks/v1`): what the household marked on
 //! their papers and records that no rule decides. Bills marked paid
-//! (`crate::bills`), items marked private or not (`crate::private`), what
+//! (`crate::bills`), their payment plans (`crate::plans`), items marked private or not (`crate::private`), what
 //! they say of a provider (`crate::corrections`) and the clinicians they say
 //! are of no private area (`crate::clinicians`). It is a file of its own so
 //! that a medrec before 0.9.1, which rewrites `overrides.json` with only the
@@ -28,6 +28,9 @@ pub struct Marks {
     /// The requests whose payments they took back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub payments_undone: Vec<crate::bills::Undone>,
+    /// The payment plans they recorded on bills (0.12.0 and later).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<crate::plans::Plan>,
     /// Items the household marked private, or not, over the rules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private: Vec<crate::private::Mark>,
@@ -68,6 +71,7 @@ impl Marks {
             person: person.into(),
             payments: Vec::new(),
             payments_undone: Vec::new(),
+            plans: Vec::new(),
             private: Vec::new(),
             providers: Vec::new(),
             providers_undone: Vec::new(),

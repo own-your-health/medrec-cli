@@ -6134,7 +6134,7 @@ fn where_everyone_sees_everything_the_household_answer_holds_nothing_back() {
         serde_json::from_slice(&std::fs::read(e.records().join("views/views.json")).unwrap())
             .unwrap();
     let alex = h_id(&e, "Alex Testperson");
-    assert_eq!(index["reader"], "0.9.23");
+    assert_eq!(index["reader"], "0.12.0");
     assert_eq!(
         index["viewers"][&alex],
         json!({"sees": "everything", "accounts": [{"provider": "google", "email": "alex@example.com"}]})
@@ -6415,4 +6415,119 @@ fn with_profile<'a>(args: &[&'a str]) -> Vec<&'a str> {
     };
     all.extend_from_slice(args);
     all
+}
+
+/// A payment plan is a dry run until `--write`, is paid by the card charges
+/// `bills cards` keeps long after the visit, is said to be a plan and not
+/// past due, has its missed month called once the cards were read past it,
+/// and is dropped by `bills undo`.
+#[test]
+fn a_payment_plan_is_recorded_paid_by_its_charges_missed_and_undone() {
+    let e = Env::new("payment-plan");
+    let dir = fixture_household(&e, "errors", ERRORS);
+    let marks = || {
+        let text = std::fs::read_to_string(dir.join("marks.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let row = |v: &Value| {
+        let mut items = v["items"].as_array().unwrap().iter();
+        items.find(|i| i["id"] == EYE_BILL).unwrap().clone()
+    };
+    let mut plan = vec![
+        "bills",
+        "plan",
+        EYE_BILL,
+        "--amount",
+        "10.00",
+        "--payments",
+        "3",
+        "--first",
+        "2024-08-15",
+        "--card-last4",
+        "0000",
+    ];
+    let dry = e.ok(&plan);
+    assert_eq!(
+        (&dry["status"], &dry["written"]),
+        (&json!("would record"), &json!(false))
+    );
+    assert_eq!(dry["plan"]["total"], "30.00", "{dry}");
+    assert!(marks().get("plans").is_none());
+    plan.push("--write");
+    let id = e.ok(&plan)["id"].as_str().unwrap().to_string();
+    assert_eq!(e.ok(&plan)["status"], "unchanged");
+    let other = plan.iter().map(|a| if *a == "10.00" { "11.00" } else { a });
+    let out = e.run(&other.collect::<Vec<_>>());
+    assert_eq!(out.status.code(), Some(2), "another plan on the bill");
+    assert_eq!(marks()["plans"].as_array().unwrap().len(), 1);
+
+    // August's and October's charges, of a shop no visit is near by then.
+    let tx = |id: &str, day: &str| {
+        json!({"id": id, "date": day, "description": "SAMPLE EYE ROOM", "merchant": "Sample Eye Room",
+               "amount": 10.0, "currency": "USD", "kind": "charge", "card": "Example card",
+               "last4": "0000", "source": "statement", "pending": false})
+    };
+    let page = json!({"ok": true, "data": {
+        "schema": "huishouden.spending_transactions/1", "from": "2024-08-01", "to": "2024-09-30",
+        "complete": true, "next": null,
+        "transactions": [tx("tx-one", "2024-08-16"), tx("tx-three", "2024-10-14")]}});
+    let mut whole = page.clone();
+    whole["data"]["to"] = json!("2024-10-31");
+    let file = e.records().parent().unwrap().join("plan-cards.json");
+    std::fs::write(&file, whole.to_string()).unwrap();
+    let cards = [
+        "bills",
+        "cards",
+        "--person",
+        "Alex",
+        "--since",
+        "2024-08-01",
+        "--transactions",
+        file.to_str().unwrap(),
+        "--write",
+    ];
+    let v = e.ok(&cards);
+    assert_eq!(v["people"][0]["plan"], 2, "{v}");
+    assert_eq!(
+        marks()["plans"][0]["checked"],
+        json!(["2024-08-15", "2024-09-15", "2024-10-15"])
+    );
+    assert_eq!(e.ok(&cards)["people"][0]["written"], false);
+
+    let v = e.ok(&["bills", "list", "--person", "Alex"]);
+    let says = "on a payment plan: 2 of 3 paid, 10.00 USD left, missed: 2024-09-15";
+    assert_eq!(row(&v)["plan"]["says"], says);
+    let calls = v["worth_a_call"].as_array().unwrap();
+    let of_bill: Vec<&Value> = calls.iter().filter(|c| c["bill"] == EYE_BILL).collect();
+    assert_eq!(of_bill.len(), 1, "{v}");
+    assert_eq!(of_bill[0]["reason"], "plan_missed");
+
+    let t = e.tools();
+    let r = call(&t, RECORDS, json!({"kind": "bills", "person": "Alex"}));
+    let v = assert_fits(&t, RECORDS, &r);
+    let said = row(v)["detail"].as_str().unwrap().to_string();
+    assert!(said.contains(says), "{said}");
+    assert!(!v.to_string().contains("0000"), "{v}");
+
+    // The household's word pays the month; every one paid settles the bill.
+    e.ok(&[
+        "bills",
+        "paid",
+        EYE_BILL,
+        "--on",
+        "2024-09-15",
+        "--amount",
+        "10.00",
+    ]);
+    let v = e.ok(&["bills", "plans", "--person", "Alex"]);
+    assert_eq!(v["items"][0]["says"], "payment plan paid in full", "{v}");
+    assert_eq!(
+        row(&e.ok(&["bills", "list", "--person", "Alex"]))["settled"],
+        true
+    );
+
+    e.ok(&["bills", "undo", &id]);
+    assert!(marks().get("plans").is_none());
+    let v = e.ok(&["bills", "list", "--person", "Alex"]);
+    assert!(row(&v).get("plan").is_none());
 }

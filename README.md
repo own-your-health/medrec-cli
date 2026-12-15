@@ -672,7 +672,9 @@ source").
 medrec bills list --person Robin                              # newest first: asked, paid, left
 medrec bills paid <bill document id> --on 2026-11-20 --amount 120.00
 medrec bills payments --person Robin                          # the payments marked
-medrec bills undo <payment id>
+medrec bills undo <payment or plan id>
+medrec bills plan <bill id> --payments 4 --amount 30.00 --first 2024-02-15     # a dry run
+medrec bills plans --person Robin                             # each plan: paid, left, next
 medrec bills cards --person Robin --since 2026-01-01             # a dry run: counts only
 medrec bills cards --person Robin --since 2026-01-01 --write     # keep the charges
 ```
@@ -705,6 +707,19 @@ import timeout (`import_timeout_secs`), or an answer that does not read, and
 answer of Spending's in place of `hh`. `bills list` shows each charge and
 what it paid.
 
+`bills plan` (0.12.0 and later) records a payment plan agreed with the
+biller: the same amount each month from `--first`, `--payments` times, the
+last one `--last-amount` when it is smaller. `--agreement` names the filed
+agreement, and `--merchant` the name the card shows when it is not the
+bill's organization. It is a dry run that shows the dates and what the plan
+comes to beside what the bill asks, unless `--write`. The bill is then on a
+payment plan and not unpaid: `bills list` says what is paid, what is left and
+the next payment. `bills cards --write` finds each month's card charge, and a
+filed receipt, a source's payment or `bills paid` pays a month too. A month
+is called missed, and worth a call, only once the card named by
+`--card-last4` was read to 10 days past it and shows no charge. Until then it
+is a payment not seen yet. A plan paid in full settles its bill.
+
 `bills list` notes a bill joined to a visit by its date alone whose
 payment equals the share of a claim of another visit and not what its own
 visit says is owed, with the `medrec
@@ -717,7 +732,8 @@ behind it, a copay paid at the desk that the claims say was not owed, and
 (0.9.15 and later) a source's payment of more than its visit's share, or a
 share a claim shows in a period a subscription already paid for, and
 (0.9.20 and later) a card charge that fits more than one visit or claim, so
-it pays none of them. A
+it pays none of them, and (0.12.0 and later) a payment plan's missed payment,
+the only reason a bill on a plan is among them. A
 settled bill is not among them, nor one that says it charges for storage or
 is self-pay for want of a claim, since no insurer is billed for those. It
 then lists the shares the claims say are owed that no bill has asked for
@@ -727,7 +743,7 @@ its `payments` and (0.9.20 and later) the card charges, `cards`. `--limit` bound
 `paid` takes a `bill` document's id (`d_…`): a source's bill, and a
 statement it lists, give their payments from the source, so neither takes
 one. `undo` takes a payment id
-(`o_…`) that `bills payments` lists. Payments are kept in the person's
+(`o_…`) that `bills payments` lists, or a plan's that `bills plans` does. Payments are kept in the person's
 `marks.json`, apart from the event decisions in `overrides.json`.
 Receipts give what was paid and
 when from their text, and statements the number to call; after upgrading

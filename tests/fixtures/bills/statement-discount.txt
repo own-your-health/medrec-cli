@@ -1,0 +1,6 @@
+SAMPLE RIDGE MEDICAL GROUP
+Statement date: 03/04/2024
+
+Charges                          $60.00
+Prompt-pay discount              -$6.00
+Total Due if paid in 30 days     $54.00

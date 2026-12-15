@@ -170,6 +170,12 @@ real record, document, study or provider response.
   and papers for the bill rules: a statement with copies and receipts, a bill
   and a later one from its biller, one no claim covers, a desk payment, and
   claims nothing has billed.
+- `bills/statement-pay-this.txt`, `statement-discount.txt` and
+  `statement-boxed.txt` are invented statements whose amount due stands apart
+  from its label.
+- `bills/plans.json` is an invented payment plan: its bill and a later
+  statement of the same account, another visit's bill from the same hospital,
+  a receipt, and card charges, two of them of another card or shop.
 - `bills/from_sources.json` is an invented person's `bill` and `payment`
   records, claims, events and one paper, for the rules of a source's own
   bills: a bill whose statement is its paper, paid by the one payment it

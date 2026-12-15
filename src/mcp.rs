@@ -1838,6 +1838,17 @@ impl MedrecTools {
                             Some((id.clone(), event.to_string()))
                         })
                         .collect();
+                    // One on a payment plan, or a later statement of one.
+                    let plan_of = |id: &str| -> Option<String> {
+                        let b = &of_bills["bills"][id];
+                        let plan = match b["plan_on"].as_str() {
+                            Some(of) => &of_bills["bills"][of]["plan"],
+                            None => &b["plan"],
+                        };
+                        let there = plan.is_object() && b["settled"] != true;
+                        there.then(|| crate::plans::said(plan, &today))
+                    };
+                    let agreed = crate::bills::agreed(&of_bills);
                     let lost = crate::bills::lost(&of_bills);
                     private.paid_errors.extend(
                         lost.iter()
@@ -1876,6 +1887,7 @@ impl MedrecTools {
                         let (settled, left) = standing.get(&d.id).cloned().unwrap_or((false, None));
                         let past_due =
                             !settled && due.as_deref().is_some_and(|d| d < today.as_str());
+                        let past_due = past_due && !agreed.contains(&d.id);
                         let mut detail = label(d.doc_type.as_deref()).to_string();
                         if let Some(how) = s.and_then(crate::bill::inferred) {
                             detail.push_str(&format!(", amount due {how}"));
@@ -1889,6 +1901,8 @@ impl MedrecTools {
                         }
                         if settled {
                             detail.push_str(", paid");
+                        } else if let Some(plan) = plan_of(&d.id) {
+                            detail.push_str(&format!(", {plan}"));
                         } else if let Some(left) = left {
                             let paid_some = s
                                 .and_then(|s| s.amount_due.as_ref())
@@ -1934,6 +1948,8 @@ impl MedrecTools {
                             detail.push_str(", cancelled");
                         } else if b["settled"] == true {
                             detail.push_str(", paid");
+                        } else if let Some(plan) = plan_of(id) {
+                            detail.push_str(&format!(", {plan}"));
                         } else if let Some(left) = b["left"].as_str() {
                             detail.push_str(&format!(", {left} {currency} left"));
                         }
@@ -1980,6 +1996,16 @@ impl MedrecTools {
                             "also fits another person's visits, so it pays none".to_string()
                         } else if c["conflict"] == true {
                             "fits more than one visit or claim, so it pays none".to_string()
+                        } else if let Some(a) = applied.filter(|a| a.get("plan").is_some()) {
+                            let bill = a["bill"].as_str().unwrap_or("");
+                            let at = match shared && private.held_back(bill) {
+                                true => String::new(),
+                                false => format!(" ({bill})"),
+                            };
+                            match a["pending"] == true {
+                                true => format!("payment pending on a bill's payment plan{at}"),
+                                false => format!("paid a bill's payment plan{at}"),
+                            }
                         } else if let Some(a) = applied {
                             let event = a["event"].as_str().unwrap_or("");
                             let shown = !shared || !private.held_back(event);
@@ -2474,6 +2500,9 @@ fn sections(s: summary::Summary) -> PersonSummary {
             })
             .collect(),
     );
+    if !s.plans.is_empty() {
+        section("payment_plans", 0, s.plans.into_iter().map(line).collect());
+    }
     // A history that does not read has its section, of no line, to say so.
     if s.notes.iter().any(|(n, _)| *n == "changes") && !out.iter().any(|x| x.section == "changes") {
         out.push(Section {

@@ -690,7 +690,12 @@ pub fn build(
     }
     // A document tied to a private one is private.
     let mut ties = papers_tied(idx);
-    let bills = crate::bills::build_with_cards(p, idx, texts, &built.events, &[], &all_marks.cards);
+    let (cards, plans) = (&all_marks.cards, &all_marks.plans);
+    let bills = crate::bills::build_with(p, idx, texts, &built.events, &[], cards, plans);
+    // Two bills of one biller may ask for one balance, though neither is
+    // known to replace the other.
+    ties.extend(crate::bills::may_repeat(&now_index));
+    ties.extend(crate::bills::may_repeat(idx));
     ties.extend(crate::bills::ties(&bills));
     // A charge near no event and the same as no source's payment: nothing
     // judges it, so the household's answers hold it back.
@@ -703,6 +708,8 @@ pub fn build(
             // is not judged here.
             let alone =
                 c["events"].as_array().is_none_or(Vec::is_empty) && c.get("same_as").is_none();
+            // A plan's charge is judged by the plan's bill.
+            let alone = alone && c.get("applied").is_none();
             alone || c["other_person"] == true
         })
         .filter_map(|c| c["card"].as_str().map(str::to_string))

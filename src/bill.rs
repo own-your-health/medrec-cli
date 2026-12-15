@@ -75,6 +75,7 @@ const LABELS: &[(&str, Field)] = &[
     ("pay this amount", Field::AmountDue),
     ("amount you owe", Field::AmountDue),
     ("please pay", Field::AmountDue),
+    ("please pay this amount", Field::AmountDue),
     ("payment due date", Field::DueDate),
     ("due date", Field::DueDate),
     ("please pay by", Field::DueDate),
@@ -174,6 +175,17 @@ pub fn read(text: &str) -> Option<Statement> {
             } else {
                 parse(label.field, &inline)
             };
+            // What is owed, printed apart from its label: the one dollar
+            // amount further along its line, or under it past a line of words.
+            let value = value.or_else(|| match label.field {
+                Field::AmountDue if inline.is_empty() => lines[i + 1..]
+                    .iter()
+                    .filter(|l| l.iter().any(|c| !c.is_whitespace()))
+                    .take(2)
+                    .find_map(|l| parse(label.field, &under(l, label)?)),
+                Field::AmountDue => only_dollars(&line[label.end..until]),
+                _ => None,
+            });
             match (label.field, value) {
                 (Field::StatementDate, Some(Value::Date(d))) => st.statement_date = Some(d),
                 (Field::DueDate, Some(Value::Date(d))) => st.due_date = Some(d),
@@ -187,6 +199,17 @@ pub fn read(text: &str) -> Option<Statement> {
         }
     }
     (st != Statement::default()).then_some(st)
+}
+
+/// The one amount with a dollar sign in what follows a label, when there is
+/// one and it is no credit.
+fn only_dollars(rest: &[char]) -> Option<Value> {
+    let rest: String = rest.iter().collect();
+    let (before, after) = rest.split_once('$')?;
+    let credit = before.trim_end().ends_with(['-', '(']);
+    (!credit && !after.contains('$'))
+        .then(|| amount(after).map(Value::Amount))
+        .flatten()
 }
 
 /// The labels on a line, left to right, the longest at each place.
@@ -615,6 +638,31 @@ mod tests {
     const RECEIPT: &str = include_str!("../tests/fixtures/bills/receipt.txt");
     const INVOICE: &str = include_str!("../tests/fixtures/bills/invoice-instructions.txt");
     const INVOICE_APPLIED: &str = include_str!("../tests/fixtures/bills/invoice-applied.txt");
+
+    /// What is owed is read where its label and its amount stand apart.
+    #[test]
+    fn an_amount_owed_is_read_apart_from_its_label() {
+        let due = |text: &str| read(text).and_then(|s| s.amount_due).map(|a| a.amount);
+        for (text, owed) in [
+            (
+                include_str!("../tests/fixtures/bills/statement-pay-this.txt"),
+                "35.00",
+            ),
+            (
+                include_str!("../tests/fixtures/bills/statement-discount.txt"),
+                "54.00",
+            ),
+            (
+                include_str!("../tests/fixtures/bills/statement-boxed.txt"),
+                "28.00",
+            ),
+        ] {
+            assert_eq!(due(text).as_deref(), Some(owed), "{text}");
+        }
+        // Two amounts, or a credit, are not told which is owed.
+        assert_eq!(due("Total due of $60.00 less $6.00\n"), None);
+        assert_eq!(due("Total due is a credit of -$6.00\n"), None);
+    }
 
     fn titled(title: Option<&str>) -> Document {
         let mut d = bill("d_invoice");
