@@ -2689,11 +2689,11 @@ pub struct SignedIn {
     pub logged_in: bool,
 }
 
-/// `refresh sign-in`: read the provider's sign-in with a person at the
-/// terminal; run the provider's own sign-in command (its `login_hint`, for
-/// this login) when it is not usable or the provider refused the last
-/// export; clear `needs_person` once it is usable and, after a refusal,
-/// the sign-in succeeded.
+/// `refresh sign-in`: read the provider's sign-in interactively; run the
+/// provider's own sign-in command (its `login_hint`, for this login) when
+/// it is not usable or the provider refused the last export; clear
+/// `needs_person` once it is usable and, after a refusal, the sign-in
+/// succeeded.
 pub fn sign_in(cfg: &Config, source: &str) -> Result<SignedIn, CliError> {
     let profile = cfg
         .profile
