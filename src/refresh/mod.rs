@@ -43,7 +43,7 @@ pub const DEFAULT_PASS_SECS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// The LaunchAgent: nobody is at the terminal.
+    /// The LaunchAgent: a non-interactive run.
     Scheduled,
     /// A person ran `medrec refresh`.
     Manual,
@@ -1093,9 +1093,9 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
         if let Some(failure) = key.failure() {
             return Err(match key {
                 QuietLoad::NeedsPerson => failure
-                    .with_remedy("run `medrec auth key` at the screen and choose Always Allow"),
+                    .with_remedy("run `medrec auth key` and answer its Keychain dialog with Always Allow"),
                 QuietLoad::Unsupported => failure.with_remedy(
-                    "run `medrec refresh` at a terminal, where someone can answer the keychain",
+                    "run `medrec refresh` interactively, so its Keychain dialog can be shown and answered",
                 ),
                 _ => failure,
             });
@@ -1425,7 +1425,7 @@ pub fn pass(cfg: &Config, mode: Mode, pick: Option<&Pick>) -> Result<PassReport,
                 entries.insert(id.clone(), e);
                 continue;
             }
-            // Only a person at the terminal, naming the source, tries it again.
+            // Only an interactive run naming the source tries it again.
             if e.sign_in.needs_person.is_some() && !w.manual {
                 let a = t.attempt(&e, "needs_person");
                 t.record(
@@ -2092,7 +2092,7 @@ fn prepare(
                         MESSAGE_MAX,
                     ),
                     remedy: Some(format!(
-                        "run `{command}` at the screen and choose Always Allow"
+                        "run `{command}` and answer its Keychain dialog with Always Allow"
                     )),
                     ..ErrorInfo::default()
                 });
@@ -2689,11 +2689,11 @@ pub struct SignedIn {
     pub logged_in: bool,
 }
 
-/// `refresh sign-in`: read the provider's sign-in with a person at the
-/// terminal; run the provider's own sign-in command (its `login_hint`, for
-/// this login) when it is not usable or the provider refused the last
-/// export; clear `needs_person` once it is usable and, after a refusal,
-/// the sign-in succeeded.
+/// `refresh sign-in`: read the provider's sign-in interactively; run the
+/// provider's own sign-in command (its `login_hint`, for this login) when
+/// it is not usable or the provider refused the last export; clear
+/// `needs_person` once it is usable and, after a refusal, the sign-in
+/// succeeded.
 pub fn sign_in(cfg: &Config, source: &str) -> Result<SignedIn, CliError> {
     let profile = cfg
         .profile

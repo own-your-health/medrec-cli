@@ -289,7 +289,7 @@ struct RefreshArgs {
     /// Only this person's sources (name or id).
     #[arg(long)]
     person: Option<String>,
-    /// Run as the LaunchAgent does, with nobody at the terminal: only what
+    /// Run as the LaunchAgent does, non-interactively: only what
     /// is due or requested, and a sign-in that waits on a person is not
     /// waited for.
     #[arg(long, conflicts_with_all = ["source", "person"])]
@@ -365,9 +365,9 @@ enum RefreshCmd {
     },
     /// Let a paused source be imported again.
     Resume { source: String },
-    /// Sign in a source's provider login, with a person at the terminal,
-    /// and clear "needs a person". Takes a source id: the profile is the
-    /// one that set the source up (see README, Profiles).
+    /// Sign in a source's provider login interactively, and clear "needs a
+    /// person". Takes a source id: the profile is the one that set the
+    /// source up (see README, Profiles).
     SignIn { source: String },
 }
 

@@ -1816,7 +1816,7 @@ fn a_scheduled_pass_raises_no_keychain_dialog() {
     assert!(line.ends_with("Z failed\n"), "{line}");
     let said = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(
-        said.contains("run `medrec auth key` at the screen"),
+        said.contains("run `medrec auth key` and answer its Keychain dialog"),
         "{said}"
     );
 
